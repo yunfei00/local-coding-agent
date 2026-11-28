@@ -1,8 +1,16 @@
+# Local Coding Agent
+
+## v2.0.0 Windows x64
+
+桌面聊天和工作区任务统一使用安装包内置的 OpenCode。原有 Settings 模型配置、项目和会话历史继续使用。Python 负责数据服务、工作区管理及独立验收。Setup 和 Portable 均随包携带运行所需组件，启动应用无需额外安装 Python、Node.js、Git、uv 或 OpenCode。项目本身若依赖额外 SDK，仍使用对应的开发环境。
+
+已通过用户真实验收的场景包括 `qwen4-max` 多轮对话、文件读写、Python / Tkinter / PySide6 开发、uv、Shell 和自动化测试，以及在已授权的完全访问模式下执行。[Windows 下载](https://github.com/yunfei00/local-coding-agent/releases/tag/v2.0.0) · [发布说明](docs/releases/v2.0.0.md) · [正式验收](docs/opencode-migration/acceptance-results.md) · [更新记录](CHANGELOG.md)
+
+桌面产品回归使用 `node scripts/validation/desktop-smoke.cjs --product-ui` 与 `node scripts/validation/opencode/desktop-live.cjs --mock`。在线验收须显式选择已授权的保存模型，例如 `node scripts/validation/opencode/desktop-live.cjs --online=qwen4-max`，会消耗现有额度。
+
 ## v1.0 Windows x64
 
 v1.0提供一次完全访问授权、Windows x64 Setup/Portable、数据保护与方案A手动更新。在线代码/GUI分项证据继续有效；当前Windows实装及最终发布状态见验收报告，不将未执行组合或干净系统标为通过。[验收状态](docs/v1.0/acceptance-report.md)。
-
-# Local Coding Agent
 
 v1.0沿用原Unified Runtime、依赖工作流、逻辑四角色、独立审查、有限修复、后台任务和交付证据。继续使用同一个聊天入口，保留模型、项目、线程、Git、MCP、记忆、检索和Windows Computer Agent；新增一次完全访问、Windows独立运行和方案A手动更新。
 
@@ -10,7 +18,7 @@ v1.0沿用原Unified Runtime、依赖工作流、逻辑四角色、独立审查�
 
 更新源码：`uv sync --locked`、`npm --prefix desktop ci`、`npm run desktop:build`，再运行 `npm run dev`。完整退出旧桌面与后端后再启动。设置中的“自主工作流 · 角色与模板”支持角色模型、有限修复和并行上限；缺省沿用聊天模型，新设置用于新工作流，旧任务保留快照。
 
-回归命令：`uv run --locked python -m unittest discover -s tests -v`、`npm run desktop:typecheck`、`npm run desktop:test`、`npm run desktop:build`、`node scripts/validation/desktop-smoke.cjs`。真实验证须显式执行 `scripts/validation/unified_live.py --live`，可能消耗额度；Mock Smoke 不代表在线模型通过。
+历史 v1.0 回归入口包括 Python unittest、桌面测试与旧 `desktop-smoke.cjs` 协议链路。v2.0 请使用本文开头的桌面产品回归入口。
 
 ## 历史阶段记录
 

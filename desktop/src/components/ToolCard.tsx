@@ -447,9 +447,10 @@ function GenericToolCard({ tool }: { tool: ToolView }) {
           </span>
           <strong>{tool.name}</strong>
         </div>
-        <span>{statusLabel(tool)}</span>
+        <span>{statusLabel(tool)}{tool.durationMs!==undefined ? " · "+formatDuration(tool.durationMs) : ""}</span>
       </div>
-      <pre>{JSON.stringify(tool.arguments, null, 2)}</pre>
+      {Object.keys(tool.arguments).length>0 && <pre aria-label="Tool arguments">{JSON.stringify(tool.arguments, null, 2)}</pre>}
+      {tool.chunks.length>0 && <pre aria-label="Tool output">{tool.chunks.map(chunk=>chunk.text).join("")}</pre>}
       {tool.summary ? (
         <div className="tool-summary">{tool.summary}</div>
       ) : null}
@@ -460,9 +461,10 @@ function GenericToolCard({ tool }: { tool: ToolView }) {
 export function ToolCard({ tool }: { tool: ToolView }) {
   const [expanded, setExpanded] = useState(false);
   const running = ["running", "requested", "stopping"].includes(tool.status);
+  const file = tool.arguments.filePath ?? tool.arguments.file_path ?? tool.arguments.path;
   return <section className="tool-disclosure">
     <button type="button" className="tool-toggle" aria-expanded={expanded || running}
-      onClick={() => setExpanded(!expanded)}>{expanded || running ? "⌄" : "›"} {tool.name} · {statusLabel(tool)}{tool.summary ? " · " + tool.summary : ""}</button>
+      onClick={() => setExpanded(!expanded)}>{expanded || running ? "⌄" : "›"} {tool.name} · {statusLabel(tool)}{typeof file==="string" ? " · "+file : ""}{tool.durationMs!==undefined ? " · "+formatDuration(tool.durationMs) : ""}{tool.summary ? " · " + tool.summary : ""}</button>
     {expanded || running ? <ToolDetails tool={tool} /> : null}
   </section>;
 }
@@ -477,7 +479,7 @@ function ToolDetails({ tool }: { tool: ToolView }) {
       {tool.summary ? <div className="tool-summary">{tool.summary}</div> : null}
     </div>;
   }
-  if (["run_command", "start_process", "read_process", "stop_process"].includes(tool.name)) {
+  if (["run_command", "start_process", "read_process", "stop_process","shell","bash"].includes(tool.name)) {
     return <TerminalCard tool={tool} />;
   }
   if (tool.name === "git_diff" && tool.diffFiles) {
