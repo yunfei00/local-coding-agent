@@ -2011,6 +2011,12 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
                 return;
               }
             }
+            // Full access is explicit per-turn consent for shell execution.
+            // Keep native external-directory denial and scoped file checks above.
+            if (mode === "full_access" && action === "shell") {
+              void openCodeRuntime.replyPermission(sessionId,requestId,!sensitive && resources.length > 0 ? "once" : "reject").catch(() => entry.controller.abort());
+              return;
+            }
             pendingOpenCodeApprovals.set(approvalId, { sessionId, requestId, turnId, threadId, action, resources, sensitive });
             broadcastAgentEvent({ type: "approval.requested", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: new Date().toISOString(), payload: {
               approval_id: approvalId,
