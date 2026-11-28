@@ -99,7 +99,7 @@ export function formatTurnTrace(
   if (summary && typeof summary === "object" && !Array.isArray(summary)) {
     const metrics: Record<string, number> = {};
     for (const key of ["elapsed_ms", "tool_duration_ms", "tool_failures",
-      "provider_retries", "model_steps", "tool_calls", "context_token_estimate"]) {
+      "provider_retries", "provider_requests", "tool_retries", "model_steps", "tool_calls", "context_token_estimate"]) {
       const value = (summary as Record<string, unknown>)[key];
       if (typeof value === "number" && Number.isFinite(value)) {
         metrics[key] = value;

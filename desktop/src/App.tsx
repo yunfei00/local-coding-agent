@@ -627,7 +627,7 @@ function App() {
             ? (rawArguments as Record<string, unknown>)
             : {};
 
-        setItems((current) => [
+        setItems((current) => current.some(item=>item.id==="tool:"+callId) ? current : [
           ...current,
           {
             id: "tool:" + callId,
@@ -640,12 +640,12 @@ function App() {
               status: "requested",
               chunks: [],
               command:
-                ["run_command", "start_process"].includes(name)
+                ["run_command", "start_process","shell","bash"].includes(name)
                   ? String(args.command ?? "")
                   : undefined,
               cwd:
-                ["run_command", "start_process"].includes(name)
-                  ? String(args.cwd ?? ".")
+                ["run_command", "start_process","shell","bash"].includes(name)
+                  ? String(args.cwd ?? args.workdir ?? ".")
                   : undefined
             }
           }
@@ -853,6 +853,8 @@ function App() {
               ...item,
               tool: {
                 ...item.tool,
+                name: typeof event.payload?.name === "string"? event.payload.name : item.tool.name,
+                arguments: event.payload?.arguments ? resultObject(event.payload.arguments) : item.tool.arguments,
                 status: timedOut
                   ? "timed_out"
                   : data.state === "stopped"
@@ -1023,7 +1025,7 @@ function App() {
           {
             id: "system:" + event.turn_id,
             role: "system",
-            text: "Turn failed: " + message
+            text: event.payload?.partial === true ? message : "Turn failed: " + message
           }
         ]);
         return;

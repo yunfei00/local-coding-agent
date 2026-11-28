@@ -19,6 +19,7 @@ import {probeOpenCodeCompatibility} from "./openCodeCompatibility";
 import { isScopedResource, type OpenCodePermissionMode } from "./openCodePermissions";
 import { recoverCompletedExchange } from "./openCodeRecovery";
 import { OpenCodeAnswer } from "./openCodeAnswer";
+import {recoverOpenCodeTools,redactToolData,type NativeToolEvent} from "./toolEventSummary";
 import {
   app,
   BrowserWindow,
@@ -30,7 +31,7 @@ import {
   shell
 } from "electron";
 import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash,randomUUID } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
@@ -1741,9 +1742,13 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         clearTimeout(timer);
       }
     };
+    let partial = false;
+    let interruptionMessage: string | undefined;
+    let closeToolCards: (()=>void) | undefined;
     const end = (type:string, message?:string) => {
       finalEvent = {type, request_id:"req_"+randomUUID().replace(/-/g,""), turn_id:turnId, thread_id:threadId,
-        timestamp:new Date().toISOString(), payload:{engine:"opencode", ...(message ? {message} : {})}};
+        timestamp:new Date().toISOString(), payload:{engine:"opencode", ...(message ? {message} : {}),
+          ...(type==="turn.failed" && partial ? {partial:true,verified:false} : {})}};
     };
     try {
       const threadRes = resumeThread ?? await sendRequest("thread.get", "thread.loaded", { thread_id: threadId }, { threadId });
@@ -1832,14 +1837,17 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         effectivePrompt += "\n\n仅继续检查点中的未完成步骤。先读取现状，再决定是否修改。禁止重放已完成、跳过或结果未知的操作。以下是保存的计划上下文：\n"
           + JSON.stringify(resumeContext);
       }
+      const lastMessage = Array.isArray(threadRes.payload?.messages) ? threadRes.payload.messages.at(-1) : undefined;
+      if (lastMessage?.role === "assistant" && String(lastMessage.content).startsWith("部分完成（未验收）")) {
+        effectivePrompt += "\n上一轮的部分操作已完成。先读取现有工程状态和差异，再继续未完成的步骤。保留已有文件，避免重放已成功的操作，按实际结果验证。";
+      }
       const bridge = openCodeRuntime.bridge(0);
       let streamReady!: () => void;
       const ready = new Promise<void>(resolve => { streamReady = resolve; });
       let finished = false;
-      const toolCalls = new Map<string, { name: string; started: boolean }>();
+      const toolCalls = new Map<string, NativeToolEvent & { startedAt?:number; shown?:boolean; fingerprint?:string }>();
       const startedAtMs = Date.now();
       let modelSteps = 0;
-      let toolFailures = 0;
       let firstOutputMs: number | undefined;
       let firstOutputAt: number | undefined;
       let admittedAt = Date.now();
@@ -1850,15 +1858,25 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       const usageTotals = { input: 0, output: 0, total: 0 };
       const modelLabel = String(model?.startsWith("profile:") ? model.slice("profile:".length) : (model || (catalogRes as any)?.payload?.chat_default || "opencode"));
       const emitMetrics = () => {
+        const calls=[...toolCalls.values()].filter(tool=>tool.shown);
+        const failed = new Set<string>();
+        let toolRetries=0;
+        for (const tool of calls) {
+          if(!tool.fingerprint)continue;
+          const key=tool.name+":"+tool.fingerprint;
+          if(failed.has(key))toolRetries++;
+          if(tool.status==="failed")failed.add(key);else failed.delete(key);
+        }
         broadcastAgentEvent({ type: "turn.metrics", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: new Date().toISOString(), payload: {
           provider: "opencode",
           model: gateway?.model.id ?? modelLabel,
           execution_summary: {
             model_steps: modelSteps,
-            tool_calls: toolCalls.size,
-            tool_duration_ms: 0,
-            tool_failures: toolFailures,
-            provider_retries: 0,
+            tool_calls: calls.length,
+            tool_duration_ms: calls.reduce((sum,tool)=>sum+(tool.durationMs??0),0),
+            tool_failures: calls.filter(tool=>tool.status==="failed").length,
+            tool_retries: toolRetries,
+            provider_retries: gateway?.usage().providerRetries ?? 0,
             provider_requests: gateway?.usage().upstreamRequests ?? 0,
             first_output_ms: firstOutputMs,
             observed_output_tokens_per_second: firstOutputAt !== undefined && usageTotals.output > 0
@@ -1905,6 +1923,45 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         }
         if (id) answerMessageId=id;
       };
+      const showTool = (type:string, payload:Record<string,unknown>) => broadcastAgentEvent({
+        type,thread_id:threadId,turn_id:turnId,payload,
+      });
+      const updateTool = (incoming:NativeToolEvent) => {
+        const event = redactToolData(incoming,Object.values(credentials));
+        if (event.status==="completed" && event.exitCode!==undefined && event.exitCode!==0) {
+          event.status="failed";
+          event.message??=`终端退出码 ${event.exitCode}`;
+        }
+        const existing = toolCalls.get(event.callId);
+        if (existing && ["completed","failed","cancelled"].includes(existing.status) &&
+            ["preparing","running"].includes(event.status)) return;
+        const tool = {...existing,...event,name:event.name??existing?.name,input:event.input??existing?.input,
+          text:event.text??existing?.text,message:event.message??existing?.message,
+          exitCode:event.exitCode??existing?.exitCode,durationMs:event.durationMs??existing?.durationMs,
+          fingerprint:incoming.input ? createHash("sha256")
+            .update(JSON.stringify(Object.entries(incoming.input).sort(([a],[b])=>a.localeCompare(b)))).digest("hex") : existing?.fingerprint,
+          startedAt:existing?.startedAt??(event.status==="preparing"||event.status==="running"?Date.now():undefined),
+          shown:existing?.shown??false};
+        toolCalls.set(event.callId,tool);
+        if (tool.status==="preparing" || !tool.name) return;
+        const payload={tool_call_id:tool.callId,name:tool.name,arguments:tool.input,native:true};
+        if (!tool.shown) {
+          tool.shown=true;
+          showTool("tool.requested",payload);
+          if(tool.status==="running")showTool("tool.started",payload);
+        }
+        if (tool.status==="running") return;
+        tool.durationMs=event.durationMs??existing?.durationMs??(tool.startedAt===undefined?undefined:Date.now()-tool.startedAt);
+        if (existing?.shown && JSON.stringify(existing)===JSON.stringify(tool)) return;
+        const summary=tool.status==="failed" ? (tool.message??"工具执行失败") : tool.status==="cancelled" ? "未记录完成，执行已结束" : "";
+        showTool("tool.completed",{...payload,result:{ok:tool.status==="completed",summary,duration_ms:tool.durationMs,
+          exit_code:tool.exitCode,stdout:tool.text??"",data:tool.status==="cancelled"?{state:"stopped"}:{},
+          error:tool.status==="failed"?{code:"TOOL_FAILED",message:summary}:undefined}});
+      };
+      closeToolCards = () => {
+        for (const tool of toolCalls.values()) if(tool.status==="running") updateTool({...tool,status:"cancelled"});
+        emitMetrics();
+      };
       follow = bridge.follow(sessionId, entry.controller.signal, (event) => {
         if (entry.controller.signal.aborted) return;
         if (event.kind === "snapshot") {
@@ -1936,29 +1993,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           modelSteps += 1;
           emitMetrics();
         } else if (event.kind === "tool") {
-          const p = (event.payload as any) || {};
-          const type = String(p.type ?? "session.tool");
-          const callId = String(p.callId ?? p.name ?? type);
-          const name = String(p.name ?? (type.replace(/^session\.tool\./, "") || "tool"));
-          const isEnd = type.endsWith(".completed") || type.endsWith(".failed") || type.endsWith(".error") || type.endsWith(".success");
-          const isStart = type.endsWith(".started") || type.endsWith(".running") || type.endsWith(".called") || (!isEnd && !type.endsWith(".progress"));
-          const existing = toolCalls.get(callId);
-          if (isStart && !existing?.started) {
-            toolCalls.set(callId, { name, started: true });
-            broadcastAgentEvent({ type: "tool.requested", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: new Date().toISOString(), payload: { tool_call_id: callId, name, arguments: p.input && typeof p.input === "object" ? p.input : {} } });
-            broadcastAgentEvent({ type: "tool.started", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: new Date().toISOString(), payload: { tool_call_id: callId } });
-          }
-          if (isEnd) {
-            if (!existing?.started) {
-              toolCalls.set(callId, { name, started: true });
-              broadcastAgentEvent({ type: "tool.requested", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: new Date().toISOString(), payload: { tool_call_id: callId, name, arguments: p.input && typeof p.input === "object" ? p.input : {} } });
-            }
-            const ok = !type.endsWith(".failed") && !type.endsWith(".error");
-            if (!ok) toolFailures += 1;
-            const out = p.output ?? p.error ?? {};
-            broadcastAgentEvent({ type: "tool.completed", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: new Date().toISOString(), payload: { tool_call_id: callId, result: { ok, summary: String((out as any)?.summary ?? (out as any)?.message ?? name), data: typeof out === "object" && out ? out : { output: out }, stdout: String((out as any)?.stdout ?? ""), stderr: String((out as any)?.stderr ?? ""), error: ok ? undefined : { code: "TOOL_FAILED", message: String((out as any)?.message ?? (out as any)?.error ?? type) } } } });
-            emitMetrics();
-          }
+          updateTool(event.payload as NativeToolEvent);
         } else if (event.kind === "approval") {
           const p = (event.payload as any) || {};
           const requestId = String(p.requestId ?? p.requestID ?? p.id ?? "");
@@ -1991,7 +2026,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           const callId = "diff_" + randomUUID().slice(0, 8);
           broadcastAgentEvent({ type: "tool.requested", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: new Date().toISOString(), payload: { tool_call_id: callId, name: "file_diff", arguments: {} } });
           broadcastAgentEvent({ type: "tool.started", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: new Date().toISOString(), payload: { tool_call_id: callId } });
-          broadcastAgentEvent({ type: "tool.completed", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: new Date().toISOString(), payload: { tool_call_id: callId, result: { ok: true, summary: "???????", data: { diff: p.diff ?? p }, stdout: "", stderr: "" } } });
+          broadcastAgentEvent({ type: "tool.completed", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: new Date().toISOString(), payload: { tool_call_id: callId, result: { ok: true, summary: "文件差异", data: { diff: p.diff ?? p }, stdout: "", stderr: "" } } });
         } else if (event.kind === "execution-ended") {
           finished = true;
           terminal = true;
@@ -2015,10 +2050,14 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       let nextReconcile = Date.now() + 3000;
       let reconnectDeadline = Infinity;
       let durableCompletion: ReturnType<typeof recoverCompletedExchange>;
-      const recover = () => openCodeRuntime.sessionContext(sessionId)
-        .then(context=>recoverCompletedExchange(context,messageId,new Set([...entry.appended].map(id=>"msg_"+id)),
-          text=>new OpenCodeAnswer(taggedThinking).push(text,true).text))
-        .catch(()=>undefined);
+      const recover = async () => {
+        try {
+          const context = await openCodeRuntime.sessionContext(sessionId);
+          const appended = new Set([...entry.appended].map(id=>"msg_"+id));
+          for(const tool of recoverOpenCodeTools(context,messageId,appended))updateTool(tool);
+          return recoverCompletedExchange(context,messageId,appended,text=>new OpenCodeAnswer(taggedThinking).push(text,true).text);
+        } catch { return undefined; }
+      };
       while (!finished && Date.now() < timeoutAt && !entry.controller.signal.aborted) {
         if (bridgeFailed && reconnectDeadline === Infinity) reconnectDeadline = Date.now() + 10000;
         if (Date.now() >= reconnectDeadline) break;
@@ -2039,9 +2078,9 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       }
       entry.controller.abort();
       await drainEvents();
+      const recovered = !entry.cancelled ? durableCompletion ?? await recover() : undefined;
       if (!entry.cancelled && terminal && entry.outcome === "succeeded") consumeAnswer("",true);
       if (terminal && entry.outcome === "succeeded" && !entry.cancelled) {
-        const recovered = durableCompletion ?? await recover();
         if (!entry.cancelled && recovered?.outcome === "succeeded" && recovered.text.startsWith(assistant)) {
           appendDelta(recovered.text.slice(assistant.length));
         } else if (durableCompletion && !entry.cancelled) {
@@ -2050,15 +2089,20 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         }
       }
       if (assistant) await sendRequest("turn.record_external", "turn.recorded", { project_id:projectId, role: "assistant", content: assistant.slice(0,200000) }, { threadId });
-      emitMetrics();
       if (entry.cancelled || entry.outcome === "interrupted") {
         end("turn.cancelled");
       } else if (!finished || entry.outcome !== "succeeded") {
         const usage = gateway.usage();
         const diagnostic = [terminalError, usage.lastStatus && `model relay HTTP ${usage.lastStatus}`, usage.failure,
           `requests=${usage.upstreamRequests}`, usage.requests !== usage.upstreamRequests && `relay_attempts=${usage.requests}`].filter(Boolean).join(" / ");
-        const msg = Date.now() >= timeoutAt && !finished ? "OpenCode 执行超时" : bridgeFailed ? "OpenCode 连接中断或状态无法确认" : `OpenCode 执行失败 (${diagnostic})`;
+        const limit=usage.interruption;
+        const cause=limit ? `${limit.message}（${limit.source==="provider"?"上游":"本地"} HTTP ${limit.status}）` : undefined;
+        partial=!!limit && [...toolCalls.values()].some(tool=>tool.status==="completed" &&
+          ["write","edit","multiedit","apply_patch","write_file","create_file"].includes(tool.name??""));
+        interruptionMessage=partial ? `部分完成（未验收）：${cause}。已完成的文件操作已保留。` : cause;
+        const msg = interruptionMessage ?? (Date.now() >= timeoutAt && !finished ? "OpenCode 执行超时" : bridgeFailed ? "OpenCode 连接中断或状态无法确认" : `OpenCode 执行失败 (${diagnostic})`);
         end("turn.failed",msg);
+        if(partial) await sendRequest("turn.record_external","turn.recorded",{project_id:projectId,role:"assistant",content:msg},{threadId});
       } else if (!task && !assistant.trim() && !toolCalls.size) {
         entry.outcome="failed";
         end("turn.failed","模型已结束，但未返回正式回复。请检查输出 Token 上限。");
@@ -2075,6 +2119,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
     } finally {
       entry.controller.abort();
       await drainEvents();
+      closeToolCards?.();
       await gateway?.close().catch(() => {});
       if (entry.sessionId && (entry.cancelled || !terminal)) {
         await openCodeRuntime.interrupt(entry.sessionId).catch(() => {});
@@ -2083,9 +2128,10 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       if (task) {
         try {
           const outcome = entry.cancelled ? (entry.pauseTask ? "paused" : "cancelled") :
-            terminal && entry.outcome === "succeeded" ? "succeeded" : "failed";
+            terminal && entry.outcome === "succeeded" ? "succeeded" : partial ? "partial" : "failed";
           entry.verifying = outcome === "succeeded";
-          const result = await sendRequest("task.external.finish", "task.loaded", {project_id:entry.projectId,task_id:task.id,outcome}, {threadId}, 600_000);
+          const result = await sendRequest("task.external.finish", "task.loaded", {project_id:entry.projectId,task_id:task.id,outcome,
+            interruption_reason:interruptionMessage}, {threadId}, 600_000);
           broadcastAgentEvent({type:"task.updated",thread_id:threadId,turn_id:turnId,payload:result.payload});
           const state = result.payload?.task as {status?:string;reason?:string}|undefined;
           if (outcome === "succeeded" && state?.status !== "awaiting_approval") {

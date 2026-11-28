@@ -25,8 +25,9 @@ export function translateEngineEvent(raw:RawEngineEvent,sessionId:string):Engine
   if(type==="session.inbox.delivered" && typeof data.inboxID === "string")
     return {...base,kind:"followup-delivered",payload:{id:data.inboxID}};
   if(type==="session.usage.updated")return {...base,kind:"usage",payload:{tokens:data.tokens}};
-  if(type.startsWith("session.tool.") && !type.includes(".input.")){
-    return {...base,kind:"tool",payload:summarizeToolEvent(type,data)};
+  if(type.startsWith("session.tool.")){
+    const tool=summarizeToolEvent(type,data);
+    if(tool)return {...base,kind:"tool",payload:tool};
   }
   if(type==="permission.asked" || type==="session.permission.asked" || type==="permission.request"){
     return {...base,kind:"approval",payload:{

@@ -146,6 +146,25 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("value = 2", finished["report"]["diff"])
         self.assertEqual((self.repo / "value.py").read_text(encoding="utf-8"), "value = 1\n")
 
+    async def test_partial_open_code_task_preserves_worktree_without_claiming_verification(self):
+        opened = await self.request("task.external.prepare", goal="Create calculator",
+                                    config={"verification_commands": ["python -m unittest discover -v"]})
+        task = opened["payload"]["task"]
+        workspace = Path(task["workspace"])
+        artifact = workspace / "calculator.html"
+        artifact.write_text("<!doctype html><title>Calculator</title>", encoding="utf-8")
+        reason = "部分完成（未验收）：上游模型额度已耗尽。已保留文件。"
+        paused = (await self.request("task.external.finish", task_id=task["id"], outcome="partial",
+                                     interruption_reason=reason))["payload"]["task"]
+        self.assertEqual(paused["status"], "paused")
+        self.assertEqual(paused["reason"], reason)
+        self.assertFalse(paused.get("verification"))
+        before = artifact.stat().st_mtime_ns
+        resumed = (await self.request("task.external.prepare", task_id=task["id"],
+                                      confirm_workspace=True))["payload"]["task"]
+        self.assertEqual(resumed["workspace"], str(workspace))
+        self.assertEqual(artifact.stat().st_mtime_ns, before)
+
     @unittest.skipUnless(sys.platform == "win32", "Requires real Windows desktop APIs")
     async def test_open_code_task_verifies_owned_real_gui_after_repair(self):
         from windows_desktop_support import require_test_desktop

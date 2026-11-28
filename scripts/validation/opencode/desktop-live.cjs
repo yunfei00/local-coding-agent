@@ -19,8 +19,9 @@ const online = process.argv.find(arg => arg.startsWith("--online="))?.slice(9);
 if (online !== undefined && !["kimi-k3.1-pro","qwen4-max"].includes(online)) {
   throw new Error("Select an explicitly authorized saved online model");
 }
-const model = online ?? "qwen3:4b";
 const mock = process.argv.includes("--mock");
+const modelLimits = mock && process.argv.includes("--model-limits");
+const model = online ?? (modelLimits ? "qwen4-max" : "qwen3:4b");
 if (online && mock) throw new Error("Choose mock or online");
 const dropCompletion = mock && process.argv.includes("--drop-completion");
 const dropText = dropCompletion || (mock && process.argv.includes("--drop-text"));
@@ -47,6 +48,9 @@ let toolRequests = 0;
 let nativeShellResult = false;
 let resumedPlan;
 const kimiWire = [];
+let limitAttempts = 0;
+let resumeObserved = false;
+let resumedFileRead = false;
 const started = Date.now();
 let application;
 let onlineProfile;
@@ -161,12 +165,48 @@ async function main() {
       const canary = transcript.match(/LCA[a-f0-9]{10}/)?.[0];
       if (request.model !== model || !request.stream) return res.writeHead(400).end();
       modelRequests++;
-      res.writeHead(200,{"Content-Type":"text/event-stream"});
       const delta = (content,finish_reason) => "data: "+JSON.stringify({id:"fixture",object:"chat.completion.chunk",model,
         choices:[{index:0,delta:content,finish_reason}]})+"\n\n";
       const user = request.messages.findLastIndex(message => message.role === "user");
       const requestText = JSON.stringify(request.messages[user] ?? {});
       const thisTurn = request.messages.slice(user + 1);
+      if (modelLimits && requestText.includes("TEMPORARY_LIMIT_FIXTURE")) {
+        if (++limitAttempts===1) {
+          res.writeHead(429,{"Content-Type":"application/json","Retry-After":"1"});
+          return res.end(JSON.stringify({error:{code:"Throttling.AllocationQuota"}}));
+        }
+        res.writeHead(200,{"Content-Type":"text/event-stream"});
+        return res.end(delta({role:"assistant",content:"LIMIT_RETRY_COMPLETED"},null)+delta({},"stop")+"data: [DONE]\n\n");
+      }
+      if (modelLimits && requestText.includes("LIMIT_FILE_FIXTURE")) {
+        if (thisTurn.some(message=>message.role==="tool")) {
+          res.writeHead(429,{"Content-Type":"application/json","Retry-After":"0"});
+          return res.end(JSON.stringify({error:{code:"insufficient_quota",message:"Token-plan quota has been exhausted"}}));
+        }
+        const schema=request.tools?.find(tool=>tool.function?.name==="write")?.function.parameters?.properties;
+        const key=Object.keys(schema??{}).find(name=>/^(filePath|path|file_path)$/.test(name));
+        assert(key,"The native write tool must advertise its path field");
+        res.writeHead(200,{"Content-Type":"text/event-stream"});
+        return res.end(delta({role:"assistant",tool_calls:[{index:0,id:"limit-file-write",type:"function",function:{
+          name:"write",arguments:JSON.stringify({[key]:path.join(project,"v2-tool.txt"),content:"FILE_PRESERVED_AFTER_LIMIT\n"}),
+        }}]},null)+delta({},"tool_calls")+"data: [DONE]\n\n");
+      }
+      if (modelLimits && requestText.includes("LIMIT_CONTINUE_FIXTURE")) {
+        resumeObserved ||= requestText.includes("先读取现有工程状态") && requestText.includes("避免重放");
+        res.writeHead(200,{"Content-Type":"text/event-stream"});
+        const result=thisTurn.find(message=>message.role==="tool");
+        if (!result) {
+          const schema=request.tools?.find(tool=>tool.function?.name==="read")?.function.parameters?.properties;
+          const key=Object.keys(schema??{}).find(name=>/^(filePath|path|file_path)$/.test(name));
+          assert(key,"The native read tool must advertise its path field");
+          return res.end(delta({role:"assistant",tool_calls:[{index:0,id:"limit-file-read",type:"function",function:{
+            name:"read",arguments:JSON.stringify({[key]:path.join(project,"v2-tool.txt")}),
+          }}]},null)+delta({},"tool_calls")+"data: [DONE]\n\n");
+        }
+        resumedFileRead=String(result.content).includes("FILE_PRESERVED_AFTER_LIMIT");
+        return res.end(delta({role:"assistant",content:"LIMIT_CONTINUATION_READY"},null)+delta({},"stop")+"data: [DONE]\n\n");
+      }
+      res.writeHead(200,{"Content-Type":"text/event-stream"});
       if (requestText.includes("RESUME_CHECKPOINT_FIXTURE")) {
         resumedPlan = requestText.includes("Verify saved fixture") && requestText.includes("Already wrote fixture") && requestText.includes("checkpoint_id");
         return res.end(delta({role:"assistant",content:"OPEN_CODE_RESUMED_CHECKPOINT"},null)+delta({},"stop")+"data: [DONE]\n\n");
@@ -281,6 +321,10 @@ async function main() {
       if (e.type === "task.updated") window.openc.push({type:e.type,task:e.payload?.task});
     });
   },Boolean(online));
+  if (modelLimits) {
+    await checkLimits(page);
+    return;
+  }
   if (liveTask && !online) {
     await checkTask(page);
     return;
@@ -432,13 +476,14 @@ async function attachUsage(page) {
   await page.evaluate(() => window.localAgent.onAgentEvent(e=>{
     if (e.type==="turn.metrics") {
       const m=e.payload?.execution_summary;
-      void window.recordProviderMetric(e.turn_id,{model:e.payload?.model,requests:m?.provider_requests,
+      void window.recordProviderMetric(e.turn_id,{model:e.payload?.model,requests:m?.provider_requests,retries:m?.provider_retries,
+        tools:m?.tool_calls,tool_failures:m?.tool_failures,
         first_output_ms:m?.first_output_ms,tokens_per_second:m?.observed_output_tokens_per_second});
     }
   }));
 }
 
-async function sendChat(page,prompt,answer) {
+async function sendChat(page,prompt,answer,expected="turn.completed") {
   await page.evaluate(() => {
     if (!window.matrixEvents) {
       window.matrixEvents=[];
@@ -454,9 +499,38 @@ async function sendChat(page,prompt,answer) {
   await input.press("Enter");
   await page.waitForFunction(() => window.matrixEvents.length>0,null,{timeout:630_000});
   const terminal=await page.evaluate(()=>window.matrixEvents[0]);
-  assert.equal(terminal.type,"turn.completed",terminal.payload?.message);
+  assert.equal(terminal.type,expected,terminal.payload?.message);
   if (answer) await page.locator(".message.agent").last().filter({hasText:answer}).waitFor();
   await page.locator(".send-button").waitFor();
+  return terminal.payload;
+}
+
+async function checkLimits(page) {
+  await sendChat(page,"TEMPORARY_LIMIT_FIXTURE","LIMIT_RETRY_COMPLETED");
+  assert.equal(limitAttempts,2);
+  assert([...usage.values()].some(metric=>metric.requests===2 && metric.retries===1 && metric.tools===0));
+  const begin=modelRequests;
+  const incomplete=await sendChat(page,"LIMIT_FILE_FIXTURE: create the isolated file",undefined,"turn.failed");
+  assert.equal(incomplete.partial,true);
+  assert.equal(incomplete.verified,false);
+  assert.match(incomplete.message,/部分完成.*额度已耗尽.*上游 HTTP 429/);
+  assert.equal(modelRequests-begin,2,"Quota response must not cause another upstream request");
+  const target=path.join(project,"v2-tool.txt");
+  assert.equal(fs.readFileSync(target,"utf8").trim(),"FILE_PRESERVED_AFTER_LIMIT");
+  const original=fs.statSync(target).mtimeMs;
+  const card=page.locator(".tool-toggle").filter({hasText:/write.*Completed.*v2-tool\.txt/});
+  assert.equal(await card.count(),1);
+  assert.match(await card.innerText(),/\d+(?:\.\d+)? (?:ms|s)/);
+  await card.click();
+  const details=page.locator(".tool-disclosure").filter({has:card});
+  await details.getByLabel("Tool arguments").filter({hasText:"v2-tool.txt"}).waitFor();
+  await details.getByLabel("Tool output").waitFor();
+  assert.equal(await page.locator(".tool-toggle").filter({hasText:/Running|Queued/}).count(),0);
+  assert([...usage.values()].some(metric=>metric.requests===2 && metric.retries===0 && metric.tools===1 && metric.tool_failures===0));
+  await sendChat(page,"LIMIT_CONTINUE_FIXTURE: continue the unfinished work","LIMIT_CONTINUATION_READY");
+  assert(resumeObserved && resumedFileRead);
+  assert.equal(fs.statSync(target).mtimeMs,original);
+  checks.push("Retry-After and request statistics passed; quota exhaustion preserved one completed file card and the partially completed turn");
 }
 
 async function checkChatTools(page) {
@@ -540,7 +614,7 @@ function write(status, error) {
     diagnostic:error ?? (status === "NOT_RUN" ? "No unique, enabled HTTPS profile with the exact authorized model and a protected credential reference" : undefined),
     elapsed_ms:Date.now()-started, evidence_dir:data, native_gateway_turns:[...usage.values()],
     ...(online ? {provider_requests:requests,token_usage:status==="NOT_RUN"?0:"UNKNOWN",cost:status==="NOT_RUN"?0:"UNKNOWN"} : {})};
-  const destination = path.join(reports, online ? `v2-opencode-online-${online}.json` : dropCompletion ? "v2-opencode-desktop-recovery.json" :
+  const destination = path.join(reports, online ? `v2-opencode-online-${online}.json` : modelLimits ? "v2-opencode-model-limits.json" : dropCompletion ? "v2-opencode-desktop-recovery.json" :
     dropText ? "v2-opencode-desktop-text-recovery.json" : mock ? "v2-opencode-desktop-mock.json" :
     chatMatrix ? "v2-opencode-desktop-chat-matrix.json" : liveTask ? "v2-opencode-desktop-live-task.json" : tunedOrigin ? "v2-opencode-desktop-alternate-ollama.json" :
     projectWrite ? "v2-opencode-desktop-live-tool.json" : "v2-opencode-desktop-live.json");

@@ -131,6 +131,10 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/desktop-live.cjs --mock
 
+      - name: OpenCode rate limits and partial completion
+        if: runner.os == 'Windows'
+        run: node scripts/validation/opencode/desktop-live.cjs --mock --model-limits
+
       - name: OpenCode product reconciliation after lost completion events
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/desktop-live.cjs --mock --drop-completion

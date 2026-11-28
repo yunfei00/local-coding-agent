@@ -14,7 +14,7 @@ describe("local model gateway",()=>{
     await new Promise<void>(resolve=>upstream.listen(0,"127.0.0.1",resolve));
     const address=upstream.address();
     if(!address||typeof address==="string")throw new Error("Missing test address");
-    const gateway=await startLocalModelGateway("gemma4:31b",address.port,{requests:3,inputBytes:4096,maxOutput:128,durationMs:30000});
+    const gateway=await startLocalModelGateway("gemma4:31b",address.port,{requests:1,inputBytes:4096,maxOutput:128,durationMs:30000});
     const url="http://127.0.0.1:"+gateway.port+"/v1/chat/completions";
     const call=(body:unknown,token=gateway.token)=>fetch(url,{method:"POST",headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify(body)});
     const body={model:"gemma4:31b",messages:[{role:"user",content:"hello"}]};
@@ -25,7 +25,8 @@ describe("local model gateway",()=>{
       const result=await call(body);
       expect(result.status).toBe(200);
       expect(await result.json()).toEqual({model:"gemma4:31b",max:128});
-      expect((await call(body)).status).toBe(429);
+      expect((await call(body)).status).toBe(403);
+      expect(gateway.usage().interruption).toMatchObject({source:"gateway",category:"budget",status:429});
       expect(forwarded).toBe(1);
     }finally{
       await gateway.close();
@@ -41,7 +42,7 @@ describe("local model gateway",()=>{
       observed.push(request.headers.authorization);
       request.resume();
       response.writeHead(statuses[observed.length - 1], {"content-type":"application/json"});
-      response.end(JSON.stringify({error:`fixture upstream echoed ${fixtureCredential}`}));
+      response.end(JSON.stringify({error:observed.length===4 ? {code:"insufficient_quota",message:`fixture echoed ${fixtureCredential}`} : `fixture upstream echoed ${fixtureCredential}`}));
     });
     await new Promise<void>(resolve => upstream.listen(0,"127.0.0.1",resolve));
     const address = upstream.address();
@@ -50,17 +51,19 @@ describe("local model gateway",()=>{
       {requests:6,inputBytes:4096,maxOutput:64,durationMs:10000,reserve:async () => {
         if (observed.length === statuses.length) throw new Error("Fixture limit");
       }});
-    const call = () => fetch(`http://127.0.0.1:${gateway.port}/v1/chat/completions`,{method:"POST",
-      headers:{authorization:"Bearer "+gateway.token},body:JSON.stringify({model:"selected",messages:[{role:"user",content:"test"}]})});
+    const call = (caseId:number) => fetch(`http://127.0.0.1:${gateway.port}/v1/chat/completions`,{method:"POST",
+      headers:{authorization:"Bearer "+gateway.token},body:JSON.stringify({model:"selected",messages:[{role:"user",content:"fixture "+caseId}]})});
     try {
       for (const status of statuses) {
-        const response = await call();
+        const response = await call(status);
         expect(response.status).toBe(status === 429 ? 402 : status);
         expect(await response.text()).not.toContain(fixtureCredential);
       }
-      const rejected = await call();
+      const rejected = await call(429);
       expect(rejected.status).toBe(402);
-      expect(await rejected.text()).toContain("HTTP 429");
+      expect(await rejected.text()).toContain("额度已耗尽");
+      expect(gateway.usage().interruption).toMatchObject({source:"provider",category:"quota",status:429});
+      expect(gateway.usage().providerRetries).toBe(0);
       expect(observed).toEqual(statuses.map(() => "Bearer "+fixtureCredential));
       expect(gateway.usage().upstreamRequests).toBe(statuses.length);
       expect(JSON.stringify(gateway.usage())).not.toContain(fixtureCredential);
@@ -96,8 +99,8 @@ describe("local model gateway",()=>{
       expect(oversized.status).toBe(413);
       expect(await oversized.text()).toContain("512");
       const denied=await call(300);
-      expect(denied.status).toBe(429);
-      expect(await denied.text()).toContain("budget");
+      expect(denied.status).toBe(403);
+      expect(await denied.text()).toContain("Token 预算");
       expect(gateway.usage().bytes).toBeGreaterThan(512*4);
       expect(gateway.usage().upstreamRequests).toBe(4);
       expect(seen).toHaveLength(4);

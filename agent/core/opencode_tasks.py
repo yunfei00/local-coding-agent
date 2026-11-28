@@ -146,6 +146,9 @@ async def finish_task(service, ws, project, thread_id, payload):
     outcome = payload.get("outcome")
     if outcome != "succeeded":
         status = "cancelled" if outcome == "cancelled" else "paused"
+        reason = payload.get("interruption_reason")
+        if status == "paused" and isinstance(reason, str) and reason.strip():
+            return runtime.transition(task_id, status, redact_text(reason, exact_secrets=service.server._exact_secrets(), max_chars=500))
         return runtime.transition(task_id, status, "OpenCode 执行未完成，保留工作区")
     runtime.transition(task_id, "verifying", "执行独立验收命令")
     running = asyncio.current_task()
