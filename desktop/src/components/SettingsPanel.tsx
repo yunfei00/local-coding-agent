@@ -1,6 +1,9 @@
 import {UpdateSettings} from './UpdateSettings';
 import {OpenCodeUpdateSettings} from './OpenCodeUpdateSettings';
 import { MCPSettingsSection } from "./MCPSettingsSection";
+import { SkillsSettingsSection } from "./SkillsSettingsSection";
+import { BrowserSettingsSection } from "./BrowserSettingsSection";
+import { VerificationSettingsSection } from "./VerificationSettingsSection";
 import { ModelSettingsSection } from "./ModelSettingsSection";
 import { useEffect, useMemo, useState } from "react";
 
@@ -53,6 +56,9 @@ type Tab =
   | "agent"
   | "context"
   | "mcp"
+  | "skills"
+  | "browser"
+  | "verification"
   | "prompt_rules"
   | "safety";
 
@@ -74,6 +80,9 @@ const tabs: Array<{ id: Tab; label: string }> = [
   { id: "agent", label: "Agent" },
   { id: "context", label: "Context" },
   { id: "mcp", label: "MCP" },
+  { id: "skills", label: "Skills 技能" },
+  { id: "browser", label: "浏览器自动化" },
+  { id: "verification", label: "交付自动验收" },
   { id: "prompt_rules", label: "Prompt Rules" },
   { id: "safety", label: "Safety" }
 ];
@@ -652,6 +661,9 @@ export function SettingsPanel({
           ) : null}
 
           {tab === "models" ? <ModelSettingsSection threadId={threadId} running={running} /> : null}
+          {tab === "skills" ? <SkillsSettingsSection running={running} /> : null}
+          {tab === "browser" ? <BrowserSettingsSection running={running} /> : null}
+          {tab === "verification" ? <VerificationSettingsSection running={running} /> : null}
           {tab === "mcp" ? (
             <MCPSettingsSection running={running} />
           ) : null}
@@ -713,7 +725,7 @@ export function SettingsPanel({
         </span>
         <button
           type="button"
-          disabled={busy || running || tab === "models"}
+          disabled={busy || running || tab === "models" || tab === "skills" || tab === "mcp"}
           onClick={() => void save()}
         >
           {busy ? "Applying…" : "Save settings"}
