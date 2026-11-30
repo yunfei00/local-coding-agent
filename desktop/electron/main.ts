@@ -9,6 +9,7 @@ import {searchProject} from "./projectSearch";
 import { runLocalChat } from "./openCodeLocalChat";
 import { acquireEngineLease } from "./engineLease";
 import { SkillLibrary } from "./skillLibrary";
+import {installSkillZip,installGitHubSkill} from "./skillArchive";
 let managedSkills: SkillLibrary | undefined;
 function skillLibrary(){ return managedSkills ??= new SkillLibrary(path.join(process.env.LCA_DATA_DIR || app.getPath("userData"),"managed-skills")); }
 import { EngineEventBridge } from "./engineEventBridge";
@@ -1026,26 +1027,49 @@ async function mutateSkills<T>(fn:()=>Promise<T>):Promise<T>{
   const release=await acquireEngineLease(process.env.LCA_DATA_DIR || app.getPath("userData"));
   try{return await fn();}finally{await release();}
 }
-ipcMain.handle("agent:skills-list",()=>skillLibrary().list());
-ipcMain.handle("agent:skills-install",async (_event,name:unknown)=>{
+async function scopedSkills(scope:unknown){
+  if(scope===undefined||scope==="global")return skillLibrary();
+  if(scope!=="project")throw new Error("无效技能范围");
+  const event=await sendRequest("project.get","project.loaded");
+  const project=event.payload?.project as {id?:string;path?:string}|undefined;
+  if(!project?.id||!project.path||!path.isAbsolute(project.path))throw new Error("请先打开工程");
+  return projectSkills(project.id);
+}
+function projectSkills(id:string){return new SkillLibrary(path.join(process.env.LCA_DATA_DIR||app.getPath("userData"),"project-skills",createHash("sha256").update(id).digest("hex")));}
+ipcMain.handle("agent:skills-list",async (_event,scope:unknown)=>(await scopedSkills(scope)).list());
+ipcMain.handle("agent:skills-zip",async (_event,name:unknown,scope:unknown)=>{
+  if(typeof name!=="string")throw new Error("无效技能名称");
+  const lib=await scopedSkills(scope);
+  const selected=await dialog.showOpenDialog({properties:["openFile"],filters:[{name:"ZIP",extensions:["zip"]}]});
+  if(selected.canceled||!selected.filePaths[0])return;
+  await mutateSkills(()=>installSkillZip(selected.filePaths[0],folder=>lib.install(name,folder)));
+});
+ipcMain.handle("agent:skills-github",async (_event,name:unknown,repo:unknown,revision:unknown,scope:unknown)=>{
+  if(typeof name!=="string"||typeof repo!=="string"||typeof revision!=="string")throw new Error("无效参数");
+  const lib=await scopedSkills(scope);
+  await mutateSkills(()=>installGitHubSkill(repo,revision,folder=>lib.install(name,folder)));
+});
+ipcMain.handle("agent:skills-install",async (_event,name:unknown,scope:unknown)=>{
+  const lib=await scopedSkills(scope);
   if(typeof name!=="string")throw new Error("无效技能名称");
   const selected=await dialog.showOpenDialog({title:"选择包含 SKILL.md 的技能目录",properties:["openDirectory"]});
   if(selected.canceled||!selected.filePaths[0])return {canceled:true};
-  await mutateSkills(()=>skillLibrary().install(name,selected.filePaths[0]));
+  await mutateSkills(()=>lib.install(name,selected.filePaths[0]));
   return {canceled:false};
 });
-ipcMain.handle("agent:skills-audit",(_event,name:unknown)=>{if(typeof name!=="string")throw new Error("无效技能名称");return skillLibrary().audit(name);});
-ipcMain.handle("agent:skills-enable",async (_event,name:unknown,enabled:unknown)=>{
+ipcMain.handle("agent:skills-audit",async (_event,name:unknown,scope:unknown)=>{if(typeof name!=="string")throw new Error("无效技能名称");return (await scopedSkills(scope)).audit(name);});
+ipcMain.handle("agent:skills-enable",async (_event,name:unknown,enabled:unknown,scope:unknown)=>{
+  const lib=await scopedSkills(scope);
   if(typeof name!=="string"||typeof enabled!=="boolean")throw new Error("无效技能参数");
   await mutateSkills(async()=>{
-    if(enabled){const audit=await skillLibrary().audit(name);if(audit.issues.length){const result=await dialog.showMessageBox({type:"warning",message:"技能包含潜在风险",detail:audit.issues.slice(0,20).map(i=>i.file+": "+i.risk).join("\n"),buttons:["取消","确认启用"],defaultId:0,cancelId:0});if(result.response!==1)return;}}
-    await skillLibrary().setEnabled(name,enabled);
+    if(enabled){const audit=await lib.audit(name);if(audit.issues.length){const result=await dialog.showMessageBox({type:"warning",message:"技能包含潜在风险",detail:audit.issues.slice(0,20).map(i=>i.file+": "+i.risk).join("\n"),buttons:["取消","确认启用"],defaultId:0,cancelId:0});if(result.response!==1)return;}}
+    await lib.setEnabled(name,enabled);
   });
 });
 ipcMain.handle("agent:skills-uninstall",async (_event,name:unknown)=>{
   if(typeof name!=="string")throw new Error("无效技能名称");
   const result=await dialog.showMessageBox({type:"warning",message:"卸载已禁用的技能："+name,buttons:["取消","卸载"],defaultId:0,cancelId:0});
-  if(result.response===1)await mutateSkills(()=>skillLibrary().uninstall(name));
+  if(result.response===1)await mutateSkills(()=>lib.uninstall(name));
 });
 ipcMain.handle("agent:engine-status", () => {
   if (openCodeRuntime.bundledVersion()) installedRuntimeUpdater();
@@ -1824,7 +1848,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           await sendRequest("task.external.reserve", "task.loaded", {
             project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,
           }, {threadId});
-        }, [await skillLibrary().nativeDirectory()]);
+        }, [await skillLibrary().nativeDirectory(),await projectSkills(String(projectId)).nativeDirectory()]);
       await openCodeRuntime.ensureStarted(gateway.configContent, projectPath);
       entry.controller.signal.throwIfAborted();
       const bindingKey = task ? "task:" + task.id : threadId;
