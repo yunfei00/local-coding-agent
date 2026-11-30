@@ -39,6 +39,7 @@ export function SkillsSettingsSection({running}:{running:boolean}){
       <button disabled={busy} onClick={()=>void act(async()=>{const a=await window.localAgent.auditSkill(skill.name,scope);setAudit(skill.name+"：检查 "+a.files+" 项\u3002"+(a.issues.length?a.issues.map(i=>i.file+": "+i.risk).join("\n"):"未发现规则匹配风险（不代表安全）"));})}>安全审计</button>
       <button disabled={locked} onClick={()=>void act(()=>window.localAgent.enableSkill(skill.name,!skill.enabled,scope))}>{skill.enabled?"禁用":"启用"}</button>
       <button disabled={locked||skill.enabled} onClick={()=>void act(()=>window.localAgent.updateSkill(skill.name,scope))}>更新</button>
+      <button disabled={locked||skill.enabled} onClick={()=>void act(()=>window.localAgent.discardSkillBackup(skill.name,scope))}>清理备份</button>
       <button disabled={locked||skill.enabled} onClick={()=>void act(()=>window.localAgent.rollbackSkill(skill.name,scope))}>回滚</button>
       <button disabled={locked||skill.enabled} onClick={()=>void act(()=>window.localAgent.uninstallSkill(skill.name,scope))}>卸载</button>
     </div>)}
