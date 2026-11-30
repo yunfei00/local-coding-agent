@@ -1066,7 +1066,8 @@ ipcMain.handle("agent:skills-enable",async (_event,name:unknown,enabled:unknown,
     await lib.setEnabled(name,enabled);
   });
 });
-ipcMain.handle("agent:skills-uninstall",async (_event,name:unknown)=>{
+ipcMain.handle("agent:skills-uninstall",async (_event,name:unknown,scope:unknown)=>{
+  const lib=await scopedSkills(scope);
   if(typeof name!=="string")throw new Error("无效技能名称");
   const result=await dialog.showMessageBox({type:"warning",message:"卸载已禁用的技能："+name,buttons:["取消","卸载"],defaultId:0,cancelId:0});
   if(result.response===1)await mutateSkills(()=>lib.uninstall(name));
