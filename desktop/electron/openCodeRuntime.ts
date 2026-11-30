@@ -125,9 +125,9 @@ export class OpenCodeRuntime implements EventSource {
     return this.supervisor.events(signal);
   }
 
-  async createSession(title: string, projectRoot: string, threadId: string, mode: OpenCodePermissionMode): Promise<string> {
+  async createSession(title: string, projectRoot: string, threadId: string, mode: OpenCodePermissionMode, mcpActions: readonly string[] = []): Promise<string> {
     const result = await this.request("/api/session", "POST", {
-      title, location:{directory:projectRoot}, permissions:productionPermissions(mode),
+      title, location:{directory:projectRoot}, permissions:productionPermissions(mode,mcpActions),
     }) as { data?: { id?: string; location?:{directory?:string} } };
     const id = result?.data?.id;
     if (!id) throw new Error("Missing OpenCode session ID");
@@ -155,8 +155,8 @@ export class OpenCodeRuntime implements EventSource {
     return this.request("/api/session/" + encodeURIComponent(sessionId));
   }
 
-  async updatePermissions(sessionId: string, mode: OpenCodePermissionMode): Promise<void> {
-    await this.request("/api/session/" + encodeURIComponent(sessionId), "PATCH", { permissions: productionPermissions(mode) });
+  async updatePermissions(sessionId: string, mode: OpenCodePermissionMode, mcpActions: readonly string[] = []): Promise<void> {
+    await this.request("/api/session/" + encodeURIComponent(sessionId), "PATCH", { permissions: productionPermissions(mode,mcpActions) });
   }
 
   async selectModel(sessionId: string, model: {id:string;providerID:string}): Promise<void> {
