@@ -91,7 +91,10 @@ export class OpenCodeSupervisor {
     const probePermission = this.options.compatibilityProbe === true && /^\/api\/session\/[A-Za-z0-9_-]+\/permission$/.test(route);
     const promptAllowed = this.localChat || this.options.allowPrompt === true;
     const privateContext = method === "GET" && session?.[2] === "/context" && this.options.allowPrompt === true;
-    const allowed = (method==="GET" && (route==="/api/info" || route==="/api/session" || route==="/api/session/active" || (session && !session[2] && session[1]))) ||
+    const mcpInventory = method==="GET" && this.options.allowPrompt===true &&
+      route==="/api/mcp?"+new URLSearchParams({"location[directory]":this.options.cwd ?? ""}).toString() &&
+      !!this.options.cwd;
+    const allowed = mcpInventory || (method==="GET" && (route==="/api/info" || route==="/api/session" || route==="/api/session/active" || (session && !session[2] && session[1]))) ||
       privateContext || (method==="POST" && (route==="/api/session" || (session && (session[2]==="/interrupt" || (promptAllowed && session[2]==="/prompt"))))) ||
       (this.options.allowPrompt === true && (
         ((method==="DELETE" || method==="PATCH") && !!session && !session[2]) ||
