@@ -10,6 +10,7 @@ export function productionPermissions(mode: OpenCodePermissionMode): OpenCodePer
   const rules = [
     rule("*", "deny"),
     rule("external_directory", "deny"),
+    rule("skill", "ask"),
     ...["read", "glob", "grep"].map(action => rule(action, "ask")),
   ];
   if (mode === "workspace" || mode === "full_access") {
