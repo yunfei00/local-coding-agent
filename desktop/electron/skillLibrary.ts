@@ -121,6 +121,43 @@ export class SkillLibrary {
     await scan(target);
     return {files,issues};
   });}
+  async update(name:string,source:string){
+    validateSkillName(name);
+    return this.serialize(async()=>{
+      const roots=await this.roots();
+      const target=path.join(roots.disabled,name);
+      if(!await absent(path.join(roots.enabled,name)))throw new Error("Disable skill before updating");
+      await directory(target);
+      const backup=path.join(roots.root,"backups");
+      await mkdir(backup,{recursive:true});
+      if(await directory(backup)!==backup)throw new Error("Unsafe backup directory");
+      const previous=path.join(backup,name);
+      if(!await absent(previous))throw new Error("Rollback or discard existing backup before updating");
+      const stage=await mkdtemp(path.join(roots.root,".update-"));
+      try{
+        const candidate=new SkillLibrary(stage);
+        await candidate.install(name,source);
+        await rename(target,previous);
+        try{await rename(path.join(stage,"disabled",name),target);}
+        catch(error){await rename(previous,target);throw error;}
+      }finally{await rm(stage,{recursive:true,force:true});}
+    });
+  }
+  rollback(name:string){return this.serialize(async()=>{
+    validateSkillName(name);
+    const roots=await this.roots();
+    if(!await absent(path.join(roots.enabled,name)))throw new Error("Disable skill before rollback");
+    const backup=path.join(roots.root,"backups");
+    if(await directory(backup)!==backup)throw new Error("Unsafe backup directory");
+    const previous=path.join(backup,name),target=path.join(roots.disabled,name);
+    await directory(previous);await directory(target);
+    const stage=await mkdtemp(path.join(roots.root,".rollback-"));
+    const displaced=path.join(stage,name);
+    await rename(target,displaced);
+    try{await rename(previous,target);}
+    catch(error){await rename(displaced,target);throw error;}
+    await rm(stage,{recursive:true,force:true});
+  });}
   uninstall(name:string){return this.serialize(async()=>{
     validateSkillName(name);
     const roots=await this.roots();
