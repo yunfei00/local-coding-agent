@@ -14,6 +14,10 @@ declare global {
   interface Window {
     localAgent: {
       platform: string;
+      listSkills:()=>Promise<{name:string;enabled:boolean}[]>;
+      installSkill:(name:string)=>Promise<{canceled:boolean}>;
+      enableSkill:(name:string,enabled:boolean)=>Promise<void>;
+      uninstallSkill:(name:string)=>Promise<void>;
       readProjectDiff?: ()=>Promise<{status:string;unstaged:string;staged:string}>;
       searchProject?: (query:string,mode:"file"|"text")=>Promise<{hits:{file:string;line?:number;text?:string}[];truncated:boolean;skipped:number}>;
       cancelProjectSearch?: ()=>Promise<void>;
