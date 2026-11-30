@@ -14,11 +14,13 @@ declare global {
   interface Window {
     localAgent: {
       platform: string;
-      auditSkill:(name:string)=>Promise<{files:number;issues:{file:string;risk:string}[]}>;
-      listSkills:()=>Promise<{name:string;enabled:boolean}[]>;
-      installSkill:(name:string)=>Promise<{canceled:boolean}>;
-      enableSkill:(name:string,enabled:boolean)=>Promise<void>;
-      uninstallSkill:(name:string)=>Promise<void>;
+      auditSkill:(name:string,scope?:string)=>Promise<{files:number;issues:{file:string;risk:string}[]}>;
+      installSkillZip:(name:string,scope:string)=>Promise<void>;
+      installGitHubSkill:(name:string,repo:string,revision:string,scope:string)=>Promise<void>;
+      listSkills:(scope?:string)=>Promise<{name:string;enabled:boolean}[]>;
+      installSkill:(name:string,scope?:string)=>Promise<{canceled:boolean}>;
+      enableSkill:(name:string,enabled:boolean,scope?:string)=>Promise<void>;
+      uninstallSkill:(name:string,scope?:string)=>Promise<void>;
       readProjectDiff?: ()=>Promise<{status:string;unstaged:string;staged:string}>;
       searchProject?: (query:string,mode:"file"|"text")=>Promise<{hits:{file:string;line?:number;text?:string}[];truncated:boolean;skipped:number}>;
       cancelProjectSearch?: ()=>Promise<void>;
