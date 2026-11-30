@@ -1356,6 +1356,9 @@ ipcMain.handle(
   }
 );
 
+function assertMcpSettingsIdle(): void {
+  if(preparingOpenCodeTask || activeOpenCodeTurns.size || quitInProgress)throw new Error("请先结束当前任务，再修改 MCP 配置");
+}
 ipcMain.handle("agent:mcp-list", async () => {
   const event = await sendRequest("mcp.list", "mcp.listed");
   return {
@@ -1373,6 +1376,7 @@ ipcMain.handle(
       values?: Record<string, string>;
     }
   ) => {
+    assertMcpSettingsIdle();
     const event = await sendRequest(
       "mcp.upsert",
       "mcp.changed",
@@ -1403,6 +1407,7 @@ ipcMain.handle(
 ipcMain.handle(
   "agent:mcp-delete",
   async (_event, serverId: string) => {
+    assertMcpSettingsIdle();
     const id = String(serverId ?? "");
     const event = await sendRequest(
       "mcp.delete",
