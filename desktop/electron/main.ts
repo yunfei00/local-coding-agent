@@ -9,6 +9,7 @@ import {searchProject} from "./projectSearch";
 import { runLocalChat } from "./openCodeLocalChat";
 import { acquireEngineLease } from "./engineLease";
 import { SkillLibrary } from "./skillLibrary";
+import {managedSkillIds,allowsSkillRequest} from "./skillPolicy";
 import {builtinSkillNames,installBuiltinSkill} from "./builtinSkills";
 import {installSkillZip,installGitHubSkill} from "./skillArchive";
 let managedSkills: SkillLibrary | undefined;
@@ -1868,11 +1869,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       entry.controller.signal.throwIfAborted();
       releaseLease = await acquireEngineLease(process.env.LCA_DATA_DIR || app.getPath("userData"));
       const globalSkills=skillLibrary(), localSkills=projectSkills(String(projectId));
-      const globalEnabled=(await globalSkills.list()).filter(s=>s.enabled).map(s=>s.name);
-      const localEnabled=(await localSkills.list()).filter(s=>s.enabled).map(s=>s.name);
-      const conflicts=localEnabled.filter(name=>globalEnabled.includes(name));
-      if(conflicts.length)throw new Error("全局与工程技能重名，请先禁用其中一份："+conflicts.join(", "));
-      const allowedSkillIds=new Set([...globalEnabled,...localEnabled]);
+      const allowedSkillIds=managedSkillIds(await globalSkills.list(),await localSkills.list());
       gateway = await startOpenCodeModel(catalog, config, credentials, selectedProfileId,
         catalogRes.payload?.global_usage as {api_calls?:number; reserved_tokens?:number} | undefined,
         async (input_bytes, max_output) => {
@@ -2087,7 +2084,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
             const action = String(p.action ?? "permission");
             const resources:string[] = Array.isArray(p.resources) ? p.resources.filter((resource:unknown)=>typeof resource === "string") : [];
             const sensitive = resources.some(resource=>Object.values(credentials).some(key=>key.length>=12 && resource.includes(key)));
-            if(action==="skill" && (sensitive || !resources.length || !resources.every(id=>allowedSkillIds.has(id)))) {
+            if(action==="skill" && !allowsSkillRequest(allowedSkillIds,resources,sensitive)) {
               void openCodeRuntime.replyPermission(sessionId,requestId,"reject").catch(()=>entry.controller.abort());
               return;
             }
