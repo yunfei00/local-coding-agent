@@ -9,6 +9,7 @@ import {searchProject} from "./projectSearch";
 import { runLocalChat } from "./openCodeLocalChat";
 import { acquireEngineLease } from "./engineLease";
 import { SkillLibrary } from "./skillLibrary";
+import {builtinSkillNames,installBuiltinSkill} from "./builtinSkills";
 import {installSkillZip,installGitHubSkill} from "./skillArchive";
 let managedSkills: SkillLibrary | undefined;
 function skillLibrary(){ return managedSkills ??= new SkillLibrary(path.join(process.env.LCA_DATA_DIR || app.getPath("userData"),"managed-skills")); }
@@ -1036,6 +1037,24 @@ async function scopedSkills(scope:unknown){
   return projectSkills(project.id);
 }
 function projectSkills(id:string){return new SkillLibrary(path.join(process.env.LCA_DATA_DIR||app.getPath("userData"),"project-skills",createHash("sha256").update(id).digest("hex")));}
+ipcMain.handle("agent:skills-builtins",()=>builtinSkillNames);
+ipcMain.handle("agent:skills-builtin-install",async (_event,name:unknown,scope:unknown)=>{
+  if(typeof name!=="string")throw new Error("无效技能名称");
+  const lib=await scopedSkills(scope);
+  await mutateSkills(()=>installBuiltinSkill(lib,name));
+});
+ipcMain.handle("agent:skills-update",async (_event,name:unknown,scope:unknown)=>{
+  if(typeof name!=="string")throw new Error("无效技能名称");
+  const lib=await scopedSkills(scope);
+  const selected=await dialog.showOpenDialog({properties:["openDirectory"],title:"选择新版技能目录"});
+  if(!selected.canceled&&selected.filePaths[0])await mutateSkills(()=>lib.update(name,selected.filePaths[0]));
+});
+ipcMain.handle("agent:skills-rollback",async (_event,name:unknown,scope:unknown)=>{
+  if(typeof name!=="string")throw new Error("无效技能名称");
+  const lib=await scopedSkills(scope);
+  const result=await dialog.showMessageBox({type:"warning",message:"恢复上一个版本并替换当前禁用版本？",buttons:["取消","回滚"],defaultId:0,cancelId:0});
+  if(result.response===1)await mutateSkills(()=>lib.rollback(name));
+});
 ipcMain.handle("agent:skills-list",async (_event,scope:unknown)=>(await scopedSkills(scope)).list());
 ipcMain.handle("agent:skills-zip",async (_event,name:unknown,scope:unknown)=>{
   if(typeof name!=="string")throw new Error("无效技能名称");
