@@ -21,8 +21,12 @@ Object.assign(env, {
   OPENCODE_DISABLE_PROJECT_CONFIG:'1', OPENCODE_DISABLE_CLAUDE_CODE:'1',
   OPENCODE_CONFIG_CONTENT:JSON.stringify({provider:{},enabled_providers:[]})
 });
-const fixture=path.join(__dirname,'skills-fixture','.opencode','skills');
+const fixture=path.join(run,'managed-skills','enabled');
+fs.mkdirSync(fixture,{recursive:true});
+fs.cpSync(path.join(__dirname,'skills-fixture','.opencode','skills','lca-validation'),path.join(fixture,'lca-validation'),{recursive:true});
 env.OPENCODE_CONFIG_CONTENT=JSON.stringify({provider:{},enabled_providers:[],skills:[fixture]});
+fs.mkdirSync(env.OPENCODE_CONFIG_DIR,{recursive:true});
+fs.writeFileSync(path.join(env.OPENCODE_CONFIG_DIR,'opencode.json'),env.OPENCODE_CONFIG_CONTENT);
 const report = {version:lock.version,model_requests:0,steps:[],run};
 const child=cp.spawn(binary,
   ['serve','--hostname','127.0.0.1','--port','0'], {cwd:run,env,windowsHide:true});
@@ -50,10 +54,16 @@ child.stderr.resume();
     report.steps.push({name:'health',status:info.status,version:body.version});
     const spec=await call('/openapi.json');
     fs.writeFileSync(path.join(run,'openapi.json'),JSON.stringify(await spec.json(),null,2));
-    const inventory=await call('/api/skill');
-    const payload=await inventory.json();
-    if(inventory.status!==200||!Array.isArray(payload.data))throw Error('Skill inventory response invalid');
-    const skill=payload.data.find(item=>item.name==='lca-validation');
+    let inventory, payload, skill;
+    const skillDeadline=Date.now()+15000;
+    do {
+      inventory=await call('/api/skill?'+new URLSearchParams({'location[directory]':run}));
+      payload=await inventory.json();
+      if(inventory.status!==200||!Array.isArray(payload.data))throw Error('Skill inventory response invalid: '+inventory.status);
+      skill=payload.data.find(item=>item.name==='lca-validation');
+      if(!skill)await new Promise(resolve=>setTimeout(resolve,250));
+    }while(!skill&&Date.now()<skillDeadline);
+    report.inventory={location:payload.location?.directory,ids:payload.data.map(item=>item.id),fixtureExists:fs.existsSync(path.join(fixture,'lca-validation','SKILL.md'))};
     if(!skill||!skill.content.includes('LCA_SKILL_NATIVE_7F29'))throw Error('Native skill not discovered');
     report.steps.push({name:'native-skill-discovery',id:skill.id,status:inventory.status});
     const create=await call('/api/session',{method:'POST',body:JSON.stringify({title:'P0 isolated no-model session',
