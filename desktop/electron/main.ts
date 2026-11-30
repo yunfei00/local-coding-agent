@@ -1876,11 +1876,9 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         }, [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()],nativeMcp);
       await openCodeRuntime.ensureStarted(gateway.configContent, projectPath);
       entry.controller.signal.throwIfAborted();
-      if(Object.keys(nativeMcp.servers).length){
-        const inventory=await openCodeRuntime.listMcpServers(projectPath);
-        const expected=new Set(Object.keys(nativeMcp.servers));
-        if(inventory.some(server=>!expected.has(server.name)))throw new Error("发现未登记的原生 MCP 服务，已阻止任务");
-      }
+      const inventory=await openCodeRuntime.listMcpServers(projectPath);
+      const expected=new Set(Object.keys(nativeMcp.servers));
+      if(inventory.some(server=>!expected.has(server.name)))throw new Error("发现未登记的原生 MCP 服务，已阻止任务");
       const bindingKey = task ? "task:" + task.id : threadId;
       const binding = await openCodeRuntime.bindings().get(bindingKey);
       if (binding && (binding.engine !== "opencode" || path.relative(binding.projectRoot, projectPath) !== "")) throw new Error("会话与当前工程不匹配");
