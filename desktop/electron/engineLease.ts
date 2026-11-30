@@ -3,13 +3,35 @@ import {randomUUID} from "node:crypto";
 import path from "node:path";
 
 // Same on-disk protocol as agent/core/engine_lease.py.
+// A dead owner does not prove its child processes have stopped.
 export async function acquireEngineLease(dataDir:string):Promise<()=>Promise<void>>{
   await mkdir(dataDir,{recursive:true});
   const lock=path.join(await realpath(dataDir),"engine-execution.lock");
   const owner=path.join(lock,"owner");
   const token=process.pid+":"+randomUUID().replace(/-/g,"");
-  await mkdir(lock);
-  await writeFile(owner,token,{flag:"wx",encoding:"ascii"});
+  try {
+    await mkdir(lock);
+  } catch(error) {
+    if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;
+    const previous=await readFile(owner,"ascii").catch(()=>"");
+    const match=/^([1-9][0-9]*):[a-f0-9]{32}$/.exec(previous);
+    let state="锁归属未知";
+    if(match){
+      const pid=Number(match[1]);
+      if(Number.isSafeInteger(pid)&&pid<=2147483647){
+        try{process.kill(pid,0);state="所属进程仍存在 (PID "+pid+")";}
+        catch(probe){state=(probe as NodeJS.ErrnoException).code==="ESRCH"?"所属进程已退出 (PID "+pid+")，可能存在残留子进程":"无法确认所属进程 (PID "+pid+")";}
+      }
+    }
+    throw new Error("引擎执行锁已存在："+state+"。请关闭其他实例并确认相关任务及子进程已停止，再清理残留锁目录："+lock);
+  }
+  try {
+    await writeFile(owner,token,{flag:"wx",encoding:"ascii"});
+  } catch(error) {
+    // Only remove an empty directory created by this acquisition.
+    await rmdir(lock).catch(()=>{});
+    throw error;
+  }
   let released=false;
   return async()=>{
     if(released)return;
