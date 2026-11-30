@@ -1034,9 +1034,13 @@ ipcMain.handle("agent:skills-install",async (_event,name:unknown)=>{
   await mutateSkills(()=>skillLibrary().install(name,selected.filePaths[0]));
   return {canceled:false};
 });
+ipcMain.handle("agent:skills-audit",(_event,name:unknown)=>{if(typeof name!=="string")throw new Error("无效技能名称");return skillLibrary().audit(name);});
 ipcMain.handle("agent:skills-enable",async (_event,name:unknown,enabled:unknown)=>{
   if(typeof name!=="string"||typeof enabled!=="boolean")throw new Error("无效技能参数");
-  await mutateSkills(()=>skillLibrary().setEnabled(name,enabled));
+  await mutateSkills(async()=>{
+    if(enabled){const audit=await skillLibrary().audit(name);if(audit.issues.length){const result=await dialog.showMessageBox({type:"warning",message:"技能包含潜在风险",detail:audit.issues.slice(0,20).map(i=>i.file+": "+i.risk).join("\n"),buttons:["取消","确认启用"],defaultId:0,cancelId:0});if(result.response!==1)return;}}
+    await skillLibrary().setEnabled(name,enabled);
+  });
 });
 ipcMain.handle("agent:skills-uninstall",async (_event,name:unknown)=>{
   if(typeof name!=="string")throw new Error("无效技能名称");
