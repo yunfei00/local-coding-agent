@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {mkdtemp,mkdir,writeFile,rm,readdir} from "node:fs/promises";
+import {mkdtemp,mkdir,writeFile,rm,readdir,readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {SkillLibrary,validateSkillName} from "./skillLibrary";
@@ -53,4 +53,27 @@ it("rejects recursive sources and nested manifests, and reports risky scripts",a
     expect(audit.issues).toEqual(expect.arrayContaining([{file:"run.sh",risk:"可执行内容"},{file:"run.sh",risk:"远程命令执行"}]));
     expect(await lib.list()).toEqual([{name:"sample",enabled:false}]);
   }finally{await rm(root,{recursive:true,force:true});}
+});
+
+it("isolates project libraries and restores the previous disabled version",async()=>{
+ const root=await mkdtemp(path.join(tmpdir(),"lca-skills-"));
+ try{
+  const source=path.join(root,"source");await mkdir(source);
+  const manifest=(body:string)=>"---\nname: sample\ndescription: Sample skill\n---\n"+body;
+  await writeFile(path.join(source,"SKILL.md"),manifest("version one"));
+  const a=new SkillLibrary(path.join(root,"project-a")),b=new SkillLibrary(path.join(root,"project-b"));
+  await a.install("sample",source);
+  await a.setEnabled("sample",true);
+  expect(await b.list()).toEqual([]);
+  expect(await readdir(await b.nativeDirectory())).toEqual([]);
+  await expect(a.update("sample",source)).rejects.toThrow();
+  await a.setEnabled("sample",false);
+  await writeFile(path.join(source,"SKILL.md"),manifest("version two"));
+  await a.update("sample",source);
+  expect(await readFile(path.join(root,"project-a","disabled","sample","SKILL.md"),"utf8")).toContain("version two");
+  await a.rollback("sample");
+  expect(await readFile(path.join(root,"project-a","disabled","sample","SKILL.md"),"utf8")).toContain("version one");
+  expect(await a.list()).toEqual([{name:"sample",enabled:false}]);
+  expect(await b.list()).toEqual([]);
+ }finally{await rm(root,{recursive:true,force:true});}
 });
