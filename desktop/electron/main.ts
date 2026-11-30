@@ -1049,6 +1049,12 @@ ipcMain.handle("agent:skills-update",async (_event,name:unknown,scope:unknown)=>
   const selected=await dialog.showOpenDialog({properties:["openDirectory"],title:"选择新版技能目录"});
   if(!selected.canceled&&selected.filePaths[0])await mutateSkills(()=>lib.update(name,selected.filePaths[0]));
 });
+ipcMain.handle("agent:skills-discard-backup",async (_event,name:unknown,scope:unknown)=>{
+  if(typeof name!=="string")throw new Error("无效技能名称");
+  const lib=await scopedSkills(scope);
+  const result=await dialog.showMessageBox({type:"warning",message:"永久清理技能旧版本备份？",buttons:["取消","清理"],defaultId:0,cancelId:0});
+  if(result.response===1)await mutateSkills(()=>lib.discardBackup(name));
+});
 ipcMain.handle("agent:skills-rollback",async (_event,name:unknown,scope:unknown)=>{
   if(typeof name!=="string")throw new Error("无效技能名称");
   const lib=await scopedSkills(scope);
