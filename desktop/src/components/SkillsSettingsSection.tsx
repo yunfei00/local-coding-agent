@@ -3,6 +3,8 @@ type Skill={name:string;enabled:boolean};
 export function SkillsSettingsSection({running}:{running:boolean}){
   const [skills,setSkills]=useState<Skill[]>([]);
   const [name,setName]=useState("");
+  const [builtins,setBuiltins]=useState<string[]>([]);
+  useEffect(()=>{void window.localAgent.listBuiltinSkills().then(setBuiltins).catch(e=>setError(String(e)));},[]);
   const [scope,setScope]=useState("global");
   const [repo,setRepo]=useState("");
   const [revision,setRevision]=useState("");
@@ -27,6 +29,8 @@ export function SkillsSettingsSection({running}:{running:boolean}){
     <label>提交 SHA <input value={revision} onChange={e=>setRevision(e.target.value)} disabled={locked}/></label>
     <button disabled={locked||!name.trim()||!repo||!/^[a-f0-9]{40}$/i.test(revision)} onClick={()=>void act(()=>window.localAgent.installGitHubSkill(name.trim(),repo,revision,scope))}>从 GitHub 安装</button>
     <button disabled={busy} onClick={()=>void act(refresh)}>刷新</button>
+    <h3>内置技能（按需安装）</h3>
+    {builtins.map(item=><button key={item} disabled={locked||skills.some(s=>s.name===item)} onClick={()=>void act(()=>window.localAgent.installBuiltinSkill(item,scope))}>{item}</button>)}
     {audit&&<pre>{audit}</pre>}
     {error&&<p role="alert">{error}</p>}
     {skills.length===0&&<p>暂无受管理技能。</p>}
@@ -34,6 +38,8 @@ export function SkillsSettingsSection({running}:{running:boolean}){
       <strong>{skill.name}</strong> — {skill.enabled?"已启用":"已禁用"}
       <button disabled={busy} onClick={()=>void act(async()=>{const a=await window.localAgent.auditSkill(skill.name,scope);setAudit(skill.name+"：检查 "+a.files+" 项\u3002"+(a.issues.length?a.issues.map(i=>i.file+": "+i.risk).join("\n"):"未发现规则匹配风险（不代表安全）"));})}>安全审计</button>
       <button disabled={locked} onClick={()=>void act(()=>window.localAgent.enableSkill(skill.name,!skill.enabled,scope))}>{skill.enabled?"禁用":"启用"}</button>
+      <button disabled={locked||skill.enabled} onClick={()=>void act(()=>window.localAgent.updateSkill(skill.name,scope))}>更新</button>
+      <button disabled={locked||skill.enabled} onClick={()=>void act(()=>window.localAgent.rollbackSkill(skill.name,scope))}>回滚</button>
       <button disabled={locked||skill.enabled} onClick={()=>void act(()=>window.localAgent.uninstallSkill(skill.name,scope))}>卸载</button>
     </div>)}
   </div>;
