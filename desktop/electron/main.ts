@@ -9,6 +9,7 @@ import {searchProject} from "./projectSearch";
 import { runLocalChat } from "./openCodeLocalChat";
 import { acquireEngineLease } from "./engineLease";
 import { SkillLibrary } from "./skillLibrary";
+import {buildNativeMcpConfig,type StoredMcpServer} from "./openCodeMcpConfig";
 import {managedSkillIds,allowsSkillRequest} from "./skillPolicy";
 import {builtinSkillNames,installBuiltinSkill} from "./builtinSkills";
 import {installSkillZip,installGitHubSkill} from "./skillArchive";
@@ -325,20 +326,7 @@ function mcpSecretStatuses(): Record<
 }
 
 async function syncMcpSecretsToAgent(): Promise<void> {
-  try {
-    await sendRequest(
-      "mcp.secrets",
-      "mcp.changed",
-      { secrets: readMcpSecrets() },
-      {},
-      45_000
-    );
-  } catch (error) {
-    appendRuntimeLog(
-      "desktop.log",
-      "Unable to sync MCP secrets to Agent: " + String(error)
-    );
-  }
+  // Desktop MCP secrets are resolved exclusively in the native OpenCode configuration.
 }
 
 
@@ -1870,6 +1858,9 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       releaseLease = await acquireEngineLease(process.env.LCA_DATA_DIR || app.getPath("userData"));
       const globalSkills=skillLibrary(), localSkills=projectSkills(String(projectId));
       const allowedSkillIds=managedSkillIds(await globalSkills.list(),await localSkills.list());
+      const mcpInventory=await sendRequest("mcp.list","mcp.listed");
+      if(!Array.isArray(mcpInventory.payload?.servers))throw new Error("MCP 配置列表不可用");
+      const nativeMcp=buildNativeMcpConfig(mcpInventory.payload.servers as StoredMcpServer[],readMcpSecrets(),process.env);
       gateway = await startOpenCodeModel(catalog, config, credentials, selectedProfileId,
         catalogRes.payload?.global_usage as {api_calls?:number; reserved_tokens?:number} | undefined,
         async (input_bytes, max_output) => {
@@ -1877,7 +1868,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           await sendRequest("task.external.reserve", "task.loaded", {
             project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,
           }, {threadId});
-        }, [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()]);
+        }, [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()],nativeMcp);
       await openCodeRuntime.ensureStarted(gateway.configContent, projectPath);
       entry.controller.signal.throwIfAborted();
       const bindingKey = task ? "task:" + task.id : threadId;
