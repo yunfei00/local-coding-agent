@@ -17,6 +17,10 @@ declare global {
       auditSkill:(name:string,scope?:string)=>Promise<{files:number;issues:{file:string;risk:string}[]}>;
       installSkillZip:(name:string,scope:string)=>Promise<void>;
       installGitHubSkill:(name:string,repo:string,revision:string,scope:string)=>Promise<void>;
+      listBuiltinSkills:()=>Promise<string[]>;
+      installBuiltinSkill:(name:string,scope:string)=>Promise<void>;
+      updateSkill:(name:string,scope:string)=>Promise<void>;
+      rollbackSkill:(name:string,scope:string)=>Promise<void>;
       listSkills:(scope?:string)=>Promise<{name:string;enabled:boolean}[]>;
       installSkill:(name:string,scope?:string)=>Promise<{canceled:boolean}>;
       enableSkill:(name:string,enabled:boolean,scope?:string)=>Promise<void>;
