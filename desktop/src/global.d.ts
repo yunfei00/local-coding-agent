@@ -14,6 +14,7 @@ declare global {
   interface Window {
     localAgent: {
       platform: string;
+      auditSkill:(name:string)=>Promise<{files:number;issues:{file:string;risk:string}[]}>;
       listSkills:()=>Promise<{name:string;enabled:boolean}[]>;
       installSkill:(name:string)=>Promise<{canceled:boolean}>;
       enableSkill:(name:string,enabled:boolean)=>Promise<void>;
