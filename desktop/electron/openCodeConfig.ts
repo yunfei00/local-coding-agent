@@ -15,6 +15,7 @@ export type OpenCodeConfig = {
   enabled_providers?: string[];
   policies?: Array<{ action: string; resource: string; effect: string }>;
   model?: string;
+  skills?: string[];
 };
 
 export function buildOpenCodeConfig(options: {
@@ -22,6 +23,7 @@ export function buildOpenCodeConfig(options: {
   config: TaskConfig;
   credentials: Record<string, string>;
   selectedProfileId?: string | null;
+  skillDirectories?: readonly string[];
 }): OpenCodeConfig {
   const { catalog, config, credentials, selectedProfileId } = options;
   const enabledConnections = new Map(
@@ -72,6 +74,7 @@ export function buildOpenCodeConfig(options: {
   return {
     providers,
     policies,
+    ...(options.skillDirectories?.length ? {skills:[...options.skillDirectories]} : {}),
     ...(model ? { model } : {}),
   };
 }
@@ -142,8 +145,9 @@ export function selectOpenCodeProfile(catalog: ModelCatalog, selection: string |
 
 export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConfig, credentials: Record<string, string>,
   profileId: string, globalUsage: {api_calls?:number; reserved_tokens?:number} = {},
-  reserveOnline?: (inputBytes:number,maxOutput:number)=>Promise<void>) {
-  const spec = buildOpenCodeConfig({catalog, config, credentials, selectedProfileId:profileId});
+  reserveOnline?: (inputBytes:number,maxOutput:number)=>Promise<void>,
+  skillDirectories?: readonly string[]) {
+  const spec = buildOpenCodeConfig({catalog, config, credentials, selectedProfileId:profileId,skillDirectories});
   const profile = catalog.profiles.find(item => item.model_profile_id === profileId)!;
   const connection = catalog.connections.find(item => item.connection_id === profile.connection_id)!;
   const providerID = sanitizeId(connection.connection_id);
