@@ -141,6 +141,16 @@ export class OpenCodeRuntime implements EventSource {
     return id;
   }
 
+  async listMcpServers(projectRoot: string): Promise<Array<{name:string;status:string}>> {
+    const result=await this.request("/api/mcp?"+new URLSearchParams({"location[directory]":projectRoot}).toString()) as {data?:unknown};
+    if(!Array.isArray(result.data))throw new Error("OpenCode MCP 状态响应无效");
+    return result.data.map((item:unknown)=>{
+      const row=item as {name?:unknown;status?:{status?:unknown}};
+      if(typeof row?.name!=="string"||typeof row.status?.status!=="string")throw new Error("OpenCode MCP 状态项无效");
+      return {name:row.name,status:row.status.status};
+    });
+  }
+
   async getSession(sessionId: string): Promise<unknown> {
     return this.request("/api/session/" + encodeURIComponent(sessionId));
   }
