@@ -1081,7 +1081,7 @@ ipcMain.handle("agent:skills-enable",async (_event,name:unknown,enabled:unknown,
   const lib=await scopedSkills(scope);
   if(typeof name!=="string"||typeof enabled!=="boolean")throw new Error("无效技能参数");
   await mutateSkills(async()=>{
-    if(enabled){const audit=await lib.audit(name);if(audit.issues.length){const result=await dialog.showMessageBox({type:"warning",message:"技能包含潜在风险",detail:audit.issues.slice(0,20).map(i=>i.file+": "+i.risk).join("\n"),buttons:["取消","确认启用"],defaultId:0,cancelId:0});if(result.response!==1)return;}}
+    if(enabled){const audit=await lib.audit(name);if(audit.issues.some(i=>i.risk==="链接文件"||i.risk==="特殊文件"))throw new Error("技能包含不安全的文件结构");if(audit.issues.length){const result=await dialog.showMessageBox({type:"warning",message:"技能包含潜在风险",detail:audit.issues.slice(0,20).map(i=>i.file+": "+i.risk).join("\n"),buttons:["取消","确认启用"],defaultId:0,cancelId:0});if(result.response!==1)return;}}
     await lib.setEnabled(name,enabled);
   });
 });
@@ -1861,6 +1861,12 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       credentials["legacy-openai"] = currentOpenAIKey() ?? "";
       entry.controller.signal.throwIfAborted();
       releaseLease = await acquireEngineLease(process.env.LCA_DATA_DIR || app.getPath("userData"));
+      const globalSkills=skillLibrary(), localSkills=projectSkills(String(projectId));
+      const globalEnabled=(await globalSkills.list()).filter(s=>s.enabled).map(s=>s.name);
+      const localEnabled=(await localSkills.list()).filter(s=>s.enabled).map(s=>s.name);
+      const conflicts=localEnabled.filter(name=>globalEnabled.includes(name));
+      if(conflicts.length)throw new Error("全局与工程技能重名，请先禁用其中一份："+conflicts.join(", "));
+      const allowedSkillIds=new Set([...globalEnabled,...localEnabled]);
       gateway = await startOpenCodeModel(catalog, config, credentials, selectedProfileId,
         catalogRes.payload?.global_usage as {api_calls?:number; reserved_tokens?:number} | undefined,
         async (input_bytes, max_output) => {
@@ -1868,7 +1874,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           await sendRequest("task.external.reserve", "task.loaded", {
             project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,
           }, {threadId});
-        }, [await skillLibrary().nativeDirectory(),await projectSkills(String(projectId)).nativeDirectory()]);
+        }, [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()]);
       await openCodeRuntime.ensureStarted(gateway.configContent, projectPath);
       entry.controller.signal.throwIfAborted();
       const bindingKey = task ? "task:" + task.id : threadId;
@@ -2075,6 +2081,10 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
             const action = String(p.action ?? "permission");
             const resources:string[] = Array.isArray(p.resources) ? p.resources.filter((resource:unknown)=>typeof resource === "string") : [];
             const sensitive = resources.some(resource=>Object.values(credentials).some(key=>key.length>=12 && resource.includes(key)));
+            if(action==="skill" && (sensitive || !resources.length || !resources.every(id=>allowedSkillIds.has(id)))) {
+              void openCodeRuntime.replyPermission(sessionId,requestId,"reject").catch(()=>entry.controller.abort());
+              return;
+            }
             if (["read","edit","grep","glob"].includes(action)) {
               const metadata = p.metadata && typeof p.metadata === "object" ? p.metadata : undefined;
               const targets = ["grep","glob"].includes(action) ? (metadata && metadata.hidden !== true ? [metadata.path ?? metadata.root] : []) : resources;
