@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from "electron";
 type AgentEventHandler = (event: unknown) => void;
 
 contextBridge.exposeInMainWorld("localAgent", {
+  auditSkill:(name:string)=>ipcRenderer.invoke("agent:skills-audit",name),
   listSkills:()=>ipcRenderer.invoke("agent:skills-list"),
   installSkill:(name:string)=>ipcRenderer.invoke("agent:skills-install",name),
   enableSkill:(name:string,enabled:boolean)=>ipcRenderer.invoke("agent:skills-enable",name,enabled),
