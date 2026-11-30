@@ -37,11 +37,19 @@ export class SkillLibrary {
   async nativeDirectory(){return (await this.roots()).enabled;}
   list(){return this.serialize(async()=>{
     const roots=await this.roots();
-    const result:{name:string;enabled:boolean}[]=[];
+    const result:{name:string;enabled:boolean;recoveryRequired?:boolean}[]=[];
     for(const enabled of [true,false]){
       for(const entry of await readdir(enabled?roots.enabled:roots.disabled,{withFileTypes:true})){
         if(entry.isDirectory()&&!entry.isSymbolicLink()&&validName.test(entry.name))
           result.push({name:entry.name,enabled});
+      }
+    }
+    const backup=path.join(roots.root,"backups");
+    if(!await absent(backup)){
+      if(await directory(backup)!==backup)throw new Error("Unsafe backup directory");
+      for(const entry of await readdir(backup,{withFileTypes:true})){
+        if(entry.isDirectory()&&!entry.isSymbolicLink()&&validName.test(entry.name)&&!result.some(s=>s.name===entry.name))
+          result.push({name:entry.name,enabled:false,recoveryRequired:true});
       }
     }
     return result.sort((a,b)=>a.name.localeCompare(b.name));
