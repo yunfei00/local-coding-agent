@@ -1021,6 +1021,28 @@ type OpenCodeTask = {
 const activeOpenCodeTurns = new Map<string, OpenCodeTurn>();
 let preparingOpenCodeTask = false;
 const pendingOpenCodeApprovals = new Map<string, { sessionId: string; requestId: string; turnId: string; threadId: string; action:string; resources:string[]; sensitive:boolean }>();
+async function mutateSkills<T>(fn:()=>Promise<T>):Promise<T>{
+  if(preparingOpenCodeTask || activeOpenCodeTurns.size || quitInProgress)throw new Error("请先结束当前任务");
+  const release=await acquireEngineLease(process.env.LCA_DATA_DIR || app.getPath("userData"));
+  try{return await fn();}finally{await release();}
+}
+ipcMain.handle("agent:skills-list",()=>skillLibrary().list());
+ipcMain.handle("agent:skills-install",async (_event,name:unknown)=>{
+  if(typeof name!=="string")throw new Error("无效技能名称");
+  const selected=await dialog.showOpenDialog({title:"选择包含 SKILL.md 的技能目录",properties:["openDirectory"]});
+  if(selected.canceled||!selected.filePaths[0])return {canceled:true};
+  await mutateSkills(()=>skillLibrary().install(name,selected.filePaths[0]));
+  return {canceled:false};
+});
+ipcMain.handle("agent:skills-enable",async (_event,name:unknown,enabled:unknown)=>{
+  if(typeof name!=="string"||typeof enabled!=="boolean")throw new Error("无效技能参数");
+  await mutateSkills(()=>skillLibrary().setEnabled(name,enabled));
+});
+ipcMain.handle("agent:skills-uninstall",async (_event,name:unknown)=>{
+  if(typeof name!=="string")throw new Error("无效技能名称");
+  const result=await dialog.showMessageBox({type:"warning",message:"卸载已禁用的技能："+name,buttons:["取消","卸载"],defaultId:0,cancelId:0});
+  if(result.response===1)await mutateSkills(()=>skillLibrary().uninstall(name));
+});
 ipcMain.handle("agent:engine-status", () => {
   if (openCodeRuntime.bundledVersion()) installedRuntimeUpdater();
   const status = openCodeRuntime.status();
