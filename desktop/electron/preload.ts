@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("localAgent", {
   listBuiltinSkills:()=>ipcRenderer.invoke("agent:skills-builtins"),
   installBuiltinSkill:(name:string,scope:string)=>ipcRenderer.invoke("agent:skills-builtin-install",name,scope),
   updateSkill:(name:string,scope:string)=>ipcRenderer.invoke("agent:skills-update",name,scope),
+  discardSkillBackup:(name:string,scope:string)=>ipcRenderer.invoke("agent:skills-discard-backup",name,scope),
   rollbackSkill:(name:string,scope:string)=>ipcRenderer.invoke("agent:skills-rollback",name,scope),
   listSkills:(scope?:string)=>ipcRenderer.invoke("agent:skills-list",scope),
   installSkill:(name:string,scope?:string)=>ipcRenderer.invoke("agent:skills-install",name,scope),
