@@ -77,3 +77,26 @@ it("isolates project libraries and restores the previous disabled version",async
   expect(await b.list()).toEqual([]);
  }finally{await rm(root,{recursive:true,force:true});}
 });
+
+it("preserves valid versions on failed updates and recovers missing current versions",async()=>{
+ const root=await mkdtemp(path.join(tmpdir(),"lca-skills-"));
+ try{
+  const source=path.join(root,"source"),library=path.join(root,"library");
+  await mkdir(source);
+  const file=path.join(source,"SKILL.md");
+  const manifest=(body:string)=>"---\nname: sample\ndescription: Sample skill\n---\n"+body;
+  const lib=new SkillLibrary(library);
+  await writeFile(file,manifest("one"));await lib.install("sample",source);
+  await writeFile(file,"invalid");await expect(lib.update("sample",source)).rejects.toThrow();
+  const current=path.join(library,"disabled","sample");
+  expect(await readFile(path.join(current,"SKILL.md"),"utf8")).toContain("one");
+  await writeFile(file,manifest("two"));await lib.update("sample",source);
+  await expect(lib.update("sample",source)).rejects.toThrow();
+  await lib.discardBackup("sample");
+  await writeFile(file,manifest("three"));await lib.update("sample",source);
+  await rm(current,{recursive:true});
+  await expect(lib.discardBackup("sample")).rejects.toThrow();
+  await lib.rollback("sample");
+  expect(await readFile(path.join(current,"SKILL.md"),"utf8")).toContain("two");
+ }finally{await rm(root,{recursive:true,force:true});}
+});
