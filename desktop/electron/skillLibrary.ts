@@ -52,6 +52,8 @@ export class SkillLibrary {
     const src=await directory(source);
     const relative=path.relative(roots.root,src);
     if(!relative||(!relative.startsWith(".."+path.sep)&&relative!==".."&&!path.isAbsolute(relative)))throw new Error("Cannot install from managed library");
+    const reverse=path.relative(src,roots.root);
+    if(!reverse||(!reverse.startsWith(".."+path.sep)&&reverse!==".."&&!path.isAbsolute(reverse)))throw new Error("Cannot install a parent of managed library");
     const target=path.join(roots.disabled,name);
     if(!await absent(target)||!await absent(path.join(roots.enabled,name)))throw new Error("Skill already exists");
     const staging=await mkdtemp(path.join(roots.root,".install-"));
@@ -60,6 +62,7 @@ export class SkillLibrary {
       for(const entry of await readdir(from,{withFileTypes:true})){
         if(++count>MAX_FILES)throw new Error("Skill package too large");
         if(/[<>:"|?*\\]/.test(entry.name)||/[. ]$/.test(entry.name)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(entry.name))throw new Error("Unsafe file name");
+        if(entry.name.startsWith(".") || (from!==src && entry.name.toLowerCase()==="skill.md"))throw new Error("Hidden files and nested skill manifests forbidden");
         const input=path.join(from,entry.name),output=path.join(to,entry.name);
         const st=await lstat(input);
         if(st.isSymbolicLink())throw new Error("Skill links forbidden");
@@ -88,7 +91,7 @@ export class SkillLibrary {
     const source=path.join(enabled?roots.disabled:roots.enabled,name);
     const target=path.join(enabled?roots.enabled:roots.disabled,name);
     if(!await absent(target)){if(await absent(source)){await directory(target);return;}throw new Error("Duplicate skill state");}
-    await directory(source);
+    if(await directory(source)!==source)throw new Error("Unsafe skill directory");
     await rename(source,target);
   });}
   audit(name:string){return this.serialize(async()=>{
