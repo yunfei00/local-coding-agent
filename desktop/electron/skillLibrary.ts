@@ -143,6 +143,18 @@ export class SkillLibrary {
       }finally{await rm(stage,{recursive:true,force:true});}
     });
   }
+  discardBackup(name:string){return this.serialize(async()=>{
+    validateSkillName(name);
+    const roots=await this.roots();
+    const backup=path.join(roots.root,"backups");
+    if(await absent(backup))return;
+    if(await directory(backup)!==backup)throw new Error("Unsafe backup directory");
+    const previous=path.join(backup,name);
+    if(await absent(previous))return;
+    if(await directory(previous)!==previous)throw new Error("Unsafe backup");
+    await directory(path.join(roots.disabled,name));
+    await rm(previous,{recursive:true});
+  });}
   rollback(name:string){return this.serialize(async()=>{
     validateSkillName(name);
     const roots=await this.roots();
@@ -150,7 +162,9 @@ export class SkillLibrary {
     const backup=path.join(roots.root,"backups");
     if(await directory(backup)!==backup)throw new Error("Unsafe backup directory");
     const previous=path.join(backup,name),target=path.join(roots.disabled,name);
-    await directory(previous);await directory(target);
+    await directory(previous);
+    if(await absent(target)){await rename(previous,target);return;}
+    await directory(target);
     const stage=await mkdtemp(path.join(roots.root,".rollback-"));
     const displaced=path.join(stage,name);
     await rename(target,displaced);
