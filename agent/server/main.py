@@ -956,11 +956,16 @@ class AgentServer:
             )
             return
 
+        def mcp_payload():
+            if self.data_service:
+                return {"servers": [item.to_public_dict() for item in self.mcp_settings.list()]}
+            return self.mcp_runtime.public_payload()
+
         if message_type == "mcp.list":
             await ws.send_json(
                 envelope(
                     "mcp.listed",
-                    self.mcp_runtime.public_payload(),
+                    mcp_payload(),
                     request_id=request_id,
                 )
             )
@@ -987,10 +992,11 @@ class AgentServer:
                     if not isinstance(raw_config, dict):
                         raise ValueError("server must be an object.")
                     server_config = self.mcp_settings.upsert(raw_config)
-                    await self.mcp_runtime.refresh()
+                    if not self.data_service:
+                        await self.mcp_runtime.refresh()
                     result_payload = {
                         "server": server_config.to_public_dict(),
-                        **self.mcp_runtime.public_payload(),
+                        **mcp_payload(),
                     }
                     response_type = "mcp.changed"
                 elif message_type == "mcp.delete":
@@ -999,20 +1005,24 @@ class AgentServer:
                         raise ValueError("server_id is required.")
                     self.mcp_settings.delete(server_id)
                     self.mcp_runtime.secret_env.pop(server_id, None)
-                    await self.mcp_runtime.refresh()
-                    result_payload = self.mcp_runtime.public_payload()
+                    if not self.data_service:
+                        await self.mcp_runtime.refresh()
+                    result_payload = mcp_payload()
                     response_type = "mcp.changed"
                 elif message_type == "mcp.secrets":
                     raw_secrets = payload.get("secrets")
                     if not isinstance(raw_secrets, dict):
                         raise ValueError("secrets must be an object.")
-                    self.mcp_runtime.set_secrets(raw_secrets)
-                    await self.mcp_runtime.refresh()
-                    result_payload = self.mcp_runtime.public_payload()
+                    if not self.data_service:
+                        self.mcp_runtime.set_secrets(raw_secrets)
+                    if not self.data_service:
+                        await self.mcp_runtime.refresh()
+                    result_payload = mcp_payload()
                     response_type = "mcp.changed"
                 else:
-                    await self.mcp_runtime.refresh()
-                    result_payload = self.mcp_runtime.public_payload()
+                    if not self.data_service:
+                        await self.mcp_runtime.refresh()
+                    result_payload = mcp_payload()
                     response_type = "mcp.refreshed"
             except ValueError as exc:
                 await self.send_error(
