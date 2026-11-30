@@ -8,6 +8,9 @@ import {readProjectDiff} from "./projectDiff";
 import {searchProject} from "./projectSearch";
 import { runLocalChat } from "./openCodeLocalChat";
 import { acquireEngineLease } from "./engineLease";
+import { SkillLibrary } from "./skillLibrary";
+let managedSkills: SkillLibrary | undefined;
+function skillLibrary(){ return managedSkills ??= new SkillLibrary(path.join(process.env.LCA_DATA_DIR || app.getPath("userData"),"managed-skills")); }
 import { EngineEventBridge } from "./engineEventBridge";
 import { OpenCodeAdapter } from "./engineAdapter";
 import { mkdtemp } from "node:fs/promises";
@@ -1795,7 +1798,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           await sendRequest("task.external.reserve", "task.loaded", {
             project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,
           }, {threadId});
-        });
+        }, [await skillLibrary().nativeDirectory()]);
       await openCodeRuntime.ensureStarted(gateway.configContent, projectPath);
       entry.controller.signal.throwIfAborted();
       const bindingKey = task ? "task:" + task.id : threadId;
