@@ -3,6 +3,10 @@ import { contextBridge, ipcRenderer } from "electron";
 type AgentEventHandler = (event: unknown) => void;
 
 contextBridge.exposeInMainWorld("localAgent", {
+  listSkills:()=>ipcRenderer.invoke("agent:skills-list"),
+  installSkill:(name:string)=>ipcRenderer.invoke("agent:skills-install",name),
+  enableSkill:(name:string,enabled:boolean)=>ipcRenderer.invoke("agent:skills-enable",name,enabled),
+  uninstallSkill:(name:string)=>ipcRenderer.invoke("agent:skills-uninstall",name),
   readProjectDiff: ()=>ipcRenderer.invoke("agent:project-diff"),
   searchProject: (query:string,mode:"file"|"text")=>ipcRenderer.invoke("agent:project-search",query,mode),
   cancelProjectSearch: ()=>ipcRenderer.invoke("agent:project-search-cancel"),
