@@ -1,5 +1,6 @@
 import {UpdateSettings} from './UpdateSettings';
 import {OpenCodeUpdateSettings} from './OpenCodeUpdateSettings';
+import { SkillsSettingsSection } from "./SkillsSettingsSection";
 import { MCPSettingsSection } from "./MCPSettingsSection";
 import { ModelSettingsSection } from "./ModelSettingsSection";
 import { useEffect, useMemo, useState } from "react";
@@ -52,6 +53,7 @@ type Tab =
   | "models"
   | "agent"
   | "context"
+  | "skills"
   | "mcp"
   | "prompt_rules"
   | "safety";
@@ -73,6 +75,7 @@ const tabs: Array<{ id: Tab; label: string }> = [
   { id: "models", label: "Models & Routing" },
   { id: "agent", label: "Agent" },
   { id: "context", label: "Context" },
+  { id: "skills", label: "Skills 技能" },
   { id: "mcp", label: "MCP" },
   { id: "prompt_rules", label: "Prompt Rules" },
   { id: "safety", label: "Safety" }
@@ -652,6 +655,7 @@ export function SettingsPanel({
           ) : null}
 
           {tab === "models" ? <ModelSettingsSection threadId={threadId} running={running} /> : null}
+          {tab === "skills" ? <SkillsSettingsSection running={running} /> : null}
           {tab === "mcp" ? (
             <MCPSettingsSection running={running} />
           ) : null}
