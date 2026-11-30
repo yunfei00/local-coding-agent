@@ -91,6 +91,33 @@ export class SkillLibrary {
     await directory(source);
     await rename(source,target);
   });}
+  audit(name:string){return this.serialize(async()=>{
+    validateSkillName(name);
+    const roots=await this.roots();
+    const enabled=path.join(roots.enabled,name);
+    const target=await directory(await absent(enabled)?path.join(roots.disabled,name):enabled);
+    const issues:{file:string;risk:string}[]=[];
+    let files=0,bytes=0;
+    async function scan(folder:string){
+      for(const entry of await readdir(folder,{withFileTypes:true})){
+        const file=path.join(folder,entry.name),rel=path.relative(target,file);
+        const st=await lstat(file);
+        if(++files>MAX_FILES)throw new Error("Skill package too large");
+        if(st.isSymbolicLink()){issues.push({file:rel,risk:"链接文件"});continue;}
+        if(st.isDirectory()){if(await directory(file)!==file)throw new Error("Unsafe directory");await scan(file);continue;}
+        if(!st.isFile()){issues.push({file:rel,risk:"特殊文件"});continue;}
+        bytes+=st.size;if(bytes>MAX_BYTES)throw new Error("Skill package too large");
+        if(/\.(py|sh|ps1|bat|cmd|js|ts|exe|dll|msi)$/i.test(file))issues.push({file:rel,risk:"可执行内容"});
+        if(/\.(md|txt|json|yaml|yml|py|sh|ps1|bat|cmd|js|ts)$/i.test(file)){
+          const content=await readFile(file,"utf8");
+          if(/(?:curl|wget|Invoke-WebRequest).{0,160}(?:\||iex|bash)/i.test(content))issues.push({file:rel,risk:"远程命令执行"});
+          if(/rm\s+-rf|Remove-Item.{0,100}-Recurse|\.ssh|\.env\b|id_rsa/i.test(content))issues.push({file:rel,risk:"敏感文件或破坏性命令"});
+        }
+      }
+    }
+    await scan(target);
+    return {files,issues};
+  });}
   uninstall(name:string){return this.serialize(async()=>{
     validateSkillName(name);
     const roots=await this.roots();
