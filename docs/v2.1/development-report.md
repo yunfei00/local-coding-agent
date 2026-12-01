@@ -6,7 +6,12 @@
 
 - 分支：`feature/opencode-mcp`
 - 基线：`0085b639409cdfa0276db48b5b9adccf4b95db91`（P2 既有修复，CI 已全绿）
-- 本次提交：见本节末尾「提交记录」
+- 本次最终提交：`e63e068cd4f67b8e843994d5812d45fd8669b912`
+- 本次新增提交：
+  - `c03f1b6` 通过认证 API 注册原生 MCP 服务并闭合工具权限链路
+  - `b6466fe` 连接测试传入当前工程
+  - `e63e068` 迁移测试改用 SCHEMA_VERSION 断言
+- Draft PR：https://github.com/yunfei00/local-coding-agent/pull/43
 
 ## 2. 本次实际完成的工作
 
@@ -66,7 +71,9 @@
 | `npm --prefix desktop run test` | 198 → 213 项通过（新增 15 项） |
 | `p2-mcp-native.cjs`（真实 OpenCode 2.2.6） | 15/15 PASS |
 | `p3-real-model.cjs --skip-model` | 环境与 MCP 自检 PASS，模型项 NOT_RUN |
-| Python 单测 | 见 CI（本地全量包含 Electron 端到端，耗时较长） |
+| Python 单测 | CI 通过（Ubuntu + Windows） |
+| Windows CI | 全绿（含 Native MCP stdio and Streamable HTTP integration） |
+| Ubuntu CI | 全绿 |
 
 ## 4. 未验证项（保持 NOT_RUN）
 
