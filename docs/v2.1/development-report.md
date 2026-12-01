@@ -35,7 +35,7 @@
 | `npm run desktop:typecheck` | PASS |
 | `npm run desktop:test` | PASS?58 files / 217 tests? |
 | `npm run agent:check` | PASS |
-| `npm run agent:test` | ??????? |
+| `npm run agent:test` | PASS?786 tests, OK, skipped=2? |
 | `npm run desktop:build` | ??? |
 | `npm run validate` | ??? |
 | `node scripts/validation/desktop-smoke.cjs --product-ui` | ????? Windows/????? |
