@@ -199,7 +199,7 @@ declare global {
         }>;
         actions: string[];
       }>;
-      testMcpServer: (serverId: string) => Promise<{
+      testMcpServer: (serverId: string, projectId?: string) => Promise<{
         status: "connected" | "failed" | "untrusted" | "disabled";
         message: string;
         tools?: Array<{ tool: string; action: string; description: string }>;

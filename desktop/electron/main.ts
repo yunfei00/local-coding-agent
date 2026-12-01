@@ -1462,9 +1462,9 @@ ipcMain.handle("agent:mcp-tools", async (_event, serverId?: string, projectId?: 
 });
 
 /** Connection test: trust is required, and the result is a real MCP handshake. */
-ipcMain.handle("agent:mcp-test", async (_event, serverId: string) => {
+ipcMain.handle("agent:mcp-test", async (_event, serverId: string, projectId?: string) => {
   assertMcpSettingsIdle();
-  const rows = await loadScopedMcpRows(null);
+  const rows = await loadScopedMcpRows(projectId ?? null);
   const target = rows.find((row) => row.id === String(serverId));
   if (!target) throw new Error("未找到该 MCP 服务");
   if (!target.trusted) return { status: "untrusted", message: "该服务尚未授权信任，无法连接测试。" };

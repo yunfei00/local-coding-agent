@@ -334,7 +334,7 @@ export function MCPSettingsSection({
     if (!draft.id || running || busy) return;
     setTestResult({ status: "testing", message: "正在连接…" });
     try {
-      const result = await window.localAgent.testMcpServer(draft.id);
+      const result = await window.localAgent.testMcpServer(draft.id, projectId);
       setTestResult({ status: result.status, message: result.message });
     } catch (nextError) {
       setTestResult({ status: "failed", message: String(nextError) });
