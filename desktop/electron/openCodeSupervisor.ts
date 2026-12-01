@@ -91,10 +91,17 @@ export class OpenCodeSupervisor {
     const probePermission = this.options.compatibilityProbe === true && /^\/api\/session\/[A-Za-z0-9_-]+\/permission$/.test(route);
     const promptAllowed = this.localChat || this.options.allowPrompt === true;
     const privateContext = method === "GET" && session?.[2] === "/context" && this.options.allowPrompt === true;
-    const mcpInventory = method==="GET" && this.options.allowPrompt===true &&
-      route==="/api/mcp?"+new URLSearchParams({"location[directory]":this.options.cwd ?? ""}).toString() &&
-      !!this.options.cwd;
-    const allowed = mcpInventory || (method==="GET" && (route==="/api/info" || route==="/api/session" || route==="/api/session/active" || (session && !session[2] && session[1]))) ||
+    // Managed-inventory routes are bound to this runtime's own project directory. They
+    // never accept a caller-supplied location, so a compromised renderer cannot read or
+    // mutate another project's MCP state through the sidecar.
+    const managed = this.options.allowPrompt === true && !!this.options.cwd;
+    const locationQuery = "?"+new URLSearchParams({"location[directory]":this.options.cwd ?? ""}).toString();
+    const mcpInventory = managed && method==="GET" && route==="/api/mcp"+locationQuery;
+    const mcpResources = managed && method==="GET" && route==="/api/mcp/resource"+locationQuery;
+    const skillInventory = managed && method==="GET" && route==="/api/skill"+locationQuery;
+    const mcpAdmin = managed && /^\/api\/experimental\/mcp\/[A-Za-z0-9_-]{1,80}(\/(?:connect|disconnect))?\?/.test(route);
+    const allowed = mcpInventory || mcpResources || skillInventory || mcpAdmin ||
+      (method==="GET" && (route==="/api/info" || route==="/api/session" || route==="/api/session/active" || (session && !session[2] && session[1]))) ||
       privateContext || (method==="POST" && (route==="/api/session" || (session && (session[2]==="/interrupt" || (promptAllowed && session[2]==="/prompt"))))) ||
       (this.options.allowPrompt === true && (
         ((method==="DELETE" || method==="PATCH") && !!session && !session[2]) ||
@@ -135,6 +142,14 @@ export class OpenCodeSupervisor {
         throw new Error("Invalid prompt delivery");
       }
       body={text:input.text,...(input.id ? {id:input.id} : {}),...(input.delivery ? {delivery:input.delivery,resume:false} : {})};
+    } else if(mcpAdmin) {
+      if(method==="PUT"){
+        const config=(body as {config?:unknown}|undefined)?.config;
+        if(!isNativeMcpServerConfig(config)) throw new Error("Invalid MCP server config");
+        body={config};
+      } else if(method==="DELETE" || method==="POST"){
+        if(body!==undefined) throw new Error("Unexpected request body");
+      } else throw new Error("Route not allowed");
     } else if(body!==undefined) throw new Error("Unexpected request body");
     const response=await fetch(this.origin+route,{method,headers:{...this.headers(),"content-type":"application/json"},body:body===undefined?undefined:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(method==="GET" ? 5000 : promptAllowed ? 30000 : 8000)});
     if(!response.ok){await response.body?.cancel();throw new SidecarHttpError(response.status);}
@@ -180,4 +195,44 @@ export class SidecarHttpError extends Error {
   constructor(readonly status: number) {
     super("Sidecar HTTP " + status);
   }
+}
+
+const stringRecord = (value: unknown, limit: number): boolean =>
+  value === undefined || (!!value && typeof value === "object" && !Array.isArray(value) &&
+    Object.entries(value as Record<string, unknown>).every(([key, item]) =>
+      /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) && typeof item === "string" && !/[\r\n\0]/.test(item) && item.length <= limit));
+
+const timeoutShape = (value: unknown): boolean =>
+  value === undefined || (!!value && typeof value === "object" && !Array.isArray(value) &&
+    Object.values(value as Record<string, unknown>).every((item) =>
+      typeof item === "number" && Number.isInteger(item) && item > 0 && item <= 3_600_000));
+
+/**
+ * Defense in depth for the managed MCP registration route: only the exact native
+ * shape this application builds is accepted, and Code Mode plus pooling stay off.
+ */
+export function isNativeMcpServerConfig(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const config = value as Record<string, unknown>;
+  if (config.codemode !== false || config.pool !== false) return false;
+  if (config.disabled !== undefined || config.protocol !== undefined) return false;
+  if (!timeoutShape(config.timeout)) return false;
+  if (config.type === "local") {
+    const command = config.command;
+    if (!Array.isArray(command) || command.length === 0 || command.length > 64) return false;
+    if (!command.every((item) => typeof item === "string" && item.length > 0 && item.length <= 4096 && !item.includes("\0"))) return false;
+    if (!stringRecord(config.environment, 8192)) return false;
+    if (config.cwd !== undefined && (typeof config.cwd !== "string" || !path.isAbsolute(config.cwd) || config.cwd.includes("\0"))) return false;
+    return true;
+  }
+  if (config.type === "remote") {
+    if (typeof config.url !== "string" || config.url.length > 2048 || /[\s\0]/.test(config.url)) return false;
+    let url: URL;
+    try { url = new URL(config.url); } catch { return false; }
+    if (url.username || url.password || url.hash) return false;
+    if (!(url.protocol === "https:" || (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))) return false;
+    if (config.oauth !== false) return false;
+    return stringRecord(config.headers, 8192);
+  }
+  return false;
 }

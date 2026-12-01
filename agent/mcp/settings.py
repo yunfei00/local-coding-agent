@@ -71,6 +71,9 @@ class MCPStoredServer:
     trusted: bool
     timeout_seconds: float
     updated_at: str
+    cwd: str | None = None
+    scope: str = "global"
+    project_id: str | None = None
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -146,6 +149,9 @@ class MCPSettingsManager:
                     trusted=bool(row["trusted"]),
                     timeout_seconds=float(row["timeout_seconds"]),
                     updated_at=str(row["updated_at"]),
+                    cwd=(str(row["cwd"]) if row.get("cwd") else None),
+                    scope=str(row.get("scope") or "global"),
+                    project_id=(str(row["project_id"]) if row.get("project_id") else None),
                 )
             )
         return result
@@ -174,6 +180,9 @@ class MCPSettingsManager:
         )
         enabled = bool(payload.get("enabled", True))
         trusted = bool(payload.get("trusted", False))
+        scope = str(payload.get("scope") or "global").strip().lower()
+        project_id = str(payload.get("project_id") or "").strip() or None
+        cwd = str(payload.get("cwd") or "").strip() or None
         try:
             timeout_seconds = float(payload.get("timeout_seconds", 30))
         except (TypeError, ValueError) as exc:
@@ -181,6 +190,22 @@ class MCPSettingsManager:
 
         if not name:
             raise ValueError("MCP server name cannot be empty.")
+        if scope not in {"global", "project"}:
+            raise ValueError("MCP scope must be 'global' or 'project'.")
+        if scope == "project":
+            if not project_id:
+                raise ValueError("Project-scoped MCP servers require a project.")
+            if not self.store.project_exists(project_id):
+                raise ValueError("MCP project does not exist.")
+        else:
+            # A global server must not keep a stale project binding, otherwise the
+            # same row could silently become project-scoped after an edit.
+            project_id = None
+        if cwd is not None:
+            if "\x00" in cwd or len(cwd) > 4096:
+                raise ValueError("MCP working directory is invalid.")
+            if not os.path.isabs(cwd):
+                raise ValueError("MCP working directory must be an absolute path.")
         duplicate = next(
             (
                 item
@@ -265,6 +290,9 @@ class MCPSettingsManager:
             trusted=trusted,
             timeout_seconds=timeout_seconds,
             updated_at=updated_at,
+            cwd=cwd,
+            scope=scope,
+            project_id=project_id,
         )
         item = self.get(server_id)
         if item is None:

@@ -180,6 +180,30 @@ declare global {
           }
         >;
       }>;
+      listMcpTools: (
+        serverId?: string,
+        projectId?: string
+      ) => Promise<{
+        servers: Array<{
+          serverId: string;
+          serverName: string;
+          error?: string;
+          tools: Array<{
+            serverId: string;
+            serverName: string;
+            tool: string;
+            action: string;
+            description: string;
+            inputSchema: unknown;
+          }>;
+        }>;
+        actions: string[];
+      }>;
+      testMcpServer: (serverId: string) => Promise<{
+        status: "connected" | "failed" | "untrusted" | "disabled";
+        message: string;
+        tools?: Array<{ tool: string; action: string; description: string }>;
+      }>;
       getGitOverview: () => Promise<AgentEnvelope>;
       openManagedWorktree: (
         pathValue: string,

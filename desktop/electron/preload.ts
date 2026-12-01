@@ -87,6 +87,10 @@ contextBridge.exposeInMainWorld("localAgent", {
     ipcRenderer.invoke("agent:mcp-delete", serverId),
   refreshMcpServers: () =>
     ipcRenderer.invoke("agent:mcp-refresh"),
+  listMcpTools: (serverId?: string, projectId?: string) =>
+    ipcRenderer.invoke("agent:mcp-tools", serverId, projectId),
+  testMcpServer: (serverId: string) =>
+    ipcRenderer.invoke("agent:mcp-test", serverId),
   getPromptRules: (threadId?: string) =>
     ipcRenderer.invoke("agent:prompt-rules-get", threadId),
   setPromptRule: (

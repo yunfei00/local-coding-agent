@@ -934,6 +934,14 @@ function App() {
         return;
       }
 
+      if (event.type === "turn.notice") {
+        const message = String(event.payload?.message ?? "").trim();
+        if (!message) return;
+        const id = "notice:" + event.turn_id + ":" + Date.now() + ":" + Math.random().toString(36).slice(2, 8);
+        setItems((current) => [...current, { id, role: "system", text: message }]);
+        return;
+      }
+
       if (event.type === "turn.status" && event.turn_id) {
         const message = String(event.payload?.message ?? "Agent is working…");
         const id = "status:" + event.turn_id;

@@ -9,7 +9,8 @@ import {searchProject} from "./projectSearch";
 import { runLocalChat } from "./openCodeLocalChat";
 import { acquireEngineLease } from "./engineLease";
 import { SkillLibrary } from "./skillLibrary";
-import {buildNativeMcpConfig,type StoredMcpServer} from "./openCodeMcpConfig";
+import {buildNativeMcpConfig,serversForProject,type StoredMcpServer} from "./openCodeMcpConfig";
+import {discoverMcpTools,summarizeMcpInput,type McpToolCatalog} from "./mcpTools";
 import {managedSkillIds,allowsSkillRequest} from "./skillPolicy";
 import {builtinSkillNames,installBuiltinSkill} from "./builtinSkills";
 import {installSkillZip,installGitHubSkill} from "./skillArchive";
@@ -1438,6 +1439,42 @@ ipcMain.handle("agent:mcp-refresh", async () => {
   };
 });
 
+async function loadScopedMcpRows(projectId?: string | null): Promise<StoredMcpServer[]> {
+  const listed = await sendRequest("mcp.list", "mcp.listed");
+  const rows = listed.payload?.servers;
+  if (!Array.isArray(rows)) throw new Error("MCP 配置列表不可用");
+  const scoped = serversForProject(rows as StoredMcpServer[], projectId);
+  // A project-scoped row without a project is never exposed outside its project.
+  return projectId === undefined ? scoped.filter((row) => (row.scope ?? "global") === "global") : scoped;
+}
+
+/**
+ * Read-only tool discovery for the settings UI. This performs the MCP handshake
+ * itself and never starts a second agent runtime, so it cannot execute tools.
+ */
+ipcMain.handle("agent:mcp-tools", async (_event, serverId?: string, projectId?: string) => {
+  assertMcpSettingsIdle();
+  const rows = await loadScopedMcpRows(projectId ?? null);
+  const targets = serverId ? rows.filter((row) => row.id === String(serverId)) : rows;
+  if (serverId && targets.length === 0) throw new Error("未找到该 MCP 服务");
+  const catalog = await discoverMcpTools(targets, { environment: process.env, secrets: readMcpSecrets() });
+  return { servers: catalog.servers, actions: catalog.actions };
+});
+
+/** Connection test: trust is required, and the result is a real MCP handshake. */
+ipcMain.handle("agent:mcp-test", async (_event, serverId: string) => {
+  assertMcpSettingsIdle();
+  const rows = await loadScopedMcpRows(null);
+  const target = rows.find((row) => row.id === String(serverId));
+  if (!target) throw new Error("未找到该 MCP 服务");
+  if (!target.trusted) return { status: "untrusted", message: "该服务尚未授权信任，无法连接测试。" };
+  if (!target.enabled) return { status: "disabled", message: "该服务已禁用。" };
+  const catalog = await discoverMcpTools([target], { environment: process.env, secrets: readMcpSecrets() });
+  const entry = catalog.servers[0];
+  if (entry?.error) return { status: "failed", message: entry.error, tools: [] };
+  return { status: "connected", message: "连接成功，已读取 " + (entry?.tools.length ?? 0) + " 个工具。", tools: entry?.tools ?? [] };
+});
+
 ipcMain.handle(
   "agent:context-get",
   async (_event, threadId: string) => {
@@ -1865,7 +1902,15 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       const allowedSkillIds=managedSkillIds(await globalSkills.list(),await localSkills.list());
       const mcpInventory=await sendRequest("mcp.list","mcp.listed");
       if(!Array.isArray(mcpInventory.payload?.servers))throw new Error("MCP 配置列表不可用");
-      const nativeMcp=buildNativeMcpConfig(mcpInventory.payload.servers as StoredMcpServer[],readMcpSecrets(),process.env);
+      // Only global servers plus servers bound to this project may run for this turn.
+      const scopedMcp=serversForProject(mcpInventory.payload.servers as StoredMcpServer[],projectId);
+      const nativeMcp=buildNativeMcpConfig(scopedMcp,readMcpSecrets(),process.env);
+      // The catalog is built by a read-only MCP handshake against the same servers that
+      // are registered below, so every granted action is proven to exist and belongs to
+      // exactly one registered server.
+      const mcpCatalog:McpToolCatalog=await discoverMcpTools(scopedMcp,{
+        environment:process.env,secrets:readMcpSecrets(),signal:entry.controller.signal,
+      });
       gateway = await startOpenCodeModel(catalog, config, credentials, selectedProfileId,
         catalogRes.payload?.global_usage as {api_calls?:number; reserved_tokens?:number} | undefined,
         async (input_bytes, max_output) => {
@@ -1873,12 +1918,23 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           await sendRequest("task.external.reserve", "task.loaded", {
             project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,
           }, {threadId});
-        }, [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()],nativeMcp);
+        }, [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()]);
       await openCodeRuntime.ensureStarted(gateway.configContent, projectPath);
       entry.controller.signal.throwIfAborted();
+      await openCodeRuntime.registerMcpServers(projectPath,nativeMcp.servers);
       const inventory=await openCodeRuntime.listMcpServers(projectPath);
       const expected=new Set(Object.keys(nativeMcp.servers));
       if(inventory.some(server=>!expected.has(server.name)))throw new Error("发现未登记的原生 MCP 服务，已阻止任务");
+      const connected=new Set(inventory.filter(server=>server.status==="connected").map(server=>server.name));
+      const mcpFailures=inventory.filter(server=>server.status==="failed"||server.status==="needs_auth");
+      if(mcpFailures.length)broadcastAgentEvent({type:"turn.notice",request_id:"req_"+randomUUID().replace(/-/g,""),turn_id:turnId,thread_id:threadId,timestamp:new Date().toISOString(),
+        payload:{message:"部分 MCP 服务未连接："+mcpFailures.map(server=>server.name).join("、")+"。其工具本轮不可用。"}});
+      // A tool is granted only when its server is really connected, so a server that
+      // failed to start can never widen the permission ruleset.
+      const mcpActions=mcpCatalog.servers
+        .filter(server=>connected.has(server.serverId))
+        .flatMap(server=>server.tools.map(tool=>tool.action));
+      const grantedMcp=new Set(mcpActions);
       const bindingKey = task ? "task:" + task.id : threadId;
       const binding = await openCodeRuntime.bindings().get(bindingKey);
       if (binding && (binding.engine !== "opencode" || path.relative(binding.projectRoot, projectPath) !== "")) throw new Error("会话与当前工程不匹配");
@@ -1889,7 +1945,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           const snapshot = await openCodeRuntime.getSession(sessionId) as {data?:{id?:string;location?:{directory?:string}}};
           if (snapshot.data?.id !== sessionId || !snapshot.data.location?.directory ||
               path.relative(projectPath, snapshot.data.location.directory) !== "") throw new Error("运行时会话目录不匹配");
-          await openCodeRuntime.updatePermissions(sessionId, mode);
+          await openCodeRuntime.updatePermissions(sessionId, mode, mcpActions);
         } catch (error) {
           if (!(error instanceof SidecarHttpError && error.status === 404)) throw error;
           if (resumePlanId) throw new Error("原 OpenCode 会话已丢失。请先核对检查点和工作区。");
@@ -1897,7 +1953,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         }
       }
       if (!sessionId) {
-        sessionId = await openCodeRuntime.createSession(prompt.slice(0, 80), projectPath, bindingKey, mode);
+        sessionId = await openCodeRuntime.createSession(prompt.slice(0, 80), projectPath, bindingKey, mode, mcpActions);
         newSession = true;
       }
       entry.sessionId = sessionId;
@@ -2085,6 +2141,26 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
             const sensitive = resources.some(resource=>Object.values(credentials).some(key=>key.length>=12 && resource.includes(key)));
             if(action==="skill" && !allowsSkillRequest(allowedSkillIds,resources,sensitive)) {
               void openCodeRuntime.replyPermission(sessionId,requestId,"reject").catch(()=>entry.controller.abort());
+              return;
+            }
+            // MCP tools are identified by the native action name `<server>_<tool>`. A
+            // request that is not in this turn's granted catalog is refused before the
+            // user is asked, so a server that lists new tools mid-turn cannot widen scope.
+            if(action.startsWith("mcp_")){
+              const tool=grantedMcp.has(action)?mcpCatalog.byAction.get(action):undefined;
+              if(!tool){
+                void openCodeRuntime.replyPermission(sessionId,requestId,"reject").catch(()=>entry.controller.abort());
+                broadcastAgentEvent({type:"turn.notice",request_id:"req_"+randomUUID().replace(/-/g,""),turn_id:turnId,thread_id:threadId,timestamp:new Date().toISOString(),
+                  payload:{message:"已拒绝未登记的 MCP 工具调用："+action}});
+                return;
+              }
+              const metadata=p.metadata&&typeof p.metadata==="object"?(p.metadata as {input?:unknown}).input:undefined;
+              pendingOpenCodeApprovals.set(approvalId,{sessionId,requestId,turnId,threadId,action,resources,sensitive});
+              broadcastAgentEvent({type:"approval.requested",request_id:"req_"+randomUUID().replace(/-/g,""),turn_id:turnId,thread_id:threadId,timestamp:new Date().toISOString(),payload:{
+                approval_id:approvalId,tool:action,arguments:{resources:resources.slice(0,20).map(resource=>resource.slice(0,2000))},
+                reason:`MCP 工具调用：${tool.serverName} / ${tool.tool}。${tool.description||"该工具可能访问工程外部系统。"}`,
+                risk:"mcp",engine:"opencode",mcp:{server:tool.serverName,server_id:tool.serverId,tool:tool.tool,description:tool.description,input:summarizeMcpInput(metadata,Object.values(readMcpSecrets()).flatMap(values=>Object.values(values)))},
+              }});
               return;
             }
             if (["read","edit","grep","glob"].includes(action)) {
