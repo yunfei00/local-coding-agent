@@ -21,7 +21,7 @@ class ReleaseCandidateVersionTests(unittest.TestCase):
         desktop_package = json.loads((root / "desktop" / "package.json").read_text(encoding="utf-8"))
         pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
 
-        self.assertEqual(APP_VERSION, "2.0.0")
+        self.assertEqual(APP_VERSION, "2.1.0")
         self.assertEqual(root_package["version"], APP_VERSION)
         self.assertEqual(desktop_package["version"], APP_VERSION)
         self.assertEqual(pyproject["project"]["version"], APP_VERSION)
