@@ -2036,6 +2036,16 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       emitMetrics();
       let bridgeFailed = false;
       let terminalError = "";
+      let terminalErrorDetail = "";
+      const captureTerminalError = (error: unknown) => {
+        if (typeof error === "string") { terminalErrorDetail = error.slice(0, 500); return; }
+        if (!error || typeof error !== "object") return;
+        const record = error as Record<string, unknown>;
+        const identity = record._tag ?? record.name ?? record.code;
+        if (typeof identity === "string" && /^[a-zA-Z0-9_.:-]{1,100}$/.test(identity)) terminalError = identity;
+        const message = [record.message, record.detail, record.reason].find(value => typeof value === "string" && value.trim());
+        if (typeof message === "string") terminalErrorDetail = message.slice(0, 500);
+      };
       const appendDelta = (delta:string) => {
         if (!delta) return;
         assistant += delta;
@@ -2199,11 +2209,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           terminal = true;
           const oc = String((event.payload as any)?.outcome ?? "failed");
           entry.outcome = oc;
-          const error = (event.payload as {error?:unknown}).error;
-          if (error && typeof error === "object") {
-            const identity = (error as {name?:unknown; _tag?:unknown})._tag ?? (error as {name?:unknown}).name;
-            if (typeof identity === "string" && /^[a-zA-Z0-9_.-]{1,100}$/.test(identity)) terminalError = identity;
-          }
+          captureTerminalError((event.payload as {error?:unknown}).error);
           entry.controller.abort();
         }
       }).catch(() => { bridgeFailed = true; });
@@ -2245,14 +2251,37 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       }
       entry.controller.abort();
       await drainEvents();
-      const recovered = !entry.cancelled ? durableCompletion ?? await recover() : undefined;
-      if (!entry.cancelled && terminal && entry.outcome === "succeeded") consumeAnswer("",true);
-      if (terminal && entry.outcome === "succeeded" && !entry.cancelled) {
-        if (!entry.cancelled && recovered?.outcome === "succeeded" && recovered.text.startsWith(assistant)) {
+      let recovered = !entry.cancelled ? durableCompletion ?? await recover() : undefined;
+      if (!recovered && !entry.cancelled && !finished) {
+        await new Promise((r) => setTimeout(r, 1500));
+        recovered = await recover();
+      }
+      if (!entry.cancelled && recovered?.outcome === "succeeded") {
+        // Durable session context is authoritative for terminal state. It also
+        // reconciles cases where the event stream missed the terminal event.
+        if (!terminal || entry.outcome !== "succeeded") {
+          terminal = true;
+          finished = true;
+          entry.outcome = "succeeded";
+        }
+        consumeAnswer("", true);
+        if (recovered.text.startsWith(assistant)) {
           appendDelta(recovered.text.slice(assistant.length));
-        } else if (durableCompletion && !entry.cancelled) {
+        } else if (assistant && !assistant.startsWith(recovered.text.slice(0, Math.min(assistant.length, 200)))) {
           terminalError = "OPENCODE_RECOVERY_TEXT_MISMATCH";
           entry.outcome = "failed";
+        }
+      } else if (!entry.cancelled && terminal && entry.outcome === "succeeded") {
+        consumeAnswer("", true);
+        if (durableCompletion && !durableCompletion.text.startsWith(assistant)) {
+          terminalError = "OPENCODE_RECOVERY_TEXT_MISMATCH";
+          entry.outcome = "failed";
+        }
+      } else if (!entry.cancelled && recovered && (recovered.outcome === "failed" || recovered.outcome === "interrupted")) {
+        if (!terminal || (entry.outcome !== "succeeded" && entry.outcome !== recovered.outcome)) {
+          terminal = true;
+          finished = true;
+          if (entry.outcome !== "succeeded") entry.outcome = recovered.outcome;
         }
       }
       if (assistant) await sendRequest("turn.record_external", "turn.recorded", { project_id:projectId, role: "assistant", content: assistant.slice(0,200000) }, { threadId });
@@ -2260,15 +2289,36 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         end("turn.cancelled");
       } else if (!finished || entry.outcome !== "succeeded") {
         const usage = gateway.usage();
-        const diagnostic = [terminalError, usage.lastStatus && `model relay HTTP ${usage.lastStatus}`, usage.failure,
-          `requests=${usage.upstreamRequests}`, usage.requests !== usage.upstreamRequests && `relay_attempts=${usage.requests}`].filter(Boolean).join(" / ");
         const limit=usage.interruption;
         const cause=limit ? `${limit.message}（${limit.source==="provider"?"上游":"本地"} HTTP ${limit.status}）` : undefined;
         partial=!!limit && [...toolCalls.values()].some(tool=>tool.status==="completed" &&
           ["write","edit","multiedit","apply_patch","write_file","create_file"].includes(tool.name??""));
         interruptionMessage=partial ? `部分完成（未验收）：${cause}。已完成的文件操作已保留。` : cause;
-        const msg = interruptionMessage ?? (Date.now() >= timeoutAt && !finished ? "OpenCode 执行超时" : bridgeFailed ? "OpenCode 连接中断或状态无法确认" : `OpenCode 执行失败 (${diagnostic})`);
-        end("turn.failed",msg);
+        const redactDiagnostic = (value: string) => {
+          let text = value;
+          for (const secret of Object.values(credentials)) {
+            if (typeof secret === "string" && secret.length >= 12) text = text.split(secret).join("<REDACTED>");
+          }
+          return text.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/g, "Bearer <REDACTED>").slice(0, 300);
+        };
+        const toolFailureCount = [...toolCalls.values()].filter(tool => tool.status === "failed").length;
+        const diagnostic = [
+          terminalError,
+          terminalErrorDetail && redactDiagnostic(terminalErrorDetail),
+          usage.lastStatus !== undefined && `model relay HTTP ${usage.lastStatus}`,
+          usage.failure && redactDiagnostic(usage.failure),
+          `requests=${usage.upstreamRequests}`,
+          usage.requests !== usage.upstreamRequests && `relay_attempts=${usage.requests}`,
+          !finished && `finished=false`,
+          bridgeFailed && `bridge_failed=true`,
+          recovered?.outcome && `recovered=${recovered.outcome}`,
+          toolFailureCount > 0 && `tool_failures=${toolFailureCount}`,
+        ].filter(Boolean).join(" / ");
+        const timeoutMsg = Date.now() >= timeoutAt && !finished ? "OpenCode 执行超时" : undefined;
+        const bridgeMsg = bridgeFailed && !finished ? "OpenCode 连接中断或状态无法确认" : undefined;
+        const failedMsg = `OpenCode 执行失败 (${diagnostic || "unknown"})`;
+        const msg = interruptionMessage ?? timeoutMsg ?? bridgeMsg ?? failedMsg;
+        end("turn.failed", msg);
         if(partial) await sendRequest("turn.record_external","turn.recorded",{project_id:projectId,role:"assistant",content:msg},{threadId});
       } else if (!task && !assistant.trim() && !toolCalls.size) {
         entry.outcome="failed";
