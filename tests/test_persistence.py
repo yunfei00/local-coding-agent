@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent.persistence.store import SQLiteStore
+from agent.persistence.store import SCHEMA_VERSION, SQLiteStore
 from agent.server.projects import ProjectRegistry
 
 
@@ -112,7 +112,7 @@ class SQLitePersistenceTests(unittest.TestCase):
             )
             self.assertEqual(
                 reopened_store.connection.execute("PRAGMA user_version").fetchone()[0],
-                7,
+                SCHEMA_VERSION,
             )
             reopened_store.close()
 
