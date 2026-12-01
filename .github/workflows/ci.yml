@@ -41,6 +41,9 @@ jobs:
       - name: Credential and private artifact scan
         run: uv run python scripts/validation/credential_scan.py
 
+      - name: Repository text encoding
+        run: uv run --no-sync python scripts/validation/check_text_encoding.py
+
       - name: Electron headless test display
         if: runner.os == 'Linux'
         shell: bash
