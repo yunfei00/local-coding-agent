@@ -56,6 +56,8 @@ import {readProtectedJSON,writeProtectedCipher} from './vaultFile';
 import {appendBoundedLog} from './runtimeLog';
 import {UpdateManager} from './updateManager';
 import {desktopArtifact} from "./desktopArtifact";
+import {createInterface} from "node:readline";
+import {agentStartupFailure, parseAgentStartupFailure, type AgentStartupFailure} from "./agentStartup";
 
 async function selectOpenCodeBinary(): Promise<{canceled:boolean;filePaths:string[]}> {
   const bundled=path.join(process.resourcesPath,"opencode","opencode.exe");
@@ -83,6 +85,7 @@ type AgentStatus = {
   version?: string;
   protocol?: string;
   error?: string;
+  failure?: AgentStartupFailure;
 };
 
 type AgentEnvelope = {
@@ -106,6 +109,7 @@ let agentProcess: ChildProcessWithoutNullStreams | null = null;
 let agentSocket: WebSocket | null = null;
 let agentToken: string | null = null;
 let agentStatus: AgentStatus = { state: "starting" };
+let startupTimeout: NodeJS.Timeout | undefined;
 let stdoutBuffer = "";
 let shuttingDown = false;
 let quitInProgress = false;
@@ -187,6 +191,11 @@ function packagedAgentPath(): string {
 
 function logDirectory(): string {
   return path.join(app.getPath("userData"), "logs");
+}
+
+function setAgentFailure(failure: AgentStartupFailure): void {
+  agentStatus = { ...agentStatus, state: "error", failure, error: failure.detail };
+  appendRuntimeLog("desktop.log", "Data service failure: " + failure.code);
 }
 
 type SecretStorageMode =
@@ -557,6 +566,8 @@ function connectAgentWebSocket(ready: {
   agentSocket = socket;
 
   socket.on("open", () => {
+    if (agentSocket !== socket || shuttingDown) return;
+    clearTimeout(startupTimeout);
     agentStatus = {
       state: "ready",
       host: ready.host,
@@ -565,6 +576,7 @@ function connectAgentWebSocket(ready: {
       protocol: ready.protocol
     };
     console.log("[desktop] Agent WebSocket connected");
+    appendRuntimeLog("desktop.log", "Agent WebSocket connected");
     broadcastAgentEvent({type:"connection.restored",payload:{reconnectAttempt}});
 
     lastAgentReady = {
@@ -582,16 +594,9 @@ function connectAgentWebSocket(ready: {
   socket.on("message", handleAgentMessage);
 
   socket.on("error", (error) => {
-    console.error("[desktop] Agent WebSocket error", error);
-    if (!shuttingDown) {
-      agentStatus = {
-        state: "error",
-        host: ready.host,
-        port: ready.port,
-        version: ready.version,
-        protocol: ready.protocol,
-        error: String(error)
-      };
+    if (!shuttingDown && agentSocket === socket) {
+      console.error("[desktop] Agent WebSocket error", (error as NodeJS.ErrnoException).code);
+      setAgentFailure(agentStartupFailure("websocket", "CONNECTION_FAILED"));
     }
   });
 
@@ -599,14 +604,7 @@ function connectAgentWebSocket(ready: {
     if (agentSocket !== socket) return;
     rejectPending("Agent WebSocket disconnected.");
     if (!shuttingDown && agentProcess) {
-      agentStatus = {
-        state: "error",
-        host: ready.host,
-        port: ready.port,
-        version: ready.version,
-        protocol: ready.protocol,
-        error: "Agent WebSocket disconnected."
-      };
+      setAgentFailure(agentStartupFailure("websocket", "CONNECTION_FAILED"));
       if (reconnectAttempt < 8) setTimeout(() => {
         if (!shuttingDown && agentProcess && agentSocket === socket)
           connectAgentWebSocket(ready, reconnectAttempt + 1);
@@ -639,18 +637,7 @@ function updateFromAgentStdout(chunk: Buffer): void {
       };
       const compatibility = checkProtocolCompatibility(ready.protocol);
       if (!compatibility.compatible) {
-        const message =
-          compatibility.reason ??
-          "Agent protocol is not supported by this Desktop build.";
-        agentStatus = {
-          state: "error",
-          host: ready.host,
-          port: ready.port,
-          version: ready.version,
-          protocol: ready.protocol,
-          error: message
-        };
-        appendRuntimeLog("desktop.log", message);
+        setAgentFailure(agentStartupFailure("websocket", "PROTOCOL_MISMATCH"));
         agentProcess?.kill();
         return;
       }
@@ -667,11 +654,9 @@ function updateFromAgentStdout(chunk: Buffer): void {
         "Agent ready on " + ready.host + ":" + ready.port + " protocol=" + ready.protocol
       );
       connectAgentWebSocket(ready);
-    } catch (error) {
-      agentStatus = {
-        state: "error",
-        error: "Invalid Agent ready payload: " + String(error)
-      };
+    } catch {
+      setAgentFailure(agentStartupFailure("websocket", "PROTOCOL_MISMATCH"));
+      agentProcess?.kill();
     }
   }
 }
@@ -685,6 +670,8 @@ function launchAgent(
   const environment: NodeJS.ProcessEnv = {
     ...process.env,
     PYTHONUNBUFFERED: "1",
+    PYTHONUTF8: "1",
+    PYTHONIOENCODING: "utf-8",
     LCA_DATA_DIR: process.env.LCA_DATA_DIR || app.getPath("userData"),
     LCA_DESKTOP_DATA_DIR: app.getPath("userData")
   };
@@ -712,28 +699,41 @@ function launchAgent(
     }
   );
 
-  child.stdout.on("data", updateFromAgentStdout);
-  child.stderr.on("data", (chunk: Buffer) => {
-    const message = chunk.toString("utf8").trimEnd();
-    console.error("[agent:stderr]", message);
-    if (message) {
-      appendRuntimeLog("agent.log", "[stderr] " + message);
+  let failure: AgentStartupFailure | undefined;
+  child.stdout.on("data", (chunk: Buffer) => {
+    if (agentProcess === child) updateFromAgentStdout(chunk);
+  });
+  createInterface({ input: child.stderr, crlfDelay: Infinity }).on("line", line => {
+    const reported = parseAgentStartupFailure(line);
+    if (reported) {
+      failure = reported;
+      appendRuntimeLog("agent.log", "[startup] " + reported.stage + ": " + reported.code);
+    } else if (agentToken || /^Traceback \(startup, details redacted\):$|^  [\w<>]+ \(\d+\)$/.test(line)) {
+      appendRuntimeLog("agent.log", "[stderr] " + line);
+    } else {
+      const exception = /^(?:[\w.]+\.)?([A-Z][\w]*(?:Error|Exception))(?::|$)/.exec(line);
+      if (exception) appendRuntimeLog("agent.log", "[startup exception type] " + exception[1]);
     }
   });
-  child.on("exit", (code, signal) => {
+  child.once("error", () => {
+    failure = agentStartupFailure("launch", "SPAWN_FAILED");
+  });
+  child.once("close", (code, signal) => {
+    if (agentProcess !== child) return;
+    clearTimeout(startupTimeout);
     agentProcess = null;
     agentToken = null;
+    const socket = agentSocket;
     agentSocket = null;
+    socket?.terminate();
     rejectPending("Agent process exited.");
     appendRuntimeLog(
       "desktop.log",
       "Agent exited code=" + code + " signal=" + signal
     );
     if (!shuttingDown) {
-      agentStatus = {
-        state: code === 0 ? "stopped" : "error",
-        error: code === 0 ? undefined : "Agent exited with code=" + code + ", signal=" + signal
-      };
+      if (code === 0 && !failure && !agentStatus.failure) agentStatus = { state: "stopped" };
+      else setAgentFailure({ ...(failure ?? agentStatus.failure ?? agentStartupFailure("launch", "PROCESS_EXITED")), exitCode: code });
     }
   });
 
@@ -741,15 +741,14 @@ function launchAgent(
 }
 
 function startAgent(): void {
+  if (shuttingDown || agentProcess) return;
+  stdoutBuffer = "";
   agentStatus = { state: "starting" };
 
   const configuredAgent = process.env.LCA_AGENT_EXECUTABLE;
   if (configuredAgent) {
     if (!existsSync(configuredAgent)) {
-      agentStatus = {
-        state: "error",
-        error: "Configured Agent executable was not found: " + configuredAgent
-      };
+      setAgentFailure(agentStartupFailure("launch", "MISSING_EXECUTABLE"));
       return;
     }
     agentProcess = launchAgent(
@@ -760,12 +759,7 @@ function startAgent(): void {
   } else if (app.isPackaged) {
     const bundledAgent = packagedAgentPath();
     if (!existsSync(bundledAgent)) {
-      const message = "Bundled Agent executable is missing: " + bundledAgent;
-      agentStatus = {
-        state: "error",
-        error: message
-      };
-      appendRuntimeLog("desktop.log", message);
+      setAgentFailure(agentStartupFailure("launch", "MISSING_EXECUTABLE"));
       return;
     }
     agentProcess = launchAgent(
@@ -778,10 +772,7 @@ function startAgent(): void {
     const python = configuredPython || projectPythonPath();
 
     if (!configuredPython && !existsSync(python)) {
-      agentStatus = {
-        state: "error",
-        error: "Project .venv is missing. Run .\\scripts\\dev\\bootstrap.ps1 first."
-      };
+      setAgentFailure(agentStartupFailure("launch", "MISSING_EXECUTABLE"));
       return;
     }
 
@@ -794,14 +785,13 @@ function startAgent(): void {
     );
   }
 
-  agentProcess.once("error", (error) => {
-    const message = "Unable to start Agent process: " + String(error);
-    appendRuntimeLog("desktop.log", message);
-    agentStatus = {
-      state: "error",
-      error: message
-    };
-  });
+  const starting = agentProcess;
+  startupTimeout = setTimeout(() => {
+    if (shuttingDown || agentProcess !== starting) return;
+    setAgentFailure(agentStartupFailure(agentToken ? "websocket" : "launch", "STARTUP_TIMEOUT"));
+    starting.kill();
+  }, 60_000);
+  startupTimeout.unref();
 }
 
 function sendRequest(
@@ -1130,6 +1120,24 @@ ipcMain.handle("agent:engine-update-restore", async () => {
   return {current:active.version};
 });
 ipcMain.handle("agent:get-status", () => agentStatus);
+ipcMain.handle("agent:retry-startup", () => {
+  if (!shuttingDown && (agentStatus.state === "error" || agentStatus.state === "stopped")) {
+    const { host, port, version, protocol, failure } = agentStatus;
+    if (agentProcess && agentToken && host && port && version && protocol && failure?.code === "CONNECTION_FAILED") {
+      agentStatus = { state: "starting", host, port, version, protocol };
+      connectAgentWebSocket({ host, port, version, protocol, token: agentToken });
+    } else {
+      startAgent();
+    }
+  }
+  return agentStatus;
+});
+ipcMain.handle("agent:open-logs", async () => {
+  const directory = logDirectory();
+  mkdirSync(directory, { recursive: true });
+  const error = await shell.openPath(directory);
+  return { ok: !error };
+});
 ipcMain.handle("agent:screenshot-preview", (_event, candidate: unknown) =>
   desktopArtifact(process.env.LCA_DATA_DIR || app.getPath("userData"), candidate));
 ipcMain.handle("agent:update-check", async () => {
