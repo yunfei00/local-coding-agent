@@ -3,6 +3,18 @@ import { contextBridge, ipcRenderer } from "electron";
 type AgentEventHandler = (event: unknown) => void;
 
 contextBridge.exposeInMainWorld("localAgent", {
+  auditSkill:(name:string,scope?:string)=>ipcRenderer.invoke("agent:skills-audit",name,scope),
+  installSkillZip:(name:string,scope:string)=>ipcRenderer.invoke("agent:skills-zip",name,scope),
+  installGitHubSkill:(name:string,repo:string,revision:string,scope:string)=>ipcRenderer.invoke("agent:skills-github",name,repo,revision,scope),
+  listBuiltinSkills:()=>ipcRenderer.invoke("agent:skills-builtins"),
+  installBuiltinSkill:(name:string,scope:string)=>ipcRenderer.invoke("agent:skills-builtin-install",name,scope),
+  updateSkill:(name:string,scope:string)=>ipcRenderer.invoke("agent:skills-update",name,scope),
+  discardSkillBackup:(name:string,scope:string)=>ipcRenderer.invoke("agent:skills-discard-backup",name,scope),
+  rollbackSkill:(name:string,scope:string)=>ipcRenderer.invoke("agent:skills-rollback",name,scope),
+  listSkills:(scope?:string)=>ipcRenderer.invoke("agent:skills-list",scope),
+  installSkill:(name:string,scope?:string)=>ipcRenderer.invoke("agent:skills-install",name,scope),
+  enableSkill:(name:string,enabled:boolean,scope?:string)=>ipcRenderer.invoke("agent:skills-enable",name,enabled,scope),
+  uninstallSkill:(name:string,scope?:string)=>ipcRenderer.invoke("agent:skills-uninstall",name,scope),
   readProjectDiff: ()=>ipcRenderer.invoke("agent:project-diff"),
   searchProject: (query:string,mode:"file"|"text")=>ipcRenderer.invoke("agent:project-search",query,mode),
   cancelProjectSearch: ()=>ipcRenderer.invoke("agent:project-search-cancel"),
@@ -75,6 +87,10 @@ contextBridge.exposeInMainWorld("localAgent", {
     ipcRenderer.invoke("agent:mcp-delete", serverId),
   refreshMcpServers: () =>
     ipcRenderer.invoke("agent:mcp-refresh"),
+  listMcpTools: (serverId?: string, projectId?: string) =>
+    ipcRenderer.invoke("agent:mcp-tools", serverId, projectId),
+  testMcpServer: (serverId: string, projectId?: string) =>
+    ipcRenderer.invoke("agent:mcp-test", serverId, projectId),
   getPromptRules: (threadId?: string) =>
     ipcRenderer.invoke("agent:prompt-rules-get", threadId),
   setPromptRule: (

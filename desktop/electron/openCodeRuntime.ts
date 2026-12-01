@@ -125,9 +125,9 @@ export class OpenCodeRuntime implements EventSource {
     return this.supervisor.events(signal);
   }
 
-  async createSession(title: string, projectRoot: string, threadId: string, mode: OpenCodePermissionMode): Promise<string> {
+  async createSession(title: string, projectRoot: string, threadId: string, mode: OpenCodePermissionMode, mcpActions: readonly string[] = []): Promise<string> {
     const result = await this.request("/api/session", "POST", {
-      title, location:{directory:projectRoot}, permissions:productionPermissions(mode),
+      title, location:{directory:projectRoot}, permissions:productionPermissions(mode,mcpActions),
     }) as { data?: { id?: string; location?:{directory?:string} } };
     const id = result?.data?.id;
     if (!id) throw new Error("Missing OpenCode session ID");
@@ -141,12 +141,65 @@ export class OpenCodeRuntime implements EventSource {
     return id;
   }
 
+  async listMcpServers(projectRoot: string): Promise<Array<{name:string;status:string;error?:string;title?:string}>> {
+    const result=await this.request("/api/mcp?"+new URLSearchParams({"location[directory]":projectRoot}).toString()) as {data?:unknown};
+    if(!Array.isArray(result.data))throw new Error("OpenCode MCP 状态响应无效");
+    return result.data.map((item:unknown)=>{
+      const row=item as {name?:unknown;status?:{status?:unknown;error?:unknown};title?:unknown};
+      if(typeof row?.name!=="string"||typeof row.status?.status!=="string")throw new Error("OpenCode MCP 状态项无效");
+      return {
+        name:row.name,
+        status:row.status.status,
+        ...(typeof row.status.error==="string" ? {error:row.status.error.slice(0,2000)} : {}),
+        ...(typeof row.title==="string" ? {title:row.title.slice(0,200)} : {}),
+      };
+    });
+  }
+
+  /**
+   * Register the managed MCP servers for this runtime's project through the
+   * authenticated loopback API. Credentials travel over the authenticated
+   * connection and are never written into the runtime configuration or its
+   * process environment.
+   */
+  async registerMcpServers(projectRoot: string, servers: Record<string, unknown>): Promise<void> {
+    const query = "?"+new URLSearchParams({"location[directory]":projectRoot}).toString();
+    for (const [name, config] of Object.entries(servers)) {
+      if (!/^mcp_[a-zA-Z0-9_-]{1,80}$/.test(name)) throw new Error("无效 MCP 服务名");
+      await this.request("/api/experimental/mcp/"+encodeURIComponent(name)+query, "PUT", {config});
+    }
+  }
+
+  async removeMcpServer(projectRoot: string, name: string): Promise<void> {
+    const query = "?"+new URLSearchParams({"location[directory]":projectRoot}).toString();
+    await this.request("/api/experimental/mcp/"+encodeURIComponent(name)+query, "DELETE");
+  }
+
+  async mcpResources(projectRoot: string): Promise<{resources:unknown[];templates:unknown[]}> {
+    const result = await this.request("/api/mcp/resource?"+new URLSearchParams({"location[directory]":projectRoot}).toString()) as {data?:{resources?:unknown;templates?:unknown}};
+    return {
+      resources: Array.isArray(result.data?.resources) ? result.data!.resources! : [],
+      templates: Array.isArray(result.data?.templates) ? result.data!.templates! : [],
+    };
+  }
+
+  /** Native skill inventory for the project: proves which skills the runtime really discovered. */
+  async listSkills(projectRoot: string): Promise<Array<{id:string;name:string;path:string}>> {
+    const result = await this.request("/api/skill?"+new URLSearchParams({"location[directory]":projectRoot}).toString()) as {data?:unknown};
+    if (!Array.isArray(result.data)) throw new Error("OpenCode Skills 响应无效");
+    return result.data.map((item:unknown)=>{
+      const row = item as {id?:unknown;name?:unknown;path?:unknown};
+      if (typeof row?.id !== "string" || typeof row.name !== "string") throw new Error("OpenCode Skills 项无效");
+      return {id:row.id, name:row.name, path:typeof row.path==="string" ? row.path : ""};
+    });
+  }
+
   async getSession(sessionId: string): Promise<unknown> {
     return this.request("/api/session/" + encodeURIComponent(sessionId));
   }
 
-  async updatePermissions(sessionId: string, mode: OpenCodePermissionMode): Promise<void> {
-    await this.request("/api/session/" + encodeURIComponent(sessionId), "PATCH", { permissions: productionPermissions(mode) });
+  async updatePermissions(sessionId: string, mode: OpenCodePermissionMode, mcpActions: readonly string[] = []): Promise<void> {
+    await this.request("/api/session/" + encodeURIComponent(sessionId), "PATCH", { permissions: productionPermissions(mode,mcpActions) });
   }
 
   async selectModel(sessionId: string, model: {id:string;providerID:string}): Promise<void> {

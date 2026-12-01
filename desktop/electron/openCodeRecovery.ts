@@ -36,3 +36,25 @@ export function recoverCompletedExchange(context:unknown, messageId:string, appe
     if (text.length > 200000) return;
   }
 }
+
+export type RecoveredTerminalOutcome = {outcome: "succeeded" | "failed" | "interrupted"; text: string};
+
+/**
+ * Durable session context wins over missing or ambiguous terminal events.
+ * This prevents false failures when model relay calls succeeded but the event
+ * stream disconnected or reported an incomplete terminal signal.
+ */
+export function reconcileRecoveredOutcome(
+  recovered: RecoveredTerminalOutcome | undefined,
+  current: {terminal: boolean; finished: boolean; outcome: string},
+): {terminal: boolean; finished: boolean; outcome: string; recoveredSucceeded: boolean} {
+  if (!recovered) return {...current, recoveredSucceeded: false};
+  if (recovered.outcome === "succeeded") {
+    return {terminal: true, finished: true, outcome: "succeeded", recoveredSucceeded: true};
+  }
+  if (recovered.outcome === "failed" || recovered.outcome === "interrupted") {
+    if (current.outcome === "succeeded") return {...current, recoveredSucceeded: false};
+    return {terminal: true, finished: true, outcome: recovered.outcome, recoveredSucceeded: false};
+  }
+  return {...current, recoveredSucceeded: false};
+}

@@ -9,7 +9,7 @@ from agent.task_plans import TaskPlanStore
 from agent.core.task_runtime import TaskRuntimeStore
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def default_data_dir() -> Path:
@@ -136,11 +136,14 @@ class SQLiteStore:
                 command TEXT,
                 args_json TEXT NOT NULL DEFAULT '[]',
                 url TEXT,
+                cwd TEXT,
                 env_json TEXT NOT NULL DEFAULT '{}',
                 secret_env_keys_json TEXT NOT NULL DEFAULT '[]',
                 enabled INTEGER NOT NULL DEFAULT 1,
                 trusted INTEGER NOT NULL DEFAULT 0,
                 timeout_seconds REAL NOT NULL DEFAULT 30,
+                scope TEXT NOT NULL DEFAULT 'global',
+                project_id TEXT,
                 updated_at TEXT NOT NULL
             );
 
@@ -164,6 +167,18 @@ class SQLiteStore:
         columns = {row[1] for row in self.connection.execute("PRAGMA table_info(threads)")}
         if "deleted_at" not in columns:
             self.connection.execute("ALTER TABLE threads ADD COLUMN deleted_at TEXT")
+        # v2.1 adds MCP working directory and global/project scope. Existing rows keep
+        # global scope, and no legacy trust record is promoted to a process launch grant.
+        mcp_columns = {row[1] for row in self.connection.execute("PRAGMA table_info(mcp_servers)")}
+        if "cwd" not in mcp_columns:
+            self.connection.execute("ALTER TABLE mcp_servers ADD COLUMN cwd TEXT")
+        if "scope" not in mcp_columns:
+            self.connection.execute("ALTER TABLE mcp_servers ADD COLUMN scope TEXT NOT NULL DEFAULT 'global'")
+        if "project_id" not in mcp_columns:
+            self.connection.execute("ALTER TABLE mcp_servers ADD COLUMN project_id TEXT")
+        self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mcp_servers_scope ON mcp_servers(scope, project_id)"
+        )
         self.connection.execute("PRAGMA user_version = " + str(SCHEMA_VERSION))
         self.connection.commit()
 
@@ -203,26 +218,32 @@ class SQLiteStore:
         trusted: bool,
         timeout_seconds: float,
         updated_at: str,
+        cwd: str | None = None,
+        scope: str = "global",
+        project_id: str | None = None,
     ) -> None:
         self.connection.execute(
             """
             INSERT INTO mcp_servers(
-                id, name, transport, command, args_json, url, env_json,
-                secret_env_keys_json, enabled, trusted, timeout_seconds,
-                updated_at
+                id, name, transport, command, args_json, url, cwd, env_json,
+                secret_env_keys_json, enabled, trusted, timeout_seconds, scope,
+                project_id, updated_at
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 transport = excluded.transport,
                 command = excluded.command,
                 args_json = excluded.args_json,
                 url = excluded.url,
+                cwd = excluded.cwd,
                 env_json = excluded.env_json,
                 secret_env_keys_json = excluded.secret_env_keys_json,
                 enabled = excluded.enabled,
                 trusted = excluded.trusted,
                 timeout_seconds = excluded.timeout_seconds,
+                scope = excluded.scope,
+                project_id = excluded.project_id,
                 updated_at = excluded.updated_at
             """,
             (
@@ -232,23 +253,35 @@ class SQLiteStore:
                 command,
                 args_json,
                 url,
+                cwd,
                 env_json,
                 secret_env_keys_json,
                 1 if enabled else 0,
                 1 if trusted else 0,
                 float(timeout_seconds),
+                scope,
+                project_id,
                 updated_at,
             ),
         )
         self.connection.commit()
 
+    def project_exists(self, project_id: str) -> bool:
+        return (
+            self.connection.execute(
+                "SELECT 1 FROM projects WHERE id = ?",
+                (project_id,),
+            ).fetchone()
+            is not None
+        )
+
     def list_mcp_servers(self) -> list[dict[str, Any]]:
         rows = self.connection.execute(
             """
             SELECT
-                id, name, transport, command, args_json, url, env_json,
-                secret_env_keys_json, enabled, trusted, timeout_seconds,
-                updated_at
+                id, name, transport, command, args_json, url, cwd, env_json,
+                secret_env_keys_json, enabled, trusted, timeout_seconds, scope,
+                project_id, updated_at
             FROM mcp_servers
             ORDER BY name COLLATE NOCASE ASC
             """

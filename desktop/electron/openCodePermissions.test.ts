@@ -28,3 +28,15 @@ it("checks actual paths and never grants arbitrary cross-project reads or writes
     rmSync(sandbox,{recursive:true,force:true});
   }
 });
+
+it("grants only explicitly registered MCP actions and never in read-only mode",()=>{
+ const action="mcp_test_echo";
+ for(const mode of ["workspace","full_access"] as const){
+  const rules=productionPermissions(mode,[action,action]);
+  expect(rules.filter(rule=>rule.action===action)).toEqual([{action,resource:"*",effect:"ask"}]);
+  expect(rules).not.toContainEqual({action:"mcp_test_other",resource:"*",effect:"ask"});
+  expect(()=>productionPermissions(mode,["mcp_test_*"])).toThrow();
+  expect(()=>productionPermissions(mode,["shell"])).toThrow();
+ }
+ expect(productionPermissions("read_only",[action]).some(rule=>rule.action===action)).toBe(false);
+});

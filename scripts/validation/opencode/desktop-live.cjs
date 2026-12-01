@@ -16,7 +16,7 @@ const project = path.join(data, "isolated-project");
 fs.mkdirSync(project);
 const checks = [];
 const online = process.argv.find(arg => arg.startsWith("--online="))?.slice(9);
-if (online !== undefined && !["kimi-k3.1-pro","qwen4-max"].includes(online)) {
+if (online !== undefined && !["kimi-k3.1-pro","qwen4-max","gemma4:31b","qwen3-coder:30b","gpt-oss:20b"].includes(online)) {
   throw new Error("Select an explicitly authorized saved online model");
 }
 const mock = process.argv.includes("--mock");
@@ -62,40 +62,57 @@ function seedOnlineProfile() {
   onlineState = fs.mkdtempSync(path.join(os.tmpdir(),"lca-online-"));
   const desktopData = path.join(onlineState,"desktop");
   fs.mkdirSync(desktopData);
+  const baseOverride = (process.env.LCA_TEST_OLLAMA_ORIGIN || "").trim();
   const seed = `
-import contextlib, json, pathlib, sqlite3, sys
+import contextlib, json, os, pathlib, sqlite3, sys
 from agent.persistence.store import SQLiteStore
 from agent.llm.router import validate_config
-source, dest, model = sys.argv[1:]
+source, dest, model, base_override = sys.argv[1:5]
 with contextlib.closing(sqlite3.connect((pathlib.Path(source) / "local-coding-agent.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
     raw = db.execute("SELECT value FROM settings WHERE key=?", ("models.catalog.v1",)).fetchone()
 catalog = json.loads(raw[0]) if raw else {}
-connections = {c["connection_id"]: c for c in catalog.get("connections", []) if c["enabled"] and c["provider_type"] == "openai_compatible"}
-profiles = [p for p in catalog.get("profiles", []) if p["model_id"] == model and p["connection_id"] in connections]
-if len(profiles) != 1:
+connections = {c["connection_id"]: c for c in catalog.get("connections", []) if c.get("enabled") and c.get("provider_type") in ("openai_compatible","ollama")}
+profiles = [p for p in catalog.get("profiles", []) if (p.get("model_id") == model or p.get("display_name") == model) and p.get("connection_id") in connections]
+if not profiles:
     print("NOT_RUN")
     sys.exit(0)
 profile = profiles[0]
-connection = connections[profile["connection_id"]]
-if not connection["base_url"].startswith("https://") or not connection["credential_reference"] or profile.get("tool_mode") == "none":
+connection = dict(connections[profile["connection_id"]])
+if base_override:
+    connection["base_url"] = base_override
+base = (connection.get("base_url") or "")
+if connection.get("provider_type") == "openai_compatible":
+    if not base.startswith("https://") or not connection.get("credential_reference") or profile.get("tool_mode") == "none":
+        print("NOT_RUN")
+        sys.exit(0)
+    secret_kind = "legacy" if connection.get("credential_reference") == "legacy-openai" else "protected"
+elif connection.get("provider_type") == "ollama":
+    if not (base.startswith("http://127.0.0.1") or base.startswith("http://localhost") or base.startswith("https://")):
+        print("NOT_RUN")
+        sys.exit(0)
+    secret_kind = "none"
+else:
     print("NOT_RUN")
     sys.exit(0)
 profile["max_output_tokens"] = min(profile.get("max_output_tokens") or 1024, 1024)
-config = validate_config({"budget": {"api_calls": 8, "global_api_calls": 12, "api_tokens": 2000000, "global_api_tokens": 2000000, "request_seconds": 60, "task_seconds": 240}})
+config = validate_config({"budget": {"api_calls": 8, "global_api_calls": 12, "api_tokens": 2000000, "global_api_tokens": 2000000, "request_seconds": 120, "task_seconds": 600}})
 config["roles"]["executor"]["model_profile_id"] = profile["model_profile_id"]
 with contextlib.closing(SQLiteStore(dest)) as store:
     store.set_setting("models.catalog.v1", json.dumps({"profiles": [profile], "connections": [connection]}))
     store.set_setting("orchestration.config", json.dumps(config))
     store.set_setting("chat.default_profile_id", profile["model_profile_id"])
-print(profile["model_profile_id"] + (" legacy" if connection["credential_reference"] == "legacy-openai" else " protected"))
+print(profile["model_profile_id"] + " " + secret_kind)
 `;
-  const selected = execFileSync("uv",["run","python","-c",seed,source,path.join(onlineState,"agent"),model],{cwd:root,env:testEnv,encoding:"utf8"}).trim();
+  const selected = execFileSync("uv",["run","python","-c",seed,source,path.join(onlineState,"agent"),model,baseOverride],{cwd:root,env:testEnv,encoding:"utf8"}).trim();
   if (selected === "NOT_RUN") return false;
   const [profile, type] = selected.split(" ");
   assert.match(profile,/^[A-Za-z0-9_-]{1,100}$/);
-  const secretFile = type === "legacy" ? "provider-secrets.json" : "model-secrets.json";
-  if (!fs.existsSync(path.join(source,secretFile))) return false;
-  fs.copyFileSync(path.join(source,secretFile),path.join(desktopData,secretFile));
+  if (type !== "none") {
+    const secretFile = type === "legacy" ? "provider-secrets.json" : "model-secrets.json";
+    if (fs.existsSync(path.join(source,secretFile))) {
+      fs.copyFileSync(path.join(source,secretFile),path.join(desktopData,secretFile));
+    }
+  }
   onlineProfile = "profile:"+profile;
   return true;
 }
@@ -605,7 +622,7 @@ main().then(status => write(status ?? "PASS"), error => {
 }).finally(async () => {
   if (application) await application.close();
   if (provider) await new Promise(resolve => {provider.close(resolve);provider.closeAllConnections();});
-  if (onlineState) fs.rmSync(onlineState,{recursive:true,force:true});
+  if (onlineState && !process.env.LCA_KEEP_EVIDENCE) fs.rmSync(onlineState,{recursive:true,force:true});
 });
 
 function write(status, error) {

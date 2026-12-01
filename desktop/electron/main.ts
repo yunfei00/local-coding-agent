@@ -8,6 +8,14 @@ import {readProjectDiff} from "./projectDiff";
 import {searchProject} from "./projectSearch";
 import { runLocalChat } from "./openCodeLocalChat";
 import { acquireEngineLease } from "./engineLease";
+import { SkillLibrary } from "./skillLibrary";
+import {buildNativeMcpConfig,serversForProject,type StoredMcpServer} from "./openCodeMcpConfig";
+import {discoverMcpTools,summarizeMcpInput,type McpToolCatalog} from "./mcpTools";
+import {managedSkillIds,allowsSkillRequest} from "./skillPolicy";
+import {builtinSkillNames,installBuiltinSkill} from "./builtinSkills";
+import {installSkillZip,installGitHubSkill} from "./skillArchive";
+let managedSkills: SkillLibrary | undefined;
+function skillLibrary(){ return managedSkills ??= new SkillLibrary(path.join(process.env.LCA_DATA_DIR || app.getPath("userData"),"managed-skills")); }
 import { EngineEventBridge } from "./engineEventBridge";
 import { OpenCodeAdapter } from "./engineAdapter";
 import { mkdtemp } from "node:fs/promises";
@@ -319,20 +327,7 @@ function mcpSecretStatuses(): Record<
 }
 
 async function syncMcpSecretsToAgent(): Promise<void> {
-  try {
-    await sendRequest(
-      "mcp.secrets",
-      "mcp.changed",
-      { secrets: readMcpSecrets() },
-      {},
-      45_000
-    );
-  } catch (error) {
-    appendRuntimeLog(
-      "desktop.log",
-      "Unable to sync MCP secrets to Agent: " + String(error)
-    );
-  }
+  // Desktop MCP secrets are resolved exclusively in the native OpenCode configuration.
 }
 
 
@@ -1018,6 +1013,80 @@ type OpenCodeTask = {
 const activeOpenCodeTurns = new Map<string, OpenCodeTurn>();
 let preparingOpenCodeTask = false;
 const pendingOpenCodeApprovals = new Map<string, { sessionId: string; requestId: string; turnId: string; threadId: string; action:string; resources:string[]; sensitive:boolean }>();
+async function mutateSkills<T>(fn:()=>Promise<T>):Promise<T>{
+  if(preparingOpenCodeTask || activeOpenCodeTurns.size || quitInProgress)throw new Error("请先结束当前任务");
+  const release=await acquireEngineLease(process.env.LCA_DATA_DIR || app.getPath("userData"));
+  try{return await fn();}finally{await release();}
+}
+async function scopedSkills(scope:unknown){
+  if(scope===undefined||scope==="global")return skillLibrary();
+  if(scope!=="project")throw new Error("无效技能范围");
+  const event=await sendRequest("project.get","project.loaded");
+  const project=event.payload?.project as {id?:string;path?:string}|undefined;
+  if(!project?.id||!project.path||!path.isAbsolute(project.path))throw new Error("请先打开工程");
+  return projectSkills(project.id);
+}
+function projectSkills(id:string){return new SkillLibrary(path.join(process.env.LCA_DATA_DIR||app.getPath("userData"),"project-skills",createHash("sha256").update(id).digest("hex")));}
+ipcMain.handle("agent:skills-builtins",()=>builtinSkillNames);
+ipcMain.handle("agent:skills-builtin-install",async (_event,name:unknown,scope:unknown)=>{
+  if(typeof name!=="string")throw new Error("无效技能名称");
+  const lib=await scopedSkills(scope);
+  await mutateSkills(()=>installBuiltinSkill(lib,name));
+});
+ipcMain.handle("agent:skills-update",async (_event,name:unknown,scope:unknown)=>{
+  if(typeof name!=="string")throw new Error("无效技能名称");
+  const lib=await scopedSkills(scope);
+  const selected=await dialog.showOpenDialog({properties:["openDirectory"],title:"选择新版技能目录"});
+  if(!selected.canceled&&selected.filePaths[0])await mutateSkills(()=>lib.update(name,selected.filePaths[0]));
+});
+ipcMain.handle("agent:skills-discard-backup",async (_event,name:unknown,scope:unknown)=>{
+  if(typeof name!=="string")throw new Error("无效技能名称");
+  const lib=await scopedSkills(scope);
+  const result=await dialog.showMessageBox({type:"warning",message:"永久清理技能旧版本备份？",buttons:["取消","清理"],defaultId:0,cancelId:0});
+  if(result.response===1)await mutateSkills(()=>lib.discardBackup(name));
+});
+ipcMain.handle("agent:skills-rollback",async (_event,name:unknown,scope:unknown)=>{
+  if(typeof name!=="string")throw new Error("无效技能名称");
+  const lib=await scopedSkills(scope);
+  const result=await dialog.showMessageBox({type:"warning",message:"恢复上一个版本并替换当前禁用版本？",buttons:["取消","回滚"],defaultId:0,cancelId:0});
+  if(result.response===1)await mutateSkills(()=>lib.rollback(name));
+});
+ipcMain.handle("agent:skills-list",async (_event,scope:unknown)=>(await scopedSkills(scope)).list());
+ipcMain.handle("agent:skills-zip",async (_event,name:unknown,scope:unknown)=>{
+  if(typeof name!=="string")throw new Error("无效技能名称");
+  const lib=await scopedSkills(scope);
+  const selected=await dialog.showOpenDialog({properties:["openFile"],filters:[{name:"ZIP",extensions:["zip"]}]});
+  if(selected.canceled||!selected.filePaths[0])return;
+  await mutateSkills(()=>installSkillZip(selected.filePaths[0],folder=>lib.install(name,folder)));
+});
+ipcMain.handle("agent:skills-github",async (_event,name:unknown,repo:unknown,revision:unknown,scope:unknown)=>{
+  if(typeof name!=="string"||typeof repo!=="string"||typeof revision!=="string")throw new Error("无效参数");
+  const lib=await scopedSkills(scope);
+  await mutateSkills(()=>installGitHubSkill(repo,revision,folder=>lib.install(name,folder)));
+});
+ipcMain.handle("agent:skills-install",async (_event,name:unknown,scope:unknown)=>{
+  const lib=await scopedSkills(scope);
+  if(typeof name!=="string")throw new Error("无效技能名称");
+  const selected=await dialog.showOpenDialog({title:"选择包含 SKILL.md 的技能目录",properties:["openDirectory"]});
+  if(selected.canceled||!selected.filePaths[0])return {canceled:true};
+  await mutateSkills(()=>lib.install(name,selected.filePaths[0]));
+  return {canceled:false};
+});
+ipcMain.handle("agent:skills-audit",async (_event,name:unknown,scope:unknown)=>{if(typeof name!=="string")throw new Error("无效技能名称");return (await scopedSkills(scope)).audit(name);});
+ipcMain.handle("agent:skills-enable",async (_event,name:unknown,enabled:unknown,scope:unknown)=>{
+  const lib=await scopedSkills(scope);
+  if(typeof name!=="string"||typeof enabled!=="boolean")throw new Error("无效技能参数");
+  await mutateSkills(async()=>{
+    if(enabled){const audit=await lib.audit(name);if(audit.issues.some(i=>i.risk==="链接文件"||i.risk==="特殊文件"))throw new Error("技能包含不安全的文件结构");if(audit.issues.length){const result=await dialog.showMessageBox({type:"warning",message:"技能包含潜在风险",detail:audit.issues.slice(0,20).map(i=>i.file+": "+i.risk).join("\n"),buttons:["取消","确认启用"],defaultId:0,cancelId:0});if(result.response!==1)return;}}
+    await lib.setEnabled(name,enabled);
+  });
+});
+ipcMain.handle("agent:skills-uninstall",async (_event,name:unknown,scope:unknown)=>{
+  const lib=await scopedSkills(scope);
+  if(typeof name!=="string")throw new Error("无效技能名称");
+  const result=await dialog.showMessageBox({type:"warning",message:"卸载已禁用的技能："+name,buttons:["取消","卸载"],defaultId:0,cancelId:0});
+  if(result.response===1)await mutateSkills(()=>lib.uninstall(name));
+});
 ipcMain.handle("agent:engine-status", () => {
   if (openCodeRuntime.bundledVersion()) installedRuntimeUpdater();
   const status = openCodeRuntime.status();
@@ -1288,6 +1357,9 @@ ipcMain.handle(
   }
 );
 
+function assertMcpSettingsIdle(): void {
+  if(preparingOpenCodeTask || activeOpenCodeTurns.size || quitInProgress)throw new Error("请先结束当前任务，再修改 MCP 配置");
+}
 ipcMain.handle("agent:mcp-list", async () => {
   const event = await sendRequest("mcp.list", "mcp.listed");
   return {
@@ -1305,6 +1377,7 @@ ipcMain.handle(
       values?: Record<string, string>;
     }
   ) => {
+    assertMcpSettingsIdle();
     const event = await sendRequest(
       "mcp.upsert",
       "mcp.changed",
@@ -1335,6 +1408,7 @@ ipcMain.handle(
 ipcMain.handle(
   "agent:mcp-delete",
   async (_event, serverId: string) => {
+    assertMcpSettingsIdle();
     const id = String(serverId ?? "");
     const event = await sendRequest(
       "mcp.delete",
@@ -1363,6 +1437,42 @@ ipcMain.handle("agent:mcp-refresh", async () => {
     event,
     secrets: mcpSecretStatuses()
   };
+});
+
+async function loadScopedMcpRows(projectId?: string | null): Promise<StoredMcpServer[]> {
+  const listed = await sendRequest("mcp.list", "mcp.listed");
+  const rows = listed.payload?.servers;
+  if (!Array.isArray(rows)) throw new Error("MCP 配置列表不可用");
+  const scoped = serversForProject(rows as StoredMcpServer[], projectId);
+  // A project-scoped row without a project is never exposed outside its project.
+  return projectId === undefined ? scoped.filter((row) => (row.scope ?? "global") === "global") : scoped;
+}
+
+/**
+ * Read-only tool discovery for the settings UI. This performs the MCP handshake
+ * itself and never starts a second agent runtime, so it cannot execute tools.
+ */
+ipcMain.handle("agent:mcp-tools", async (_event, serverId?: string, projectId?: string) => {
+  assertMcpSettingsIdle();
+  const rows = await loadScopedMcpRows(projectId ?? null);
+  const targets = serverId ? rows.filter((row) => row.id === String(serverId)) : rows;
+  if (serverId && targets.length === 0) throw new Error("未找到该 MCP 服务");
+  const catalog = await discoverMcpTools(targets, { environment: process.env, secrets: readMcpSecrets() });
+  return { servers: catalog.servers, actions: catalog.actions };
+});
+
+/** Connection test: trust is required, and the result is a real MCP handshake. */
+ipcMain.handle("agent:mcp-test", async (_event, serverId: string, projectId?: string) => {
+  assertMcpSettingsIdle();
+  const rows = await loadScopedMcpRows(projectId ?? null);
+  const target = rows.find((row) => row.id === String(serverId));
+  if (!target) throw new Error("未找到该 MCP 服务");
+  if (!target.trusted) return { status: "untrusted", message: "该服务尚未授权信任，无法连接测试。" };
+  if (!target.enabled) return { status: "disabled", message: "该服务已禁用。" };
+  const catalog = await discoverMcpTools([target], { environment: process.env, secrets: readMcpSecrets() });
+  const entry = catalog.servers[0];
+  if (entry?.error) return { status: "failed", message: entry.error, tools: [] };
+  return { status: "connected", message: "连接成功，已读取 " + (entry?.tools.length ?? 0) + " 个工具。", tools: entry?.tools ?? [] };
 });
 
 ipcMain.handle(
@@ -1788,6 +1898,19 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       credentials["legacy-openai"] = currentOpenAIKey() ?? "";
       entry.controller.signal.throwIfAborted();
       releaseLease = await acquireEngineLease(process.env.LCA_DATA_DIR || app.getPath("userData"));
+      const globalSkills=skillLibrary(), localSkills=projectSkills(String(projectId));
+      const allowedSkillIds=managedSkillIds(await globalSkills.list(),await localSkills.list());
+      const mcpInventory=await sendRequest("mcp.list","mcp.listed");
+      if(!Array.isArray(mcpInventory.payload?.servers))throw new Error("MCP 配置列表不可用");
+      // Only global servers plus servers bound to this project may run for this turn.
+      const scopedMcp=serversForProject(mcpInventory.payload.servers as StoredMcpServer[],projectId);
+      const nativeMcp=buildNativeMcpConfig(scopedMcp,readMcpSecrets(),process.env);
+      // The catalog is built by a read-only MCP handshake against the same servers that
+      // are registered below, so every granted action is proven to exist and belongs to
+      // exactly one registered server.
+      const mcpCatalog:McpToolCatalog=await discoverMcpTools(scopedMcp,{
+        environment:process.env,secrets:readMcpSecrets(),signal:entry.controller.signal,
+      });
       gateway = await startOpenCodeModel(catalog, config, credentials, selectedProfileId,
         catalogRes.payload?.global_usage as {api_calls?:number; reserved_tokens?:number} | undefined,
         async (input_bytes, max_output) => {
@@ -1795,9 +1918,23 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           await sendRequest("task.external.reserve", "task.loaded", {
             project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,
           }, {threadId});
-        });
+        }, [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()]);
       await openCodeRuntime.ensureStarted(gateway.configContent, projectPath);
       entry.controller.signal.throwIfAborted();
+      await openCodeRuntime.registerMcpServers(projectPath,nativeMcp.servers);
+      const inventory=await openCodeRuntime.listMcpServers(projectPath);
+      const expected=new Set(Object.keys(nativeMcp.servers));
+      if(inventory.some(server=>!expected.has(server.name)))throw new Error("发现未登记的原生 MCP 服务，已阻止任务");
+      const connected=new Set(inventory.filter(server=>server.status==="connected").map(server=>server.name));
+      const mcpFailures=inventory.filter(server=>server.status==="failed"||server.status==="needs_auth");
+      if(mcpFailures.length)broadcastAgentEvent({type:"turn.notice",request_id:"req_"+randomUUID().replace(/-/g,""),turn_id:turnId,thread_id:threadId,timestamp:new Date().toISOString(),
+        payload:{message:"部分 MCP 服务未连接："+mcpFailures.map(server=>server.name).join("、")+"。其工具本轮不可用。"}});
+      // A tool is granted only when its server is really connected, so a server that
+      // failed to start can never widen the permission ruleset.
+      const mcpActions=mcpCatalog.servers
+        .filter(server=>connected.has(server.serverId))
+        .flatMap(server=>server.tools.map(tool=>tool.action));
+      const grantedMcp=new Set(mcpActions);
       const bindingKey = task ? "task:" + task.id : threadId;
       const binding = await openCodeRuntime.bindings().get(bindingKey);
       if (binding && (binding.engine !== "opencode" || path.relative(binding.projectRoot, projectPath) !== "")) throw new Error("会话与当前工程不匹配");
@@ -1808,7 +1945,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           const snapshot = await openCodeRuntime.getSession(sessionId) as {data?:{id?:string;location?:{directory?:string}}};
           if (snapshot.data?.id !== sessionId || !snapshot.data.location?.directory ||
               path.relative(projectPath, snapshot.data.location.directory) !== "") throw new Error("运行时会话目录不匹配");
-          await openCodeRuntime.updatePermissions(sessionId, mode);
+          await openCodeRuntime.updatePermissions(sessionId, mode, mcpActions);
         } catch (error) {
           if (!(error instanceof SidecarHttpError && error.status === 404)) throw error;
           if (resumePlanId) throw new Error("原 OpenCode 会话已丢失。请先核对检查点和工作区。");
@@ -1816,7 +1953,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         }
       }
       if (!sessionId) {
-        sessionId = await openCodeRuntime.createSession(prompt.slice(0, 80), projectPath, bindingKey, mode);
+        sessionId = await openCodeRuntime.createSession(prompt.slice(0, 80), projectPath, bindingKey, mode, mcpActions);
         newSession = true;
       }
       entry.sessionId = sessionId;
@@ -1899,6 +2036,16 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       emitMetrics();
       let bridgeFailed = false;
       let terminalError = "";
+      let terminalErrorDetail = "";
+      const captureTerminalError = (error: unknown) => {
+        if (typeof error === "string") { terminalErrorDetail = error.slice(0, 500); return; }
+        if (!error || typeof error !== "object") return;
+        const record = error as Record<string, unknown>;
+        const identity = record._tag ?? record.name ?? record.code;
+        if (typeof identity === "string" && /^[a-zA-Z0-9_.:-]{1,100}$/.test(identity)) terminalError = identity;
+        const message = [record.message, record.detail, record.reason].find(value => typeof value === "string" && value.trim());
+        if (typeof message === "string") terminalErrorDetail = message.slice(0, 500);
+      };
       const appendDelta = (delta:string) => {
         if (!delta) return;
         assistant += delta;
@@ -2002,6 +2149,30 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
             const action = String(p.action ?? "permission");
             const resources:string[] = Array.isArray(p.resources) ? p.resources.filter((resource:unknown)=>typeof resource === "string") : [];
             const sensitive = resources.some(resource=>Object.values(credentials).some(key=>key.length>=12 && resource.includes(key)));
+            if(action==="skill" && !allowsSkillRequest(allowedSkillIds,resources,sensitive)) {
+              void openCodeRuntime.replyPermission(sessionId,requestId,"reject").catch(()=>entry.controller.abort());
+              return;
+            }
+            // MCP tools are identified by the native action name `<server>_<tool>`. A
+            // request that is not in this turn's granted catalog is refused before the
+            // user is asked, so a server that lists new tools mid-turn cannot widen scope.
+            if(action.startsWith("mcp_")){
+              const tool=grantedMcp.has(action)?mcpCatalog.byAction.get(action):undefined;
+              if(!tool){
+                void openCodeRuntime.replyPermission(sessionId,requestId,"reject").catch(()=>entry.controller.abort());
+                broadcastAgentEvent({type:"turn.notice",request_id:"req_"+randomUUID().replace(/-/g,""),turn_id:turnId,thread_id:threadId,timestamp:new Date().toISOString(),
+                  payload:{message:"已拒绝未登记的 MCP 工具调用："+action}});
+                return;
+              }
+              const metadata=p.metadata&&typeof p.metadata==="object"?(p.metadata as {input?:unknown}).input:undefined;
+              pendingOpenCodeApprovals.set(approvalId,{sessionId,requestId,turnId,threadId,action,resources,sensitive});
+              broadcastAgentEvent({type:"approval.requested",request_id:"req_"+randomUUID().replace(/-/g,""),turn_id:turnId,thread_id:threadId,timestamp:new Date().toISOString(),payload:{
+                approval_id:approvalId,tool:action,arguments:{resources:resources.slice(0,20).map(resource=>resource.slice(0,2000))},
+                reason:`MCP 工具调用：${tool.serverName} / ${tool.tool}。${tool.description||"该工具可能访问工程外部系统。"}`,
+                risk:"mcp",engine:"opencode",mcp:{server:tool.serverName,server_id:tool.serverId,tool:tool.tool,description:tool.description,input:summarizeMcpInput(metadata,Object.values(readMcpSecrets()).flatMap(values=>Object.values(values)))},
+              }});
+              return;
+            }
             if (["read","edit","grep","glob"].includes(action)) {
               const metadata = p.metadata && typeof p.metadata === "object" ? p.metadata : undefined;
               const targets = ["grep","glob"].includes(action) ? (metadata && metadata.hidden !== true ? [metadata.path ?? metadata.root] : []) : resources;
@@ -2038,11 +2209,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           terminal = true;
           const oc = String((event.payload as any)?.outcome ?? "failed");
           entry.outcome = oc;
-          const error = (event.payload as {error?:unknown}).error;
-          if (error && typeof error === "object") {
-            const identity = (error as {name?:unknown; _tag?:unknown})._tag ?? (error as {name?:unknown}).name;
-            if (typeof identity === "string" && /^[a-zA-Z0-9_.-]{1,100}$/.test(identity)) terminalError = identity;
-          }
+          captureTerminalError((event.payload as {error?:unknown}).error);
           entry.controller.abort();
         }
       }).catch(() => { bridgeFailed = true; });
@@ -2084,14 +2251,37 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       }
       entry.controller.abort();
       await drainEvents();
-      const recovered = !entry.cancelled ? durableCompletion ?? await recover() : undefined;
-      if (!entry.cancelled && terminal && entry.outcome === "succeeded") consumeAnswer("",true);
-      if (terminal && entry.outcome === "succeeded" && !entry.cancelled) {
-        if (!entry.cancelled && recovered?.outcome === "succeeded" && recovered.text.startsWith(assistant)) {
+      let recovered = !entry.cancelled ? durableCompletion ?? await recover() : undefined;
+      if (!recovered && !entry.cancelled && !finished) {
+        await new Promise((r) => setTimeout(r, 1500));
+        recovered = await recover();
+      }
+      if (!entry.cancelled && recovered?.outcome === "succeeded") {
+        // Durable session context is authoritative for terminal state. It also
+        // reconciles cases where the event stream missed the terminal event.
+        if (!terminal || entry.outcome !== "succeeded") {
+          terminal = true;
+          finished = true;
+          entry.outcome = "succeeded";
+        }
+        consumeAnswer("", true);
+        if (recovered.text.startsWith(assistant)) {
           appendDelta(recovered.text.slice(assistant.length));
-        } else if (durableCompletion && !entry.cancelled) {
+        } else if (assistant && !assistant.startsWith(recovered.text.slice(0, Math.min(assistant.length, 200)))) {
           terminalError = "OPENCODE_RECOVERY_TEXT_MISMATCH";
           entry.outcome = "failed";
+        }
+      } else if (!entry.cancelled && terminal && entry.outcome === "succeeded") {
+        consumeAnswer("", true);
+        if (durableCompletion && !durableCompletion.text.startsWith(assistant)) {
+          terminalError = "OPENCODE_RECOVERY_TEXT_MISMATCH";
+          entry.outcome = "failed";
+        }
+      } else if (!entry.cancelled && recovered && (recovered.outcome === "failed" || recovered.outcome === "interrupted")) {
+        if (!terminal || (entry.outcome !== "succeeded" && entry.outcome !== recovered.outcome)) {
+          terminal = true;
+          finished = true;
+          if (entry.outcome !== "succeeded") entry.outcome = recovered.outcome;
         }
       }
       if (assistant) await sendRequest("turn.record_external", "turn.recorded", { project_id:projectId, role: "assistant", content: assistant.slice(0,200000) }, { threadId });
@@ -2099,15 +2289,36 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         end("turn.cancelled");
       } else if (!finished || entry.outcome !== "succeeded") {
         const usage = gateway.usage();
-        const diagnostic = [terminalError, usage.lastStatus && `model relay HTTP ${usage.lastStatus}`, usage.failure,
-          `requests=${usage.upstreamRequests}`, usage.requests !== usage.upstreamRequests && `relay_attempts=${usage.requests}`].filter(Boolean).join(" / ");
         const limit=usage.interruption;
         const cause=limit ? `${limit.message}（${limit.source==="provider"?"上游":"本地"} HTTP ${limit.status}）` : undefined;
         partial=!!limit && [...toolCalls.values()].some(tool=>tool.status==="completed" &&
           ["write","edit","multiedit","apply_patch","write_file","create_file"].includes(tool.name??""));
         interruptionMessage=partial ? `部分完成（未验收）：${cause}。已完成的文件操作已保留。` : cause;
-        const msg = interruptionMessage ?? (Date.now() >= timeoutAt && !finished ? "OpenCode 执行超时" : bridgeFailed ? "OpenCode 连接中断或状态无法确认" : `OpenCode 执行失败 (${diagnostic})`);
-        end("turn.failed",msg);
+        const redactDiagnostic = (value: string) => {
+          let text = value;
+          for (const secret of Object.values(credentials)) {
+            if (typeof secret === "string" && secret.length >= 12) text = text.split(secret).join("<REDACTED>");
+          }
+          return text.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/g, "Bearer <REDACTED>").slice(0, 300);
+        };
+        const toolFailureCount = [...toolCalls.values()].filter(tool => tool.status === "failed").length;
+        const diagnostic = [
+          terminalError,
+          terminalErrorDetail && redactDiagnostic(terminalErrorDetail),
+          usage.lastStatus !== undefined && `model relay HTTP ${usage.lastStatus}`,
+          usage.failure && redactDiagnostic(usage.failure),
+          `requests=${usage.upstreamRequests}`,
+          usage.requests !== usage.upstreamRequests && `relay_attempts=${usage.requests}`,
+          !finished && `finished=false`,
+          bridgeFailed && `bridge_failed=true`,
+          recovered?.outcome && `recovered=${recovered.outcome}`,
+          toolFailureCount > 0 && `tool_failures=${toolFailureCount}`,
+        ].filter(Boolean).join(" / ");
+        const timeoutMsg = Date.now() >= timeoutAt && !finished ? "OpenCode 执行超时" : undefined;
+        const bridgeMsg = bridgeFailed && !finished ? "OpenCode 连接中断或状态无法确认" : undefined;
+        const failedMsg = `OpenCode 执行失败 (${diagnostic || "unknown"})`;
+        const msg = interruptionMessage ?? timeoutMsg ?? bridgeMsg ?? failedMsg;
+        end("turn.failed", msg);
         if(partial) await sendRequest("turn.record_external","turn.recorded",{project_id:projectId,role:"assistant",content:msg},{threadId});
       } else if (!task && !assistant.trim() && !toolCalls.size) {
         entry.outcome="failed";
@@ -2129,8 +2340,9 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       await gateway?.close().catch(() => {});
       if (entry.sessionId && (entry.cancelled || !terminal)) {
         await openCodeRuntime.interrupt(entry.sessionId).catch(() => {});
-        await openCodeRuntime.stop().catch(() => {});
       }
+      // Stop native MCP child processes even when startup failed before session creation.
+      await openCodeRuntime.stop().catch(() => {});
       if (task) {
         try {
           const outcome = entry.cancelled ? (entry.pauseTask ? "paused" : "cancelled") :

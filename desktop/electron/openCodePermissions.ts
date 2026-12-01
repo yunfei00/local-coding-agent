@@ -4,16 +4,21 @@ import path from "node:path";
 export type OpenCodePermissionMode = "read_only" | "workspace" | "full_access";
 export type OpenCodePermission = { action: string; resource: string; effect: "allow" | "ask" | "deny" };
 
-export function productionPermissions(mode: OpenCodePermissionMode): OpenCodePermission[] {
+export function productionPermissions(mode: OpenCodePermissionMode, mcpActions: readonly string[] = []): OpenCodePermission[] {
   const rule = (action: string, effect: OpenCodePermission["effect"]): OpenCodePermission =>
     ({ action, resource: "*", effect });
   const rules = [
     rule("*", "deny"),
     rule("external_directory", "deny"),
+    rule("skill", "ask"),
     ...["read", "glob", "grep"].map(action => rule(action, "ask")),
   ];
   if (mode === "workspace" || mode === "full_access") {
     rules.push(rule("edit", "ask"), rule("shell", "ask"));
+    for(const action of new Set(mcpActions)) {
+      if(!/^mcp_[a-zA-Z0-9_-]+_[a-zA-Z0-9_-]+$/.test(action))throw new Error("Invalid native MCP action");
+      rules.push(rule(action,"ask"));
+    }
   }
   return rules;
 }
