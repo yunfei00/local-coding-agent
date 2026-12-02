@@ -161,6 +161,14 @@ class TaskSchedulerStore:
             raise ValueError("无人值守任务需要启用的本地 Ollama 模型配置")
         return [os.path.realpath(row["path"]), profile, connection]
 
+    def local_profile(self, profile_id):
+        catalog = self.catalog()
+        profile = next((p for p in catalog["profiles"] if p["model_profile_id"] == profile_id), None)
+        connection = profile and next((c for c in catalog["connections"] if c["connection_id"] == profile["connection_id"] and c["enabled"]), None)
+        if not connection or connection["provider_type"] != "ollama":
+            raise ValueError("请选择启用的已保存本地模型")
+        return {"profile": profile, "base_url": connection["base_url"]}
+
     def _fingerprint(self, task):
         fields = [task[key] for key in ("kind", "project_id", "profile_id", "title", "body", "target_file", "expected", "rule", "zone", "missed", "retries", "timeout")]
         return hashlib.sha256(json.dumps([fields, self._scope(task)], sort_keys=True).encode()).hexdigest()
@@ -292,6 +300,8 @@ class TaskSchedulerStore:
                     self._queue(task, now, stamp)
             if self.db.execute("SELECT 1 FROM scheduled_runs WHERE state='running'").fetchone():
                 return None
+            self.db.execute("""UPDATE scheduled_runs SET state='failed',code='RETRY_EXPIRED',finished_at=?,retry_at=NULL
+                WHERE state='retry_wait' AND queued_at+3600000<=?""", (now, now))
             rows = self.db.execute("""SELECT r.id AS run_id,r.attempt,r.revision AS run_revision,t.*
                 FROM scheduled_runs r JOIN scheduled_tasks t ON t.id=r.task_id
                 WHERE (r.state='queued' OR (r.state='retry_wait' AND r.retry_at<=?)) AND t.deleted=0
@@ -339,4 +349,17 @@ class TaskSchedulerStore:
         tasks = [self._public(dict(row)) for row in self.db.execute("SELECT * FROM scheduled_tasks WHERE deleted=0 ORDER BY title,id")]
         runs = [dict(row) for row in self.db.execute("""SELECT r.*,t.title FROM scheduled_runs r JOIN scheduled_tasks t ON r.task_id=t.id
             ORDER BY r.queued_at DESC,r.id LIMIT 200""")]
-        return {"tasks": tasks, "runs": runs}
+        return {"tasks": tasks, "runs": runs, "history_days": int(self.store.get_setting("scheduler.history_days") or "0")}
+
+    def retain(self, days):
+        if type(days) is not int or days not in (0, 7, 30, 90):
+            raise ValueError("无效保留周期")
+        self.store.set_setting("scheduler.history_days", str(days))
+        self.trim_results(days)
+
+    def trim_results(self, days):
+        if days:
+            with self.transaction():
+                self.db.execute("""UPDATE scheduled_runs SET result=NULL,model=NULL
+                    WHERE state IN ('succeeded','skipped','cancelled') AND finished_at<? AND (result IS NOT NULL OR model IS NOT NULL)""",
+                    (self.clock()-days*86_400_000,))

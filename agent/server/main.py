@@ -352,6 +352,11 @@ class AgentServer:
                 result = {"task": scheduler.save(payload["task"], payload.get("authorize") is True)}
             elif kind == "settings":
                 result = {name: self.store.get_setting("scheduler." + name) == "1" for name in ("background", "paused")}
+            elif kind == "local_profile":
+                result = scheduler.local_profile(payload.get("profile_id"))
+            elif kind == "history":
+                scheduler.retain(payload.get("days"))
+                result = {}
             elif kind == "preview":
                 from agent.persistence.scheduler import next_after, validate_rule, zone_info
                 task = payload["task"]
@@ -375,6 +380,7 @@ class AgentServer:
             elif kind == "finish":
                 result = {"updated": scheduler.finish(identifier, payload["state"], payload.get("code"), payload.get("result"),
                          retryable=payload.get("retryable") is True, model=payload.get("model"))}
+                scheduler.trim_results(int(self.store.get_setting("scheduler.history_days") or "0"))
             elif kind in {"background", "paused"} and type(payload.get("value")) is bool:
                 self.store.set_setting("scheduler." + kind, "1" if payload["value"] else "0")
                 result = {}

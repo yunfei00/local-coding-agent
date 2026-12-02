@@ -95,8 +95,11 @@ class SchedulerQueueTests(unittest.TestCase):
         self.task()
         self.task(title="skip", missed="skip")
         self.now += 100 * 60_000
-        one = self.scheduler.claim(smart_available=False)
-        self.scheduler.finish(one["run_id"], "succeeded")
+        with closing(SQLiteStore(self.root)) as reopened:
+            scheduler = self.new_scheduler(reopened)
+            scheduler.recover()
+            one = scheduler.claim(smart_available=False)
+            scheduler.finish(one["run_id"], "succeeded")
         self.assertIsNone(self.scheduler.claim(smart_available=False))
         self.assertEqual({r["state"] for r in self.scheduler.list()["runs"]}, {"succeeded","skipped"})
 
@@ -125,6 +128,36 @@ class SchedulerQueueTests(unittest.TestCase):
         state = self.scheduler.list()
         self.assertEqual(state["tasks"], [])
         self.assertEqual(state["runs"][0]["state"], "cancelled")
+
+    def test_history_retention_removes_success_details_and_keeps_failure_evidence(self):
+        task = self.task(enabled=False)
+        success = self.scheduler.run_now(task["id"])
+        self.scheduler.claim(smart_available=False)
+        self.scheduler.finish(success, "succeeded", result="verified", model="test")
+        failure = self.scheduler.run_now(task["id"])
+        self.scheduler.claim(smart_available=False)
+        self.scheduler.finish(failure, "failed", "TIMEOUT", "diagnostic")
+        self.now += 8 * 86_400_000
+        self.scheduler.retain(7)
+        runs = {run["id"]: run for run in self.scheduler.list()["runs"]}
+        self.assertEqual(runs[success]["state"], "succeeded")
+        self.assertIsNone(runs[success]["result"])
+        self.assertIsNone(runs[success]["model"])
+        self.assertEqual(runs[failure]["code"], "TIMEOUT")
+        self.assertEqual(runs[failure]["result"], "diagnostic")
+
+    def test_failed_preflight_recovers_once_without_replaying_completed_work(self):
+        task = self.task(enabled=False, retries=1)
+        run = self.scheduler.run_now(task["id"])
+        self.scheduler.claim(smart_available=False)
+        self.scheduler.finish(run, "failed", "MODEL_UNAVAILABLE", retryable=True)
+        self.assertEqual(self.scheduler.list()["runs"][0]["state"], "retry_wait")
+        self.now += 15_000
+        self.assertEqual(self.scheduler.claim(smart_available=False)["attempt"], 2)
+        self.scheduler.finish(run, "succeeded")
+        self.now += 60_000
+        self.assertIsNone(self.scheduler.claim(smart_available=False))
+        self.assertEqual(len(self.scheduler.list()["runs"]), 1)
 
     def test_auth_fingerprint_connection_changes_and_scope(self):
         self.store.connection.execute("INSERT INTO projects(id,path,created_at,updated_at) VALUES(?,?,?,?)",

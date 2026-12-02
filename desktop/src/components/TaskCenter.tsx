@@ -8,7 +8,7 @@ type Task = {
   missed:string; retries:number; timeout:number; authorized?:boolean;
 };
 type Run = {id:string; task_id:string; title:string; state:string; attempt:number; queued_at:number; scheduled_at?:number; finished_at?:number; code?:string; result?:string; model?:string};
-type Data = {tasks:Task[]; runs:Run[]; projects:{id:string;path:string}[]; profiles:{id:string;label:string}[]; paused:boolean; background:boolean; autoStart?:boolean; supportsAutoStart?:boolean};
+type Data = {tasks:Task[]; runs:Run[]; projects:{id:string;path:string}[]; profiles:{id:string;label:string}[]; paused:boolean; background:boolean; history_days:number; autoStart?:boolean; supportsAutoStart?:boolean};
 const labels = {once:"单次", interval:"固定间隔", daily:"每日", weekly:"每周", weekdays:"工作日"};
 const states:Record<string,string> = {queued:"排队中",running:"运行中",retry_wait:"等待重试",waiting_approval:"需要授权",succeeded:"成功",partial:"部分完成",failed:"失败",cancelled:"已取消",interrupted:"已中断",skipped:"已跳过"};
 const active = new Set(["queued","running","retry_wait"]);
@@ -23,6 +23,7 @@ export function TaskCenter({onClose}:{onClose:()=>void}) {
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
   const [natural,setNatural] = useState("");
+  const [draftProfile,setDraftProfile] = useState("");
   const [preview,setPreview] = useState<number | null>(null);
   useEffect(()=>{
     let closed = false;
@@ -71,7 +72,8 @@ export function TaskCenter({onClose}:{onClose:()=>void}) {
           <button onClick={()=>edit({...blank(),kind:"smart",title:"每日项目进展",body:"读取进展文件并核验标记。"})}>只读项目检查</button>
         </div>
         <label>描述<input value={natural} onChange={e=>setNatural(e.target.value)} placeholder="例如：每天 09:00 提醒我看进展" /></label>
-        <button disabled={busy || !natural.trim()} onClick={()=>void act("draft",{text:natural,profile_id:draft?.profile_id || ""})}>生成草稿</button>
+        <label>草稿模型<select value={draftProfile} onChange={e=>setDraftProfile(e.target.value)}><option value="">仅解析固定提醒格式</option>{data.profiles.map(profile=><option key={profile.id} value={profile.id}>{profile.label}</option>)}</select></label>
+        <button disabled={busy || !natural.trim()} onClick={()=>void act("draft",{text:natural,profile_id:draftProfile})}>生成草稿</button>
       </details>
       {draft&&<form className="scheduler-form" onSubmit={save}>
         <label>标题<input required value={draft.title} onChange={e=>set("title",e.target.value)} /></label>
@@ -114,6 +116,9 @@ export function TaskCenter({onClose}:{onClose:()=>void}) {
         </div>
       </article>)}
       <h3>执行历史</h3>
+      <label>普通结果保留<select value={data.history_days} disabled={busy} onChange={e=>void act("history",{days:Number(e.target.value)})}>
+        {[0,7,30,90].map(days=><option key={days} value={days}>{days===0?"长期保留":days+" 天"}</option>)}
+      </select></label>
       {data.runs.length===0&&<p>暂无执行记录。</p>}
       {data.runs.map(run=><article className="scheduler-item" key={run.id}>
         <strong>{run.title}</strong> <span>{states[run.state]??run.state} · {format(run.scheduled_at??run.queued_at)} · 尝试 {run.attempt}</span>

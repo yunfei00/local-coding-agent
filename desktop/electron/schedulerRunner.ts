@@ -11,6 +11,7 @@ export class SchedulerRunner {
   private checking = false;
   private stopped = false;
   private active?: {id:string; controller:AbortController; done:Promise<void>};
+  private pendingResult?: Record<string,unknown>;
   constructor(private readonly io: {
     ready:()=>boolean; smartAvailable:()=>boolean;
     request:(operation:string,payload?:Record<string,unknown>)=>Promise<Record<string,unknown>>;
@@ -30,6 +31,10 @@ export class SchedulerRunner {
       if (this.active) {
         if (!(await this.io.request("active",{id:this.active.id})).active) this.active.controller.abort("AUTH_OR_STATE_CHANGED");
         return;
+      }
+      if (this.pendingResult) {
+        await this.io.request("finish",this.pendingResult);
+        this.pendingResult=undefined;
       }
       const {run}=await this.io.request("claim",{smart:this.io.smartAvailable()});
       if (!run) return;
@@ -56,6 +61,7 @@ export class SchedulerRunner {
       // A reconnect may permit a pending final write, but never re-executes its effect.
       await this.io.request("finish",{id:task.run_id,...result});
     } catch {
+      this.pendingResult={id:task.run_id,...result};
       this.io.reportError();
     } finally {this.active=undefined;}
   }
