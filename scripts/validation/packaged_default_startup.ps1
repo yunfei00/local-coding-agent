@@ -42,6 +42,10 @@ function Test-Desktop([string]$Name, [string]$Executable) {
         $ready = $false
         $window = $null
         while ((Get-Date) -lt $deadline) {
+            if ($process.HasExited -and -not (Get-AppProcesses)) {
+                Write-Host "$Name launcher exited with code $($process.ExitCode)"
+                break
+            }
             foreach ($log in $LogPaths) {
                 if (-not (Test-Path -LiteralPath $log)) { continue }
                 $complete = [string](Get-Content -LiteralPath $log -Raw)
@@ -92,7 +96,10 @@ $Keys += @(Get-ChildItem Env:LCA_* | Select-Object -ExpandProperty Name)
 foreach ($key in $Keys) { $Saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
 $results = @()
 try {
-    foreach ($key in $Saved.Keys) { [Environment]::SetEnvironmentVariable($key, $null, 'Process') }
+    # An empty ELECTRON_RUN_AS_NODE still puts Electron into Node mode.
+    # .NET 9+ can preserve an empty string when PowerShell binds $null.
+    foreach ($key in $Saved.Keys) { Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue }
+    if (Test-Path Env:ELECTRON_RUN_AS_NODE) { throw 'Electron launcher environment was not cleared.' }
     $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
     foreach ($command in @('python.exe', 'node.exe', 'git.exe', 'uv.exe')) {
         if (Get-Command $command -ErrorAction SilentlyContinue) { throw "Unexpected SDK on isolated PATH: $command" }
@@ -112,6 +119,9 @@ try {
             }
         }
     } finally {
-        foreach ($key in $Saved.Keys) { [Environment]::SetEnvironmentVariable($key, $Saved[$key], 'Process') }
+        foreach ($key in $Saved.Keys) {
+            if ($null -eq $Saved[$key]) { Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue }
+            else { [Environment]::SetEnvironmentVariable($key, $Saved[$key], 'Process') }
+        }
     }
 }
