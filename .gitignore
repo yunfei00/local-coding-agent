@@ -10,6 +10,7 @@ desktop/release/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+*.egg-info/
 .venv/
 venv/
 
@@ -21,6 +22,14 @@ validation-reports/
 *.db
 *.sqlite
 *.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3-shm
+*.sqlite3-wal
+*.db-shm
+*.db-wal
+.coverage
+coverage/
 
 # Environment / secrets
 .env
