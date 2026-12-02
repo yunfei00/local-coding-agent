@@ -2187,7 +2187,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
             project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,
           }, {threadId});
         }, scheduled ? [] : [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()]);
-      await openCodeRuntime.ensureStarted(gateway.configContent, projectPath);
+      await openCodeRuntime.ensureStarted(gateway.configContent, projectPath,Boolean(scheduled));
       entry.controller.signal.throwIfAborted();
       await openCodeRuntime.registerMcpServers(projectPath,nativeMcp.servers);
       const expected=new Set(Object.keys(nativeMcp.servers));
@@ -2632,7 +2632,14 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         await openCodeRuntime.interrupt(entry.sessionId).catch(() => {});
       }
       // Stop native MCP child processes even when startup failed before session creation.
-      await openCodeRuntime.stop().catch(() => {});
+      let schedulerCleanupFailed=false;
+      await openCodeRuntime.stop().catch(() => {
+        if (!scheduled) return;
+        schedulerCleanupFailed=true;
+        appendRuntimeLog("desktop.log","Scheduled OpenCode cleanup failed; execution lock retained");
+        scheduleResult={state:scheduleResult?.state==="succeeded"?"partial":"failed",
+          code:"SESSION_CLEANUP_FAILED",model:scheduleResult?.model};
+      });
       if (task) {
         try {
           const outcome = entry.cancelled ? (entry.pauseTask ? "paused" : "cancelled") :
@@ -2649,7 +2656,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           end("turn.failed",String(error));
         }
       }
-      await releaseLease?.().catch(() => {});
+      if (!schedulerCleanupFailed) await releaseLease?.().catch(() => {});
       for (const [id, pending] of pendingOpenCodeApprovals) {
         if (pending.turnId === turnId) pendingOpenCodeApprovals.delete(id);
       }

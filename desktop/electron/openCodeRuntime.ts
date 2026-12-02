@@ -1,5 +1,6 @@
 import { app } from "electron";
 import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
@@ -25,6 +26,7 @@ export class OpenCodeRuntime implements EventSource {
   private readonly supervisor = new OpenCodeSupervisor();
   private store?: EngineSessionStore;
   private root?: string;
+  private temporaryRoot?: string;
   private cwd?: string;
   private configHash?: string;
   private binaryPath?: string;
@@ -67,19 +69,19 @@ export class OpenCodeRuntime implements EventSource {
     return undefined;
   }
 
-  async ensureStarted(configContent: string, cwd: string): Promise<void> {
+  async ensureStarted(configContent: string, cwd: string, temporary = false): Promise<void> {
     if (!path.isAbsolute(cwd)) throw new Error("OpenCode requires an explicit project directory");
     const wantedCwd = path.resolve(cwd);
     const hash = createHash("sha256").update(configContent).digest("hex");
     if (this.starting) await this.starting;
     if (this.stopping) await this.stopping;
-    if (this.supervisor.isRunning() && this.cwd === wantedCwd && this.configHash === hash) return;
-    if (this.root) await this.stop();
-    this.starting = this.start(configContent, wantedCwd, hash).finally(() => { this.starting = undefined; });
+    if (!temporary && !this.temporaryRoot && this.supervisor.isRunning() && this.cwd === wantedCwd && this.configHash === hash) return;
+    if (this.root || this.temporaryRoot) await this.stop();
+    this.starting = this.start(configContent, wantedCwd, hash, temporary).finally(() => { this.starting = undefined; });
     return this.starting;
   }
 
-  private async start(configContent: string, cwd: string, hash: string): Promise<void> {
+  private async start(configContent: string, cwd: string, hash: string, temporary: boolean): Promise<void> {
     const binary = this.resolveBinary();
     if (!binary) throw new Error("OpenCode runtime not found. Install bundled runtime or set LCA_OPENCODE_BINARY.");
     const project = createHash("sha256").update(process.platform === "win32" ? cwd.toLowerCase() : cwd).digest("hex");
@@ -87,7 +89,9 @@ export class OpenCodeRuntime implements EventSource {
     const number = selected.version.replace(/^v/,"");
     // Keep the bundled data untouched while an independently managed version is active.
     const namespace = number === VERSION ? "opencode-projects" : "opencode-projects-"+selected.version;
-    const root = path.join(app.getPath("userData"), namespace, project);
+    const root = temporary ? await mkdtemp(path.join(app.getPath("temp"), "lca-scheduled-")) :
+      path.join(app.getPath("userData"), namespace, project);
+    if(temporary) this.temporaryRoot=root;
     this.binaryPath = binary;
     await this.supervisor.start(binary, root, {
       configContent,
@@ -100,14 +104,20 @@ export class OpenCodeRuntime implements EventSource {
     this.cwd = cwd;
     this.configHash = hash;
     const bindingFile = number === VERSION ? "opencode-session-bindings.json" : namespace+"-session-bindings.json";
-    this.store = new EngineSessionStore(path.join(app.getPath("userData"), bindingFile));
+    this.store = new EngineSessionStore(path.join(temporary?root:app.getPath("userData"), bindingFile));
   }
 
   async stop(): Promise<void> {
     if (this.stopping) return this.stopping;
     if (this.starting) await this.starting.catch(() => {});
     this.stopping = (async () => {
-      try { await this.supervisor.stop(); }
+      try {
+        await this.supervisor.stop();
+        if(this.temporaryRoot) {
+          await rm(this.temporaryRoot,{recursive:true,force:true,maxRetries:2,retryDelay:100});
+          this.temporaryRoot=undefined;
+        }
+      }
       finally { this.root = undefined; this.cwd = undefined; this.configHash = undefined; this.store = undefined; this.stopping = undefined; }
     })();
     return this.stopping;

@@ -158,6 +158,8 @@ async function run() {
     assert.equal(fs.readFileSync(path.join(project,"outside-scope.txt"),"utf8"),"PRIVATE_FIXTURE");
     assert.equal(py("import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); print(db.execute('select count(*) from messages').fetchone()[0])",
       path.join(data,"agent","local-coding-agent.sqlite3")),"0");
+    assert(!fs.existsSync(path.join(data,"desktop","opencode-session-bindings.json")));
+    assert(!fs.existsSync(path.join(data,"desktop","opencode-projects")));
     report.evidence.S07=true;
   } else {
     assert.equal(state.model,null);
