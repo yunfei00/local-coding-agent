@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from "electron";
 type AgentEventHandler = (event: unknown) => void;
 
 contextBridge.exposeInMainWorld("localAgent", {
+  scheduler: (operation:string,payload:Record<string,unknown>={}) => ipcRenderer.invoke("scheduler:action", operation,payload),
   auditSkill:(name:string,scope?:string)=>ipcRenderer.invoke("agent:skills-audit",name,scope),
   installSkillZip:(name:string,scope:string)=>ipcRenderer.invoke("agent:skills-zip",name,scope),
   installGitHubSkill:(name:string,repo:string,revision:string,scope:string)=>ipcRenderer.invoke("agent:skills-github",name,repo,revision,scope),

@@ -1121,6 +1121,35 @@ ipcMain.handle("agent:engine-update-restore", async () => {
   return {current:active.version};
 });
 ipcMain.handle("agent:get-status", () => agentStatus);
+const schedulerActions = new Set(["list","save","preview","toggle","delete","revoke","run","cancel","background","paused"]);
+async function schedulerRequest(operation:string,payload:Record<string,unknown>={}) {
+  return (await sendRequest("scheduler."+operation,"scheduler.loaded",payload)).payload ?? {};
+}
+
+ipcMain.handle("scheduler:action", async (_event, operation:string, payload:Record<string,unknown>={}) => {
+  if (!schedulerActions.has(operation)) throw new Error("无效调度操作");
+  if (operation === "save") {
+    const task = payload.task as {kind?:string;project_id?:string;profile_id?:string;target_file?:string;enabled?:boolean;body?:string};
+    let authorize = false;
+    if (task?.kind === "smart" && task.enabled === true && payload.authorize === true) {
+      const inventory = await schedulerRequest("list");
+      const project = (inventory.projects as Array<{id:string;path:string}>).find(p=>p.id===task.project_id);
+      const profile = (inventory.profiles as Array<{id:string;label:string}>).find(p=>p.id===task.profile_id);
+      const target = task.target_file;
+      if (!project || !profile || typeof target !== "string" || !isScopedResource(project.path,target)) throw new Error("工程、文件范围或本地模型不可用");
+      const preview = await schedulerRequest("preview",{task});
+      authorize = (await dialog.showMessageBox({
+        type:"question",buttons:["取消","授权只读运行"],defaultId:0,cancelId:0,
+        title:"授权无人值守任务",
+        message:"允许定时读取指定文件并交给所选本地模型？",
+        detail:[project.path,target,profile.label,"下次 "+(typeof preview.next_run_at==="number"?new Date(preview.next_run_at).toLocaleString():"无"),(task.body??"").slice(0,500)].join("\n"),
+      })).response === 1;
+      if (!authorize) throw new Error("已取消授权，原任务未更改");
+    }
+    return schedulerRequest("save", {task,authorize});
+  }
+  return schedulerRequest(operation,payload);
+});
 ipcMain.handle("agent:retry-startup", () => {
   if (!shuttingDown && (agentStatus.state === "error" || agentStatus.state === "stopped")) {
     const { host, port, version, protocol, failure } = agentStatus;

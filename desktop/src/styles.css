@@ -3558,3 +3558,14 @@ summary:focus-visible {
   .model-settings .model-settings-grid { grid-template-columns: minmax(0, 1fr); }
   .model-settings .model-settings-save-bar { padding: 10px; }
 }
+.scheduler-entry { width:100%; margin:4px 0 12px; text-align:left; }
+.task-center { width:min(780px, calc(100vw - 36px)); max-height:86vh; overflow:auto; }
+.scheduler-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin:8px 0; }
+.scheduler-form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin:14px 0; }
+.scheduler-form > label { display:grid; gap:4px; }
+.scheduler-form input, .scheduler-form select, .scheduler-form textarea { width:100%; min-width:0; }
+.scheduler-form input[type="checkbox"] { width:auto; }
+.scheduler-form textarea { min-height:52px; }
+.scheduler-wide { grid-column:1/-1; }
+.scheduler-item { border-top:1px solid var(--border, #7776); padding:8px 0; }
+.scheduler-item p { margin:6px 0; overflow-wrap:anywhere; }
