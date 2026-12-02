@@ -10,6 +10,7 @@ dependencies = [
     "pathspec>=0.12,<1",
     "pillow>=12.1,<13",
     "pywinauto>=0.6.9,<0.7 ; sys_platform == 'win32'",
+    "tzdata>=2025.2 ; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
