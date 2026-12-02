@@ -1205,9 +1205,17 @@ async function changeSchedulerPaused(value:boolean) {
   if (!value) void schedulerRunner.tick();
 }
 
-const schedulerLogin = {name:"LocalCodingAgentScheduler",path:process.execPath,args:["--scheduled-background"]};
+const schedulerLoginArgument="scheduled-background";
+const schedulerLogin = {name:"LocalCodingAgentScheduler",path:process.execPath,args:[schedulerLoginArgument]};
 function schedulerLoginSupported() {
   return process.platform==="win32" && app.isPackaged && !process.env.PORTABLE_EXECUTABLE_DIR;
+}
+function schedulerLoginItem() {
+  // Electron's openAtLogin field only reads the AppUserModelID-named entry.
+  // Its launch-items lookup parses path as a command line and requires quotes around spaces.
+  const {launchItems}=app.getLoginItemSettings({path:`"${schedulerLogin.path}"`});
+  return launchItems.find(item=>item.scope==="user" && item.name===schedulerLogin.name &&
+    item.args.length===1 && item.args[0]===schedulerLoginArgument);
 }
 
 async function showScheduledReminder(run:ScheduledRun,signal:AbortSignal):Promise<ScheduledResult> {
@@ -1326,12 +1334,13 @@ ipcMain.handle("scheduler:action", async (_event, operation:string, payload:Reco
   if (operation === "login") {
     if(!schedulerLoginSupported()||typeof payload.value!=="boolean") throw new Error("登录自启仅供 Windows 安装版使用");
     app.setLoginItemSettings({...schedulerLogin,openAtLogin:payload.value,enabled:payload.value});
-    if(app.getLoginItemSettings(schedulerLogin).openAtLogin!==payload.value) throw new Error("Windows 未保存登录自启设置");
+    const item=schedulerLoginItem();
+    if(payload.value ? !item?.enabled : item!==undefined) throw new Error("Windows 未保存登录自启设置");
     return {};
   }
   if (!schedulerActions.has(operation)) throw new Error("无效调度操作");
   if(operation==="list") return {...await schedulerRequest("list"),supportsAutoStart:schedulerLoginSupported(),
-    autoStart:schedulerLoginSupported()&&app.getLoginItemSettings(schedulerLogin).openAtLogin};
+    autoStart:schedulerLoginSupported()&&schedulerLoginItem()?.enabled===true};
   if(operation==="background"){
     if(process.platform!=="win32"||typeof payload.value!=="boolean")throw new Error("托盘后台运行仅支持 Windows");
     const previous=schedulerBackground;
@@ -2727,7 +2736,7 @@ app.whenReady().then(() => {
     "Application ready version=" + app.getVersion() + " packaged=" + app.isPackaged
   );
   startAgent();
-  const launchedAtLogin=schedulerLoginSupported() && process.argv.includes("--scheduled-background");
+  const launchedAtLogin=schedulerLoginSupported() && process.argv.includes(schedulerLoginArgument);
   if (!launchedAtLogin) createWindow();
   else {
     // A failed backend must still have a visible diagnostics window.
