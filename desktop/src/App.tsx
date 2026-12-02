@@ -46,6 +46,7 @@ type Status = {
   protocol?: string;
   error?: string;
   failure?: { stage: string; code: string; detail: string; exitCode?: number | null };
+  logDirectory?: string;
 };
 
 type ModelInfo = {
@@ -1804,6 +1805,7 @@ function App() {
               {status.failure?.exitCode != null ? " · 退出代码 " + status.failure.exitCode : ""}
             </div>
             <div>{status.error ?? "请检查日志，或重试启动数据服务。"}</div>
+            {status.logDirectory ? <div>日志目录 {status.logDirectory}</div> : null}
             <button type="button" onClick={() => void window.localAgent.retryAgentStartup().then(setStatus).catch(() => setUiError("无法请求重试。"))}>重试数据服务</button>
             <button type="button" onClick={() => void window.localAgent.openAgentLogs().then(result => { if (!result.ok) setUiError("无法打开应用日志目录。"); }).catch(() => setUiError("无法打开应用日志目录。"))}>打开日志目录</button>
             <button type="button" onClick={() => void window.localAgent.copyText(status.failure

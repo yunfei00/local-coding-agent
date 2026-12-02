@@ -86,6 +86,7 @@ type AgentStatus = {
   protocol?: string;
   error?: string;
   failure?: AgentStartupFailure;
+  logDirectory?: string;
 };
 
 type AgentEnvelope = {
@@ -194,7 +195,7 @@ function logDirectory(): string {
 }
 
 function setAgentFailure(failure: AgentStartupFailure): void {
-  agentStatus = { ...agentStatus, state: "error", failure, error: failure.detail };
+  agentStatus = { ...agentStatus, state: "error", failure, error: failure.detail, logDirectory: logDirectory() };
   appendRuntimeLog("desktop.log", "Data service failure: " + failure.code);
 }
 
