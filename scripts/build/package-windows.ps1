@@ -171,7 +171,7 @@ function Invoke-DesktopSmoke {
     Start-Sleep -Milliseconds 750
     $RemainingAgentIds = @(Get-CimInstance Win32_Process -Filter "Name='lca-agent.exe'" | Where-Object {
         $BeforeAgentIds -notcontains $_.ProcessId -and $Smoke -and $_.ExecutablePath -eq $Smoke.agent_executable -and
-        ($_.ParentProcessId -eq $DesktopProcess.Id -or $Name -eq 'portable')
+        ($_.ParentProcessId -eq $DesktopProcess.Id -or $Name.StartsWith('portable'))
     } | ForEach-Object { $_.ProcessId })
     if ($RemainingAgentIds.Count -gt 0) {
         Stop-Process -Id $RemainingAgentIds -Force -ErrorAction SilentlyContinue
