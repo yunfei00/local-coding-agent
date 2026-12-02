@@ -350,6 +350,8 @@ class AgentServer:
                 result["paused"] = self.store.get_setting("scheduler.paused") == "1"
             elif kind == "save":
                 result = {"task": scheduler.save(payload["task"], payload.get("authorize") is True)}
+            elif kind == "settings":
+                result = {name: self.store.get_setting("scheduler." + name) == "1" for name in ("background", "paused")}
             elif kind == "preview":
                 from agent.persistence.scheduler import next_after, validate_rule, zone_info
                 task = payload["task"]

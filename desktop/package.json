@@ -85,6 +85,7 @@
       ]
     },
     "nsis": {
+      "include": "installer.nsh",
       "artifactName": "Local-Coding-Agent-${version}-${arch}-Setup.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,

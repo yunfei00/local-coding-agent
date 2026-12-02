@@ -34,10 +34,15 @@ import {
   clipboard,
   dialog,
   ipcMain,
+  Menu,
+  Notification,
+  powerMonitor,
   safeStorage,
   screen,
-  shell
+  shell,
+  Tray,
 } from "electron";
+import { SchedulerRunner, type ScheduledRun, type ScheduledResult } from "./schedulerRunner";
 import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createHash,randomUUID } from "node:crypto";
 import {
@@ -106,6 +111,9 @@ type PendingRequest = {
 };
 
 let mainWindow: BrowserWindow | null = null;
+let schedulerTray: Tray | undefined;
+let schedulerBackground = false;
+let schedulerPaused = false;
 let agentProcess: ChildProcessWithoutNullStreams | null = null;
 let agentSocket: WebSocket | null = null;
 let agentToken: string | null = null;
@@ -590,6 +598,13 @@ function connectAgentWebSocket(ready: {
     void syncOpenAISecretToAgent();
     void syncMcpSecretsToAgent();
     void syncModelCredentials().catch(() => appendRuntimeLog("desktop.log", "Protected model credential synchronization failed; check Settings."));
+    void schedulerRequest("settings").then(async settings=>{
+      if(quitInProgress)return;
+      schedulerBackground=settings.background===true;
+      schedulerPaused=settings.paused===true;
+      await updateSchedulerTray();
+      void schedulerRunner.tick();
+    }).catch(()=>appendRuntimeLog("desktop.log","Scheduler settings could not be restored"));
   });
 
   socket.on("message", handleAgentMessage);
@@ -920,6 +935,7 @@ function createWindow(): void {
   });
   // The renderer's header and native window buttons share one row.
   mainWindow.setMenu(null);
+  mainWindow.once("closed", () => { mainWindow=null; });
 
   mainWindow.webContents.on("did-finish-load", () => {
     appendRuntimeLog(
@@ -1126,8 +1142,91 @@ async function schedulerRequest(operation:string,payload:Record<string,unknown>=
   return (await sendRequest("scheduler."+operation,"scheduler.loaded",payload)).payload ?? {};
 }
 
+function revealSchedulerWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+  mainWindow?.show();
+  mainWindow?.focus();
+}
+
+async function updateSchedulerTray() {
+  if (process.platform !== "win32" || !schedulerBackground) {
+    schedulerTray?.destroy();schedulerTray=undefined;return;
+  }
+  if (!schedulerTray) {
+    schedulerTray=new Tray(await app.getFileIcon(process.execPath,{size:"small"}));
+    schedulerTray.setToolTip("Local Coding Agent · 任务中心");
+    schedulerTray.on("double-click",revealSchedulerWindow);
+  }
+  schedulerTray.setContextMenu(Menu.buildFromTemplate([
+    {label:"打开 Local Coding Agent",click:revealSchedulerWindow},
+    {label:schedulerPaused?"恢复调度":"暂停调度",click:()=>void changeSchedulerPaused(!schedulerPaused).catch(()=>appendRuntimeLog("desktop.log","Scheduler pause command failed"))},
+    {type:"separator"},
+    {label:"退出",click:()=>app.quit()},
+  ]));
+}
+
+async function changeSchedulerPaused(value:boolean) {
+  await schedulerRequest("paused",{value});
+  schedulerPaused=value;
+  await updateSchedulerTray();
+  if (!value) void schedulerRunner.tick();
+}
+
+const schedulerLogin = {name:"LocalCodingAgentScheduler",path:process.execPath,args:["--scheduled-background"]};
+function schedulerLoginSupported() {
+  return process.platform==="win32" && app.isPackaged && !process.env.PORTABLE_EXECUTABLE_DIR;
+}
+
+async function showScheduledReminder(run:ScheduledRun,signal:AbortSignal):Promise<ScheduledResult> {
+  signal.throwIfAborted();
+  if(!Notification.isSupported()) return {state:"failed",code:"NOTIFICATION_UNSUPPORTED"};
+  return new Promise(resolve=>{
+    const notification = new Notification({title:run.title,body:run.body});
+    function finish(result:ScheduledResult) {
+      clearTimeout(timer);
+      signal.removeEventListener("abort",cancel);
+      resolve(result);
+    }
+    const cancel=()=>{notification.close();finish({state:"interrupted",code:"INTERRUPTED"});};
+    const timer=setTimeout(()=>{notification.close();finish({state:"failed",code:"NOTIFICATION_UNCONFIRMED"});},6000);
+    signal.addEventListener("abort",cancel,{once:true});
+    notification.once("show",()=>finish({state:"succeeded",result:"系统已显示本地通知"}));
+    notification.once("failed",()=>finish({state:"failed",code:"NOTIFICATION_FAILED"}));
+    notification.show();
+  });
+}
+
+const schedulerRunner = new SchedulerRunner({
+  ready:()=>agentStatus.state==="ready",
+  smartAvailable:()=>!activeOpenCodeTurns.size && !preparingOpenCodeTask && !quitInProgress,
+  request:schedulerRequest,
+  execute:(run,signal)=>run.kind==="reminder"?showScheduledReminder(run,signal):Promise.resolve({state:"failed",code:"SMART_EXECUTOR_UNAVAILABLE"}),
+  reportError:()=>appendRuntimeLog("desktop.log","Scheduler data service request failed"),
+});
+
 ipcMain.handle("scheduler:action", async (_event, operation:string, payload:Record<string,unknown>={}) => {
+  if (operation === "login") {
+    if(!schedulerLoginSupported()||typeof payload.value!=="boolean") throw new Error("登录自启仅供 Windows 安装版使用");
+    app.setLoginItemSettings({...schedulerLogin,openAtLogin:payload.value,enabled:payload.value});
+    if(app.getLoginItemSettings(schedulerLogin).openAtLogin!==payload.value) throw new Error("Windows 未保存登录自启设置");
+    return {};
+  }
   if (!schedulerActions.has(operation)) throw new Error("无效调度操作");
+  if(operation==="list") return {...await schedulerRequest("list"),supportsAutoStart:schedulerLoginSupported(),
+    autoStart:schedulerLoginSupported()&&app.getLoginItemSettings(schedulerLogin).openAtLogin};
+  if(operation==="background"){
+    if(process.platform!=="win32"||typeof payload.value!=="boolean")throw new Error("托盘后台运行仅支持 Windows");
+    const previous=schedulerBackground;
+    schedulerBackground=payload.value;
+    try {await updateSchedulerTray();await schedulerRequest("background",{value:payload.value});}
+    catch(error){schedulerBackground=previous;await updateSchedulerTray();throw error;}
+    return {};
+  }
+  if(operation==="paused"){
+    if(typeof payload.value!=="boolean")throw new Error("无效暂停状态");
+    await changeSchedulerPaused(payload.value);
+    return {};
+  }
   if (operation === "save") {
     const task = payload.task as {kind?:string;project_id?:string;profile_id?:string;target_file?:string;enabled?:boolean;body?:string};
     let authorize = false;
@@ -1148,7 +1247,9 @@ ipcMain.handle("scheduler:action", async (_event, operation:string, payload:Reco
     }
     return schedulerRequest("save", {task,authorize});
   }
-  return schedulerRequest(operation,payload);
+  const result=await schedulerRequest(operation,payload);
+  void schedulerRunner.tick();
+  return result;
 });
 ipcMain.handle("agent:retry-startup", () => {
   if (!shuttingDown && (agentStatus.state === "error" || agentStatus.state === "stopped")) {
@@ -2466,6 +2567,8 @@ app.whenReady().then(() => {
   );
   startAgent();
   createWindow();
+  schedulerRunner.start();
+  powerMonitor.on("resume",()=>void schedulerRunner.tick());
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -2487,6 +2590,8 @@ app.on("before-quit", (event) => {
 
   quitInProgress = true;
   void (async ()=>{
+    await schedulerRunner.stop();
+    schedulerTray?.destroy();
     let timer:ReturnType<typeof setTimeout>|undefined;
     const drained = Promise.allSettled([...activeOpenCodeTurns.values()].map(turn=>stopOpenCodeTurn(turn,true)));
     try {
@@ -2499,7 +2604,7 @@ app.on("before-quit", (event) => {
 });
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
+  if (process.platform !== "darwin" && !(schedulerBackground && schedulerTray && !quitInProgress)) {
     app.quit();
   }
 });
