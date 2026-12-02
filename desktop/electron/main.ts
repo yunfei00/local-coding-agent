@@ -1931,13 +1931,12 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       await openCodeRuntime.ensureStarted(gateway.configContent, projectPath);
       entry.controller.signal.throwIfAborted();
       await openCodeRuntime.registerMcpServers(projectPath,nativeMcp.servers);
-      const inventory=await openCodeRuntime.listMcpServers(projectPath);
       const expected=new Set(Object.keys(nativeMcp.servers));
-      if(inventory.some(server=>!expected.has(server.name)))throw new Error("发现未登记的原生 MCP 服务，已阻止任务");
+      const inventory=await openCodeRuntime.waitForRegisteredMcpServers(projectPath,expected,entry.controller.signal);
       const connected=new Set(inventory.filter(server=>server.status==="connected").map(server=>server.name));
-      const mcpFailures=inventory.filter(server=>server.status==="failed"||server.status==="needs_auth");
+      const mcpFailures=[...expected].filter(name=>!connected.has(name));
       if(mcpFailures.length)broadcastAgentEvent({type:"turn.notice",request_id:"req_"+randomUUID().replace(/-/g,""),turn_id:turnId,thread_id:threadId,timestamp:new Date().toISOString(),
-        payload:{message:"部分 MCP 服务未连接："+mcpFailures.map(server=>server.name).join("、")+"。其工具本轮不可用。"}});
+        payload:{message:"部分 MCP 服务未连接："+mcpFailures.join("、")+"。其工具本轮不可用。"}});
       // A tool is granted only when its server is really connected, so a server that
       // failed to start can never widen the permission ruleset.
       const mcpActions=mcpCatalog.servers

@@ -1,6 +1,7 @@
 import { app } from "electron";
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import { EngineEventBridge, type EventSource } from "./engineEventBridge";
 import { EngineSessionStore } from "./engineSessionStore";
@@ -154,6 +155,22 @@ export class OpenCodeRuntime implements EventSource {
         ...(typeof row.title==="string" ? {title:row.title.slice(0,200)} : {}),
       };
     });
+  }
+
+  async waitForRegisteredMcpServers(projectRoot: string, expected: ReadonlySet<string>, signal?: AbortSignal) {
+    const deadline = performance.now() + 5000;
+    const terminal = new Set(["connected", "failed", "needs_auth", "disabled"]);
+    while (true) {
+      signal?.throwIfAborted();
+      const inventory = await this.listMcpServers(projectRoot);
+      signal?.throwIfAborted();
+      if (inventory.some(server => !expected.has(server.name))) throw new Error("发现未登记的原生 MCP 服务，已阻止任务");
+      // The registration API acknowledges the configuration before the server's handshake.
+      const settled = inventory.length === expected.size && inventory.every(server => terminal.has(server.status));
+      const remaining = deadline - performance.now();
+      if (settled || remaining <= 0) return inventory;
+      await delay(Math.min(remaining, 150), undefined, { signal });
+    }
   }
 
   /**
