@@ -58,7 +58,11 @@ declare global {
         version?: string;
         protocol?: string;
         error?: string;
+        failure?: { stage: string; code: string; detail: string; exitCode?: number | null };
+        logDirectory?: string;
       }>;
+      retryAgentStartup: () => ReturnType<Window["localAgent"]["getAgentStatus"]>;
+      openAgentLogs: () => Promise<{ ok: boolean }>;
       checkForUpdates: () => Promise<{
         ok: boolean;
         checked_at: string;

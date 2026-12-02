@@ -12,7 +12,7 @@ import sqlite3
 import sys
 from time import perf_counter
 from collections import deque
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,6 +58,7 @@ from agent.permissions.policy import PermissionMode, PermissionPolicy, READ_ONLY
 from agent.core.prompt_rules import PromptRuleManager
 from agent.server.projects import ProjectRegistry, create_project_folder
 from agent.server.protocol import envelope, new_id, validate_client_message
+from agent.server.startup import StartupFailure, report_startup_failure, startup_stage
 from agent.tools.base import ToolError
 from agent.desktop.runtime import NAMES as DESKTOP_TOOLS, public_arguments, text_confirmation
 
@@ -134,7 +135,8 @@ class AgentServer:
     def __init__(self, token: str, *, data_service: bool = False) -> None:
         self.data_service = data_service
         self.token = token
-        self.store = SQLiteStore()
+        with startup_stage("database", "DATABASE_OPEN_FAILED"):
+            self.store = SQLiteStore()
         from agent.core.runtime_events import RuntimeLedger
         self.runtime_ledger=RuntimeLedger(self.store.connection,lambda: tuple(filter(None,[getattr(self,'openai_api_key',None),*getattr(getattr(self,'tasks',None),'credentials',{}).values()])))
         self.turn_start_lock=asyncio.Lock()
@@ -4717,7 +4719,8 @@ class AgentServer:
 
 async def run(host: str, port: int, *, data_service: bool = False) -> None:
     token = secrets.token_urlsafe(24)
-    server = AgentServer(token, data_service=data_service)
+    with startup_stage("initialize", "INITIALIZATION_FAILED"):
+        server = AgentServer(token, data_service=data_service)
     app = web.Application()
     stop_event = asyncio.Event()
     app["stop_event"] = stop_event
@@ -4726,25 +4729,23 @@ async def run(host: str, port: int, *, data_service: bool = False) -> None:
     app.router.add_get("/ws", server.websocket)
 
     runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, host, port)
-    await site.start()
-
-    sockets = getattr(site._server, "sockets", None)
-    if not sockets:
-        raise RuntimeError("Agent Server did not expose a listening socket.")
-    bound_port = int(sockets[0].getsockname()[1])
-
-    ready = {
-        "host": host,
-        "port": bound_port,
-        "token": token,
-        "version": APP_VERSION,
-        "protocol": PROTOCOL_VERSION,
-    }
-    print("LCA_AGENT_READY " + json.dumps(ready), flush=True)
-
     try:
+        with startup_stage("listen", "BIND_FAILED"):
+            await runner.setup()
+            site = web.TCPSite(runner, host, port)
+            await site.start()
+            sockets = getattr(site._server, "sockets", None)
+            if not sockets:
+                raise RuntimeError("Agent Server did not expose a listening socket.")
+            bound_port = int(sockets[0].getsockname()[1])
+        ready = {
+            "host": host,
+            "port": bound_port,
+            "token": token,
+            "version": APP_VERSION,
+            "protocol": PROTOCOL_VERSION,
+        }
+        print("LCA_AGENT_READY " + json.dumps(ready), flush=True)
         await stop_event.wait()
     finally:
         tasks = list(server.active_turns.values())
@@ -4778,10 +4779,17 @@ def main() -> None:
     from agent.persistence.backup import DataLock,restore_backup,inspect_backup
     if args.inspect_backup:
         print(json.dumps(inspect_backup(args.inspect_backup),ensure_ascii=False));return
-    with DataLock(default_data_dir()):
-        if args.restore_backup:
-            print(json.dumps(restore_backup(args.restore_backup,default_data_dir()),ensure_ascii=False));return
-        asyncio.run(run(args.host, args.port, data_service=args.data_service))
+    try:
+        with ExitStack() as stack:
+            with startup_stage("data_lock", "DATA_LOCK_FAILED"):
+                directory = default_data_dir()
+                stack.enter_context(DataLock(directory))
+            if args.restore_backup:
+                print(json.dumps(restore_backup(args.restore_backup,directory),ensure_ascii=False));return
+            asyncio.run(run(args.host, args.port, data_service=args.data_service))
+    except StartupFailure as error:
+        report_startup_failure(error)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

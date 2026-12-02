@@ -1,13 +1,22 @@
 # 更新记录
 
+## 2.1.1
+
+- 为 Windows 数据服务补充启动分阶段诊断、UTF-8 管道、日志入口和安全重试。
+- 恢复受损历史文档，新增编码门禁；移除无入口的旧桌面 Gate，保留 Python 数据和兼容运行。
+- 增加无专用环境变量的安装包启动验证，以及从 v2.0.0、v2.1.0 的 Setup 升级验证。
+- 修复原生 MCP 握手期间提前生成权限表，偶尔导致已连接的工具在首轮不可用的问题。
+
+[v2.1.1 发布说明](docs/releases/v2.1.1.md)
+
 ## 2.1.0
 
-- 增加 Skills 管理，支持本地、ZIP 和 GitHub 技能来源，并与 OpenCode 原生技能发现集成。
-- 增加 MCP 集成，通过 OpenCode 运行时 API 注册 stdio / Streamable HTTP 服务，支持工具发现及工具级授权和拒绝。
-- 改进 MCP 凭据保护、任务终态恢复及错误诊断。
-- 发布前自动化回归、Skills 和 MCP 专项、Windows / Ubuntu CI 及候选安装包检查有通过记录；gemma4:31b 真实 MCP 验收通过 9/9，复杂工程修复失败，完整真实桌面验收未完成。
+- 增加本地目录、ZIP 与 GitHub 来源的 Skills 管理，并接入 OpenCode 运行时。
+- 使用 OpenCode 原生 API 接入 stdio 和 Streamable HTTP MCP，按全局或项目配置生效。
+- 显示 MCP 连接与工具状态，记录原生任务终态及桌面恢复结果。
+- 历史验收记录区分环回、真实基础调用和未通过的复杂修复任务。
 
-已知问题（2026-12-02）：用户实际运行正式版时后端异常退出，无法添加工程或加载模型。暂缓升级，保留原有应用数据，等待修复。详细情况见 [v2.1.0 发布说明](docs/releases/v2.1.0.md) 和 [验收报告](docs/validation/v2.1.0-acceptance-report.md)。
+[v2.1.0 发布说明](docs/releases/v2.1.0.md)
 
 ## 2.0.0
 

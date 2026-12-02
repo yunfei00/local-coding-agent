@@ -322,4 +322,4 @@ setInterval(()=>console.log('HEARTBEAT'),100);
         self.assertIn('TAIL_MARKER', result.stdout)
         log = Path(result.data['log_path']).read_text(encoding='utf-8')
         self.assertIn('中', log)
-        self.assertNotIn('�', log)
+        self.assertNotIn('\ufffd', log)

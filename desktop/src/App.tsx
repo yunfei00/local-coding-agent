@@ -45,6 +45,8 @@ type Status = {
   version?: string;
   protocol?: string;
   error?: string;
+  failure?: { stage: string; code: string; detail: string; exitCode?: number | null };
+  logDirectory?: string;
 };
 
 type ModelInfo = {
@@ -1669,7 +1671,7 @@ function App() {
                 </div>
               )}
 
-              {!provider?.online ? (
+              {status.state === "ready" && !provider?.online ? (
                 <div className="provider-warning">
                   <strong>Provider unavailable</strong>
                   <span>
@@ -1799,7 +1801,16 @@ function App() {
 
         <form className="composer" onSubmit={submit}>
           {status.state === "error" || status.state === "stopped" ? <div className="error-banner" role="alert">
-            {status.error ?? "Agent unavailable. Open More → Diagnostics for details."}
+            <div>{status.failure ? status.failure.stage + "失败 · " + status.failure.code : "本地数据服务未就绪"}
+              {status.failure?.exitCode != null ? " · 退出代码 " + status.failure.exitCode : ""}
+            </div>
+            <div>{status.error ?? "请检查日志，或重试启动数据服务。"}</div>
+            {status.logDirectory ? <div>日志目录 {status.logDirectory}</div> : null}
+            <button type="button" onClick={() => void window.localAgent.retryAgentStartup().then(setStatus).catch(() => setUiError("无法请求重试。"))}>重试数据服务</button>
+            <button type="button" onClick={() => void window.localAgent.openAgentLogs().then(result => { if (!result.ok) setUiError("无法打开应用日志目录。"); }).catch(() => setUiError("无法打开应用日志目录。"))}>打开日志目录</button>
+            <button type="button" onClick={() => void window.localAgent.copyText(status.failure
+              ? [status.failure.stage, status.failure.code, status.failure.detail, `退出代码 ${status.failure.exitCode ?? "未知"}`].join("\n")
+              : "本地数据服务未就绪").catch(() => setUiError("无法复制诊断。"))}>复制诊断</button>
           </div> : null}
           {uiError ? <div className="error-banner">{uiError}</div> : null}
           {followupNotice?<div className="composer-hints" role="status">{followupNotice}</div>:null}
@@ -1867,7 +1878,7 @@ function App() {
                 {provider?.models.length ? (
                   [...new Set(provider.models.map(m=>m.connection_name || "Migrated provider"))].map(group=><optgroup key={group} label={group}>{provider.models.filter(m=>(m.connection_name || "Migrated provider")===group && (m.name===selectedModel || `${m.display_name} ${m.model_id} ${group}`.toLowerCase().includes(modelSearch.toLowerCase()))).map(m=><option key={m.name} value={m.name} disabled={m.enabled===false}>{m.display_name || m.model_id || m.name}{m.supports_vision ? " · Vision" : ""}</option>)}</optgroup>)
                 ) : (
-                  <option value="">No models</option>
+                  <option value="">{status.state === "ready" ? "No models" : "等待本地数据服务"}</option>
                 )}
               </select>
               <span className="composer-hints">

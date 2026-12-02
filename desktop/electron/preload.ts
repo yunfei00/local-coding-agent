@@ -42,6 +42,8 @@ contextBridge.exposeInMainWorld("localAgent", {
   copyText: (text: string) => ipcRenderer.invoke("clipboard:copy-text", text),
   notifyRendererReady: () => ipcRenderer.send("renderer:ready"),
   getAgentStatus: () => ipcRenderer.invoke("agent:get-status"),
+  retryAgentStartup: () => ipcRenderer.invoke("agent:retry-startup"),
+  openAgentLogs: () => ipcRenderer.invoke("agent:open-logs"),
   checkForUpdates: () => ipcRenderer.invoke("agent:update-check"),
   environment: () => ipcRenderer.invoke('agent:environment'),
   backupData: () => ipcRenderer.invoke('agent:data-backup'),

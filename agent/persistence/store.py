@@ -7,6 +7,7 @@ from typing import Any
 
 from agent.task_plans import TaskPlanStore
 from agent.core.task_runtime import TaskRuntimeStore
+from agent.server.startup import StartupFailure, startup_stage
 
 
 SCHEMA_VERSION = 8
@@ -34,22 +35,25 @@ class SQLiteStore:
         self.connection = sqlite3.connect(self.path)
         self.connection.row_factory = sqlite3.Row
         try:
-            if self.connection.execute('PRAGMA quick_check').fetchone()[0]!='ok':
-                raise ValueError('数据库完整性检查失败；原文件保留，请恢复备份')
-            version=self.connection.execute('PRAGMA user_version').fetchone()[0]
-            if version>SCHEMA_VERSION:raise ValueError('数据库来自较新版本，未修改；请使用匹配的软件版本。')
+            if self.connection.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
+                raise StartupFailure("database", "DATABASE_INTEGRITY", "数据库完整性检查失败；原文件保留，请恢复备份")
+            version = self.connection.execute('PRAGMA user_version').fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise StartupFailure("database", "DATABASE_NEWER_SCHEMA", "数据库来自较新版本，未修改；请使用匹配的软件版本。")
             if 0<version<SCHEMA_VERSION:
-                from agent.persistence.backup import create_backup
-                create_backup(self.connection,self.data_dir,reason='before-schema-'+str(SCHEMA_VERSION),credential_dir=os.getenv('LCA_DESKTOP_DATA_DIR'))
+                with startup_stage("migration", "MIGRATION_BACKUP_FAILED"):
+                    from agent.persistence.backup import create_backup
+                    create_backup(self.connection,self.data_dir,reason='before-schema-'+str(SCHEMA_VERSION),credential_dir=os.getenv('LCA_DESKTOP_DATA_DIR'))
+            self.connection.execute("PRAGMA foreign_keys = ON")
+            self.connection.execute("PRAGMA journal_mode = WAL")
+            self.connection.execute("PRAGMA synchronous = NORMAL")
+            with startup_stage("migration", "MIGRATION_FAILED"):
+                self._migrate()
+                self.task_plans = TaskPlanStore(self.connection)
+                self.task_runtime = TaskRuntimeStore(self.task_plans)
         except Exception:
             self.connection.close()
             raise
-        self.connection.execute("PRAGMA foreign_keys = ON")
-        self.connection.execute("PRAGMA journal_mode = WAL")
-        self.connection.execute("PRAGMA synchronous = NORMAL")
-        self._migrate()
-        self.task_plans = TaskPlanStore(self.connection)
-        self.task_runtime = TaskRuntimeStore(self.task_plans)
 
     def _migrate(self) -> None:
         if self.connection.execute('PRAGMA user_version').fetchone()[0]>SCHEMA_VERSION:
