@@ -2,7 +2,7 @@ name: Windows installer candidate
 
 on:
   push:
-    branches: [feature/v1.0-windows-release, feature/opencode-engine-migration, fix/v2.1.1-stability-cleanup]
+    branches: [feature/v1.0-windows-release, feature/opencode-engine-migration, fix/v2.1.1-stability-cleanup, feature/v2.2.0-task-scheduler]
     paths:
       - agent/**
       - desktop/**
@@ -16,6 +16,7 @@ on:
       - scripts/validation/v10-plan-a-desktop.cjs
       - scripts/validation/packaged_chat_smoke.cjs
       - scripts/validation/packaged_default_startup.ps1
+      - scripts/validation/scheduler-desktop.cjs
       - pyproject.toml
       - uv.lock
       - package.json
@@ -50,13 +51,13 @@ jobs:
         shell: pwsh
         run: ./scripts/build/package-windows.ps1 -ReuseDependencies
       - name: Verify ordinary Windows startup without SDK or LCA overrides
-        if: github.ref_name == 'fix/v2.1.1-stability-cleanup'
+        if: github.ref_name == 'fix/v2.1.1-stability-cleanup' || github.ref_name == 'feature/v2.2.0-task-scheduler'
         shell: pwsh
         run: |
           $version = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
           ./scripts/validation/packaged_default_startup.ps1 -Version $version -Setup "desktop/release/Local-Coding-Agent-$version-x64-Setup.exe" -Portable "desktop/release/Local-Coding-Agent-$version-x64-Portable.exe"
-      - name: Verify upgrades from the two published Windows versions
-        if: github.ref_name == 'fix/v2.1.1-stability-cleanup'
+      - name: Verify upgrades from published Windows versions
+        if: github.ref_name == 'fix/v2.1.1-stability-cleanup' || github.ref_name == 'feature/v2.2.0-task-scheduler'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -64,6 +65,7 @@ jobs:
           $version = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
           $candidate = "desktop/release/Local-Coding-Agent-$version-x64-Setup.exe"
           $baselines = @{ '2.0.0' = 7; '2.1.0' = 8 }
+          if ($version -eq '2.2.0') { $baselines = @{ '2.1.1' = 8 } }
           foreach ($old in ($baselines.Keys | Sort-Object)) {
             $tag = "v$old"
             $baseline = "build/upgrade-$old"
@@ -110,3 +112,4 @@ jobs:
             validation-reports/desktop-product-ui.json
             validation-reports/v2-opencode-desktop-mock.json
             build/v10-upgrade-*/report.json
+            validation-reports/scheduler-*/report.json

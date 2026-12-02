@@ -130,6 +130,10 @@ jobs:
         shell: pwsh
         run: ./scripts/dev/prepare-opencode.ps1
 
+      - name: Windows task center and background notification
+        if: runner.os == 'Windows'
+        run: node scripts/validation/scheduler-desktop.cjs
+
       - name: Native Skills discovery
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/p1-skills-discovery.cjs

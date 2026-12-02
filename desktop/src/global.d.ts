@@ -14,6 +14,7 @@ declare global {
   interface Window {
     localAgent: {
       platform: string;
+      scheduler: (operation:string,payload?:Record<string,unknown>)=>Promise<Record<string,unknown>>;
       auditSkill:(name:string,scope?:string)=>Promise<{files:number;issues:{file:string;risk:string}[]}>;
       installSkillZip:(name:string,scope:string)=>Promise<void>;
       installGitHubSkill:(name:string,repo:string,revision:string,scope:string)=>Promise<void>;

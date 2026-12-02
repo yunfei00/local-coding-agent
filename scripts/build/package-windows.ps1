@@ -63,7 +63,8 @@ function Invoke-DesktopSmoke {
         [Parameter(Mandatory = $true)][string]$Executable,
         [Parameter(Mandatory = $true)][string]$Name,
         [switch]$NoSDK,
-        [switch]$ReuseData
+        [switch]$ReuseData,
+        [switch]$Scheduler
     )
 
     if (-not (Test-Path $Executable)) {
@@ -83,11 +84,14 @@ function Invoke-DesktopSmoke {
     $OldOllama = $env:LCA_OLLAMA_URL
     $OldDesktopData = $env:LCA_DESKTOP_DATA_DIR
     $OldHeadless = $env:LCA_HEADLESS_SMOKE
+    $OldScheduler = $env:LCA_PACKAGED_SCHEDULER_ACCEPTANCE
+    $OldRestart = $env:LCA_PACKAGED_SCHEDULER_RESTART
     $env:LCA_PACKAGED_SMOKE_FILE = $SmokeFile
     $env:LCA_DATA_DIR = $SmokeData
     $env:LCA_OLLAMA_URL = "http://127.0.0.1:1"
     $env:LCA_DESKTOP_DATA_DIR = Join-Path $SmokeData "desktop"
     $env:LCA_HEADLESS_SMOKE = "1"
+    if ($Scheduler) { $env:LCA_PACKAGED_SCHEDULER_ACCEPTANCE='1'; $env:LCA_PACKAGED_SCHEDULER_RESTART=if ($ReuseData) {'1'} else {'0'} }
     $OldPath = $env:PATH
     $OldNoSdk = $env:LCA_NO_SDK_ACCEPTANCE
     $SavedRuntimeEnvironment = @{}
@@ -128,6 +132,10 @@ function Invoke-DesktopSmoke {
         }
 
         if ($NoSDK -and (-not $Smoke.no_sdk -or -not $Smoke.no_git_project_created -or -not $Smoke.environment.bundled_backend)) { throw 'No SDK / No Git isolation did not pass.' }
+        if ($Scheduler) {
+            $Expected = if ($ReuseData) {'history_preserved'} else {'displayed_without_model'}
+            if ($Smoke.scheduled_reminder -ne $Expected) { throw "$Name scheduler case did not pass: $Expected" }
+        }
         if (-not $DesktopProcess.HasExited) {
             Wait-Process -Id $DesktopProcess.Id -Timeout 10 -ErrorAction SilentlyContinue
             $DesktopProcess.Refresh()
@@ -146,6 +154,8 @@ function Invoke-DesktopSmoke {
             }
         }
         $env:PATH = $OldPath
+        $env:LCA_PACKAGED_SCHEDULER_ACCEPTANCE=$OldScheduler
+        $env:LCA_PACKAGED_SCHEDULER_RESTART=$OldRestart
         if ($null -eq $OldNoSdk) { Remove-Item Env:LCA_NO_SDK_ACCEPTANCE -ErrorAction SilentlyContinue } else { $env:LCA_NO_SDK_ACCEPTANCE=$OldNoSdk }
         foreach ($Key in $SavedRuntimeEnvironment.Keys) {
             if ($null -eq $SavedRuntimeEnvironment[$Key]) { Remove-Item -LiteralPath "Env:$Key" -ErrorAction SilentlyContinue }
@@ -161,7 +171,7 @@ function Invoke-DesktopSmoke {
     Start-Sleep -Milliseconds 750
     $RemainingAgentIds = @(Get-CimInstance Win32_Process -Filter "Name='lca-agent.exe'" | Where-Object {
         $BeforeAgentIds -notcontains $_.ProcessId -and $Smoke -and $_.ExecutablePath -eq $Smoke.agent_executable -and
-        ($_.ParentProcessId -eq $DesktopProcess.Id -or $Name -eq 'portable')
+        ($_.ParentProcessId -eq $DesktopProcess.Id -or $Name.StartsWith('portable'))
     } | ForEach-Object { $_.ProcessId })
     if ($RemainingAgentIds.Count -gt 0) {
         Stop-Process -Id $RemainingAgentIds -Force -ErrorAction SilentlyContinue
@@ -187,7 +197,7 @@ Remove-BuildArtifact "build\pyinstaller"
 New-Item -ItemType Directory -Path "build\pyinstaller" -Force | Out-Null
 $WorkflowTemplates = Join-Path $RepoRoot 'agent\core\workflow_templates.json'
 $VerificationGuard = Join-Path $RepoRoot 'agent\tools\verification_guard.py'
-Invoke-Checked uv run --no-sync pyinstaller --noconfirm --clean --paths $RepoRoot --hidden-import win32timezone --add-data "$WorkflowTemplates;agent/core" --add-data "$VerificationGuard;agent/tools" --name lca-agent --distpath build\agent-dist --workpath build\pyinstaller\work --specpath build\pyinstaller agent\launcher.py
+Invoke-Checked uv run --no-sync pyinstaller --noconfirm --clean --paths $RepoRoot --hidden-import win32timezone --collect-data tzdata --add-data "$WorkflowTemplates;agent/core" --add-data "$VerificationGuard;agent/tools" --name lca-agent --distpath build\agent-dist --workpath build\pyinstaller\work --specpath build\pyinstaller agent\launcher.py
 
 $AgentExe = Join-Path $RepoRoot "build\agent-dist\lca-agent\lca-agent.exe"
 if (-not (Test-Path $AgentExe)) { throw "Packaged Agent executable was not created: $AgentExe" }
@@ -246,6 +256,11 @@ try {
 
 Write-Host "[9/11] Smoke test Portable executable..."
 Invoke-DesktopSmoke -Executable $Portable -Name "portable"
+if ($Version -eq '2.2.0') {
+    Invoke-DesktopSmoke -Executable $Portable -Name "portable-scheduler" -Scheduler
+    Copy-Item (Join-Path $RepoRoot 'build/packaged-portable-scheduler-smoke.json') (Join-Path $RepoRoot 'build/packaged-portable-scheduler-first-smoke.json')
+    Invoke-DesktopSmoke -Executable $Portable -Name "portable-scheduler" -Scheduler -ReuseData
+}
 $PortableChat = Join-Path $RepoRoot ('build\packaged-portable-chat-'+[guid]::NewGuid().ToString('N'))
 try { Invoke-Checked node scripts/validation/packaged_chat_smoke.cjs $Portable $PortableChat --no-sdk }
 catch { $RegressionFailures.Add("Portable OpenCode chat regression: $($_.Exception.Message)") }
@@ -263,6 +278,14 @@ if ($InstallProcess.ExitCode -ne 0) { throw "Setup installer exited with code $(
 $InstalledExe = Join-Path $InstallDir "LocalCodingAgent.exe"
 if (-not (Test-Path $InstalledExe)) { throw "Setup did not create expected executable: $InstalledExe" }
 Invoke-DesktopSmoke -Executable $InstalledExe -Name "setup"
+if ($Version -eq '2.2.0') {
+    Invoke-DesktopSmoke -Executable $InstalledExe -Name "setup-scheduler" -Scheduler
+    Copy-Item (Join-Path $RepoRoot 'build/packaged-setup-scheduler-smoke.json') (Join-Path $RepoRoot 'build/packaged-setup-scheduler-first-smoke.json')
+    Invoke-DesktopSmoke -Executable $InstalledExe -Name "setup-scheduler" -Scheduler -ReuseData
+    if ($env:GITHUB_ACTIONS -eq 'true') {
+        Invoke-Checked node scripts/validation/scheduler-desktop.cjs "--exe=$InstalledExe" --login
+    }
+}
 $PermissionEvidence = Join-Path $RepoRoot ('validation-reports\v10-installed-permissions-'+[guid]::NewGuid().ToString('N'))
 try { Invoke-Checked node scripts/validation/v10-permission-desktop.cjs $InstalledExe $PermissionEvidence }
 catch { $RegressionFailures.Add("Installed permission regression: $($_.Exception.Message)") }

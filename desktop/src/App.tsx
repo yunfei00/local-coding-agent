@@ -26,6 +26,7 @@ import { ThreadItem } from "./components/ThreadItem";
 import { RenameThreadDialog } from "./components/RenameThreadDialog";
 import { NewProjectDialog } from "./components/NewProjectDialog";
 import { Modal } from "./components/Modal";
+import { TaskCenter } from "./components/TaskCenter";
 import { ActionMenu } from "./components/ActionMenu";
 import { Icon } from "./components/Icon";
 import {
@@ -226,6 +227,7 @@ function resultObject(value: unknown): Record<string, unknown> {
 }
 
 function App() {
+  const [taskCenterOpen, setTaskCenterOpen] = useState(false);
   const [projectDiffOpen,setProjectDiffOpen]=useState(false);
   const [projectSearchOpen,setProjectSearchOpen]=useState(false);
   const [engineStatus, setEngineStatus] = useState<Awaited<ReturnType<NonNullable<Window["localAgent"]["getEngineStatus"]>>> | null>(null);
@@ -1491,6 +1493,7 @@ function App() {
 
   return (
     <div className={"app-shell" + (sidebarCollapsed ? " sidebar-collapsed" : "")}>
+      {taskCenterOpen && <TaskCenter onClose={()=>setTaskCenterOpen(false)} />}
         <header className="topbar" aria-label="Window title bar">
           <div className="window-navigation">
             <button type="button" aria-label="Go back" title="Go back" disabled={historyBusy || Boolean(runningTurnId) || status.state !== "ready" || (!settingsOpen && chatHistory.current.index <= 0)} onClick={() => void navigateChat(-1)}><Icon name="back" /></button>
@@ -1539,6 +1542,7 @@ function App() {
         </div>
 
         <div className="sidebar-scroll">
+          <button className="scheduler-entry" onClick={()=>setTaskCenterOpen(true)}>任务中心</button>
           <div className="projects-heading">
             <span>Projects</span>
             <ActionMenu label="Add project" className="icon-button" disabled={status.state !== "ready" || Boolean(runningTurnId)}

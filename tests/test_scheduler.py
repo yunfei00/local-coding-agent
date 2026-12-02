@@ -1,0 +1,184 @@
+import sqlite3
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+
+from agent.persistence.scheduler import TaskSchedulerStore, next_after, validate_rule
+from agent.persistence.store import SQLiteStore
+
+
+def ts(value):
+    return int(datetime.fromisoformat(value).replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+class SchedulerSchemaTests(unittest.TestCase):
+    def test_schema_eight_preserves_existing_data_and_backs_up_before_upgrade(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            with closing(SQLiteStore(directory)) as original:
+                original.set_setting("models.catalog.v1", "original")
+                original.connection.executescript("""
+                    INSERT INTO projects(id,path,created_at,updated_at) VALUES('proj','test','now','now');
+                    INSERT INTO threads(id,project_id,title,created_at,updated_at) VALUES('thread','proj','test','now','now');
+                    INSERT INTO messages(thread_id,role,content,created_at) VALUES('thread','user','history','now');
+                    DROP TABLE scheduled_runs;
+                    DROP TABLE scheduled_grants;
+                    DROP TABLE scheduled_tasks;
+                    PRAGMA user_version=8;
+                """)
+            with closing(SQLiteStore(directory)) as upgraded:
+                self.assertEqual(upgraded.connection.execute("PRAGMA user_version").fetchone()[0], 9)
+                self.assertEqual(upgraded.get_setting("models.catalog.v1"), "original")
+                self.assertEqual(upgraded.connection.execute("SELECT content FROM messages").fetchone()[0], "history")
+                self.assertEqual(upgraded.connection.execute("SELECT count(*) FROM scheduled_runs").fetchone()[0], 0)
+            backup = next(directory.glob("backups/*/local-coding-agent.sqlite3"))
+            with closing(sqlite3.connect(backup)) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 8)
+
+    def test_calendar_and_daylight_saving(self):
+        daily = validate_rule({"type": "daily", "time": "02:30"})
+        self.assertEqual(next_after(daily, "America/New_York", ts("2026-03-08T00:00")), ts("2026-03-09T06:30"))
+        folded = validate_rule({"type": "daily", "time": "01:30"})
+        self.assertEqual(next_after(folded, "America/New_York", ts("2026-11-01T00:00")), ts("2026-11-01T05:30"))
+        self.assertEqual(next_after(folded, "America/New_York", ts("2026-11-01T05:30")), ts("2026-11-02T06:30"))
+        weekly = validate_rule({"type": "weekly", "time": "09:30", "days": [0], "exclude": ["2026-12-07"]})
+        self.assertEqual(next_after(weekly, "Asia/Shanghai", ts("2026-12-06T00:00")), ts("2026-12-14T01:30"))
+        weekdays = validate_rule({"type": "weekdays", "time": "08:00"})
+        self.assertEqual(next_after(weekdays, "UTC", ts("2026-12-04T08:00")), ts("2026-12-07T08:00"))
+        once = validate_rule({"type": "once", "at": 1000})
+        self.assertEqual(next_after(once, "UTC", 999), 1000)
+        self.assertIsNone(next_after(once, "UTC", 1000))
+        interval = validate_rule({"type": "interval", "minutes": 5, "at": 0})
+        self.assertEqual(next_after(interval, "UTC", 9_000_000), 9_300_000)
+
+
+class SchedulerQueueTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.store = SQLiteStore(self.root)
+        self.addCleanup(self.store.close)
+        self.now = 3_600_000
+        self.catalog = {"connections": [], "profiles": []}
+        self.scheduler = self.new_scheduler(self.store)
+
+    def new_scheduler(self, store):
+        return TaskSchedulerStore(store, lambda: self.now, lambda: self.catalog)
+
+    def task(self, **changes):
+        return self.scheduler.save({
+            "title":"reminder", "body":"test", "kind":"reminder", "zone":"UTC",
+            "rule":{"type":"interval","at":self.now,"minutes":1},
+            "enabled":True,"missed":"coalesce","retries":1,"timeout":60, **changes,
+        })
+
+    def test_concurrent_claims_followed_by_backwards_clock_do_not_duplicate(self):
+        task = self.task()
+        def worker():
+            with closing(SQLiteStore(self.root)) as store:
+                return self.new_scheduler(store).claim(smart_available=True)
+        with ThreadPoolExecutor(2) as executor:
+            results = list(executor.map(lambda _: worker(), range(2)))
+        runs = [row for row in results if row]
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["id"], task["id"])
+        self.scheduler.finish(runs[0]["run_id"], "succeeded")
+        self.now -= 100000
+        self.assertIsNone(self.scheduler.claim(smart_available=True))
+        self.assertEqual(len(self.scheduler.list()["runs"]), 1)
+
+    def test_sleep_coalesces_one_and_skip_records_one(self):
+        self.task()
+        self.task(title="skip", missed="skip")
+        self.now += 100 * 60_000
+        with closing(SQLiteStore(self.root)) as reopened:
+            scheduler = self.new_scheduler(reopened)
+            scheduler.recover()
+            one = scheduler.claim(smart_available=False)
+            scheduler.finish(one["run_id"], "succeeded")
+        self.assertIsNone(self.scheduler.claim(smart_available=False))
+        self.assertEqual({r["state"] for r in self.scheduler.list()["runs"]}, {"succeeded","skipped"})
+
+    def test_safe_retry_once_and_crash_does_not_replay(self):
+        task = self.task(enabled=False)
+        run = self.scheduler.run_now(task["id"])
+        self.assertEqual(self.scheduler.claim(smart_available=False)["attempt"], 1)
+        self.assertTrue(self.scheduler.finish(run, "failed", "UNAVAILABLE", retryable=True))
+        self.assertIsNone(self.scheduler.claim(smart_available=False))
+        self.now += 15_000
+        self.assertEqual(self.scheduler.claim(smart_available=False)["attempt"], 2)
+        self.scheduler.recover()
+        self.assertFalse(self.scheduler.finish(run, "succeeded"))
+        self.assertIsNone(self.scheduler.claim(smart_available=False))
+        self.assertEqual(self.scheduler.list()["runs"][0]["state"], "interrupted")
+
+    def test_edit_and_delete_preserve_history_and_cancellation_wins(self):
+        task = self.task()
+        run = self.scheduler.run_now(task["id"])
+        self.scheduler.claim(smart_available=False)
+        self.scheduler.cancel(run)
+        self.assertFalse(self.scheduler.finish(run, "succeeded"))
+        updated = self.task(id=task["id"],revision=task["revision"],title="edited")
+        self.assertEqual(updated["revision"], 2)
+        self.scheduler.revoke(task["id"], delete=True)
+        state = self.scheduler.list()
+        self.assertEqual(state["tasks"], [])
+        self.assertEqual(state["runs"][0]["state"], "cancelled")
+
+    def test_history_retention_removes_success_details_and_keeps_failure_evidence(self):
+        task = self.task(enabled=False)
+        success = self.scheduler.run_now(task["id"])
+        self.scheduler.claim(smart_available=False)
+        self.scheduler.finish(success, "succeeded", result="verified", model="test")
+        failure = self.scheduler.run_now(task["id"])
+        self.scheduler.claim(smart_available=False)
+        self.scheduler.finish(failure, "failed", "TIMEOUT", "diagnostic")
+        self.now += 8 * 86_400_000
+        self.scheduler.retain(7)
+        runs = {run["id"]: run for run in self.scheduler.list()["runs"]}
+        self.assertEqual(runs[success]["state"], "succeeded")
+        self.assertIsNone(runs[success]["result"])
+        self.assertIsNone(runs[success]["model"])
+        self.assertEqual(runs[failure]["code"], "TIMEOUT")
+        self.assertEqual(runs[failure]["result"], "diagnostic")
+
+    def test_failed_preflight_recovers_once_without_replaying_completed_work(self):
+        task = self.task(enabled=False, retries=1)
+        run = self.scheduler.run_now(task["id"])
+        self.scheduler.claim(smart_available=False)
+        self.scheduler.finish(run, "failed", "MODEL_UNAVAILABLE", retryable=True)
+        self.assertEqual(self.scheduler.list()["runs"][0]["state"], "retry_wait")
+        self.now += 15_000
+        self.assertEqual(self.scheduler.claim(smart_available=False)["attempt"], 2)
+        self.scheduler.finish(run, "succeeded")
+        self.now += 60_000
+        self.assertIsNone(self.scheduler.claim(smart_available=False))
+        self.assertEqual(len(self.scheduler.list()["runs"]), 1)
+
+    def test_auth_fingerprint_connection_changes_and_scope(self):
+        self.store.connection.execute("INSERT INTO projects(id,path,created_at,updated_at) VALUES(?,?,?,?)",
+                                      ("fixture",str(self.root),"x","x"))
+        self.store.connection.commit()
+        connection = {"connection_id":"c","enabled":True,"provider_type":"ollama","base_url":"http://127.0.0.1:11435"}
+        self.catalog["connections"].append(connection)
+        self.catalog["profiles"].append({"model_profile_id":"p","connection_id":"c","model_id":"fixture"})
+        data = dict(title="smart",body="inspect",kind="smart",project_id="fixture",profile_id="p",
+                    target_file="result.txt",expected="CANARY",rule={"type":"once","at":self.now},
+                    zone="UTC",enabled=True,missed="coalesce",timeout=60,retries=0)
+        task = self.scheduler.save(data)
+        self.assertFalse(task["enabled"])
+        with self.assertRaises(ValueError):
+            self.scheduler.run_now(task["id"])
+        task = self.scheduler.save(data, authorize=True)
+        self.assertIsNone(self.scheduler.claim(smart_available=False))
+        self.assertTrue(self.scheduler.claim(smart_available=True))
+        connection["base_url"] += "/different"
+        self.assertFalse(self.scheduler.active(self.scheduler.list()["runs"][0]["id"]))
+        with self.assertRaises(ValueError):
+            self.scheduler.run_now(task["id"])
+        with self.assertRaises(ValueError):
+            self.scheduler.save({**data,"target_file":"../result.txt"}, authorize=True)

@@ -1,6 +1,6 @@
 {
   "name": "local-coding-agent-desktop",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "private": true,
   "description": "Local-first desktop coding agent with Ollama and OpenAI-compatible providers",
   "main": "dist-electron/main.js",
@@ -85,6 +85,7 @@
       ]
     },
     "nsis": {
+      "include": "installer.nsh",
       "artifactName": "Local-Coding-Agent-${version}-${arch}-Setup.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,

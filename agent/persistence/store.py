@@ -8,9 +8,10 @@ from typing import Any
 from agent.task_plans import TaskPlanStore
 from agent.core.task_runtime import TaskRuntimeStore
 from agent.server.startup import StartupFailure, startup_stage
+from agent.persistence.scheduler import migrate as migrate_scheduler
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 def default_data_dir() -> Path:
@@ -183,6 +184,7 @@ class SQLiteStore:
         self.connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_mcp_servers_scope ON mcp_servers(scope, project_id)"
         )
+        migrate_scheduler(self.connection)
         self.connection.execute("PRAGMA user_version = " + str(SCHEMA_VERSION))
         self.connection.commit()
 

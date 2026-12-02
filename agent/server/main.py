@@ -10,7 +10,7 @@ import re
 import secrets
 import sqlite3
 import sys
-from time import perf_counter
+from time import perf_counter, time_ns
 from collections import deque
 from contextlib import ExitStack, suppress
 from dataclasses import asdict
@@ -193,6 +193,10 @@ class AgentServer:
         self._sync_workspace_permissions()
         from agent.core.orchestration import TaskService
         self.tasks = TaskService(self)
+        from agent.persistence.scheduler import TaskSchedulerStore
+        self.scheduler = TaskSchedulerStore(self.store, lambda: time_ns() // 1_000_000, self._scheduler_catalog)
+        if data_service:
+            self.scheduler.recover()
         self.runtime_ledger.recover_executions()
 
     def authorized(self, request: web.Request) -> bool:
@@ -325,6 +329,68 @@ class AgentServer:
         self.active_turns.pop(turn_id, None)
         self.active_turn_threads.pop(turn_id, None)
 
+    def _scheduler_catalog(self):
+        from agent.core.model_catalog import KEY, validate_catalog
+        raw = self.store.get_setting(KEY)
+        return validate_catalog(json.loads(raw)) if raw else {"connections": [], "profiles": []}
+
+    async def _scheduler_request(self, ws, kind, payload, request_id):
+        scheduler = self.scheduler
+        identifier = payload.get("id")
+        try:
+            if not self.data_service:
+                raise ValueError("调度需要桌面数据服务")
+            if kind == "list":
+                result = scheduler.list()
+                result["projects"] = [{"id": p.id, "path": str(p.workspace.root)} for p in self.projects.list_projects()]
+                catalog = self._scheduler_catalog()
+                connections = {c["connection_id"] for c in catalog["connections"] if c["provider_type"] == "ollama" and c["enabled"]}
+                result["profiles"] = [{"id": p["model_profile_id"], "label": p["display_name"]} for p in catalog["profiles"] if p["connection_id"] in connections]
+                result["background"] = self.store.get_setting("scheduler.background") == "1"
+                result["paused"] = self.store.get_setting("scheduler.paused") == "1"
+            elif kind == "save":
+                result = {"task": scheduler.save(payload["task"], payload.get("authorize") is True)}
+            elif kind == "settings":
+                result = {name: self.store.get_setting("scheduler." + name) == "1" for name in ("background", "paused")}
+            elif kind == "local_profile":
+                result = scheduler.local_profile(payload.get("profile_id"))
+            elif kind == "history":
+                scheduler.retain(payload.get("days"))
+                result = {}
+            elif kind == "preview":
+                from agent.persistence.scheduler import next_after, validate_rule, zone_info
+                task = payload["task"]
+                zone_info(task["zone"])
+                result = {"next_run_at": next_after(validate_rule(task["rule"]), task["zone"], scheduler.clock() - 1)}
+            elif kind == "toggle":
+                scheduler.toggle(identifier, payload.get("enabled"))
+                result = {}
+            elif kind in {"delete", "revoke"}:
+                scheduler.revoke(identifier, delete=kind == "delete")
+                result = {}
+            elif kind == "run":
+                result = {"run_id": scheduler.run_now(identifier)}
+            elif kind == "claim":
+                result = {"run": scheduler.claim(smart_available=payload.get("smart") is True, paused=self.store.get_setting("scheduler.paused") == "1")}
+            elif kind == "active":
+                result = {"active": scheduler.active(identifier)}
+            elif kind == "cancel":
+                scheduler.cancel(identifier)
+                result = {}
+            elif kind == "finish":
+                result = {"updated": scheduler.finish(identifier, payload["state"], payload.get("code"), payload.get("result"),
+                         retryable=payload.get("retryable") is True, model=payload.get("model"))}
+                scheduler.trim_results(int(self.store.get_setting("scheduler.history_days") or "0"))
+            elif kind in {"background", "paused"} and type(payload.get("value")) is bool:
+                self.store.set_setting("scheduler." + kind, "1" if payload["value"] else "0")
+                result = {}
+            else:
+                raise ValueError("无效调度操作")
+            await ws.send_json(envelope("scheduler.loaded", result, request_id=request_id))
+        except (ValueError, TypeError, KeyError, sqlite3.Error, OSError) as exc:
+            detail = str(exc) if isinstance(exc, ValueError) else "无法保存或读取调度记录"
+            await self.send_error(ws, "SCHEDULER_ERROR", detail, request_id=request_id)
+
     async def handle_message(
         self, ws, data, owned_turns,
     ) -> None:
@@ -342,6 +408,10 @@ class AgentServer:
         message_type = data["type"]
         payload = data.get("payload") or {}
         request_id = data.get("request_id")
+
+        if message_type.startswith("scheduler."):
+            await self._scheduler_request(ws, message_type.removeprefix("scheduler."), payload, request_id)
+            return
 
         if message_type == "client.hello":
             await ws.send_json(

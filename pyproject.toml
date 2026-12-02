@@ -1,6 +1,6 @@
 [project]
 name = "local-coding-agent"
-version = "2.1.1"
+version = "2.2.0"
 description = "Local-first coding agent core"
 requires-python = ">=3.11"
 dependencies = [
@@ -10,6 +10,7 @@ dependencies = [
     "pathspec>=0.12,<1",
     "pillow>=12.1,<13",
     "pywinauto>=0.6.9,<0.7 ; sys_platform == 'win32'",
+    "tzdata>=2025.2 ; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
