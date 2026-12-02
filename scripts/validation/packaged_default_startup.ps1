@@ -12,7 +12,11 @@ $Root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $Setup = (Resolve-Path -LiteralPath $Setup).Path
 $Portable = (Resolve-Path -LiteralPath $Portable).Path
 $Install = Join-Path $Root 'build\正常安装 测试'
-$Profiles = @('local-coding-agent-desktop', 'Local Coding Agent') | ForEach-Object { Join-Path $env:APPDATA $_ }
+$ProfileNames = @('local-coding-agent-desktop', 'Local Coding Agent', 'LocalCodingAgent')
+$AppDataRoots = @($env:APPDATA, [Environment]::GetFolderPath('ApplicationData')) | Where-Object { $_ } | Select-Object -Unique
+$Profiles = foreach ($directory in $AppDataRoots) {
+    $ProfileNames | ForEach-Object { Join-Path $directory $_ }
+}
 $LogPaths = $Profiles | ForEach-Object { Join-Path $_ 'logs\desktop.log' }
 $DatabasePaths = $Profiles | ForEach-Object { Join-Path $_ 'local-coding-agent.sqlite3' }
 $RegistryPaths = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*')
@@ -32,7 +36,7 @@ function Test-Desktop([string]$Name, [string]$Executable) {
     foreach ($log in $LogPaths) {
         $offsets[$log] = if (Test-Path -LiteralPath $log) { (Get-Content -LiteralPath $log -Raw).Length } else { 0 }
     }
-    $process = Start-Process -FilePath $Executable -PassThru
+    $process = Start-Process -FilePath $Executable -WorkingDirectory (Split-Path -Parent $Executable) -PassThru
     try {
         $deadline = (Get-Date).AddSeconds(65)
         $ready = $false
@@ -45,13 +49,31 @@ function Test-Desktop([string]$Name, [string]$Executable) {
                 if ($current -match 'Data service failure: ([A-Z_]+)') {
                     throw "$Name data service startup failed: $($Matches[1])"
                 }
-                if ($current -match ('Application ready version=' + [regex]::Escape($Version) + ' packaged=true') -and $current -match 'Agent WebSocket connected') { $ready = $true }
+                $renderer = Join-Path (Split-Path -Parent $log) 'renderer.log'
+                if ($current -match ('Application ready version=' + [regex]::Escape($Version) + ' packaged=true') -and
+                    $current -match 'Agent WebSocket connected' -and
+                    (Test-Path -LiteralPath $renderer) -and (Get-Content -LiteralPath $renderer -Raw) -match 'Renderer React root mounted') {
+                    $ready = $true
+                }
             }
             $window = Get-Process -Name LocalCodingAgent -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -NE 0 | Select-Object -First 1
             if ($ready -and $window) { break }
             Start-Sleep -Milliseconds 500
         }
-        if (-not $ready -or -not $window) { throw "$Name did not display its window and connect to the bundled backend." }
+        if (-not $ready -or -not $window) {
+            foreach ($log in $LogPaths) {
+                if (Test-Path -LiteralPath $log) {
+                    Get-Content -LiteralPath $log -Tail 15 | ForEach-Object { Write-Host $_ }
+                }
+                $agentLog = Join-Path (Split-Path -Parent $log) 'agent.log'
+                if (Test-Path -LiteralPath $agentLog) {
+                    Get-Content -LiteralPath $agentLog -Tail 15 |
+                        Where-Object { $_ -match '\[startup\]|\[startup exception type\]|Traceback \(startup' } | ForEach-Object { Write-Host $_ }
+                }
+            }
+            Get-AppProcesses | ForEach-Object { Write-Host "Process $($_.ProcessName) $($_.Id), HWND=$($_.MainWindowHandle)" }
+            throw "$Name failed normal startup: backendAndRenderer=$ready, visibleWindow=$([bool]$window), launchedProcessExited=$($process.HasExited)"
+        }
         if (-not @($DatabasePaths | Where-Object { Test-Path -LiteralPath $_ }).Count) { throw "$Name did not create or reuse its default database." }
         if (-not $window.CloseMainWindow()) { throw "$Name did not accept a normal window close." }
         $deadline = (Get-Date).AddSeconds(20)
