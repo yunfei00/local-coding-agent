@@ -97,8 +97,8 @@ else:
 store=SQLiteStore()
 store.set_setting("models.catalog.v1",json.dumps(validate_catalog({"connections":[connection],"profiles":profiles})))
 store.set_setting("chat.default_profile_id",profiles[0]["model_profile_id"])
-if mock:
-    store.set_setting("orchestration.config",json.dumps({"budget":{"request_seconds":8,"task_seconds":30}}))
+store.set_setting("orchestration.config",json.dumps({"budget":
+    {"request_seconds":8,"task_seconds":30} if mock else {"request_seconds":360,"task_seconds":540}}))
 store.close()
 print("profile:"+profiles[0]["model_profile_id"])
 `,port||"",path.join(process.env.APPDATA,"local-coding-agent-desktop","local-coding-agent.sqlite3"));
@@ -128,7 +128,8 @@ async function launch(){
     window.visionEvents=[];
     window.localAgent.onAgentEvent(event=>{
       if(["turn.started","turn.metrics","turn.delta","turn.completed","turn.failed","turn.cancelled"].includes(event.type))
-        window.visionEvents.push({type:event.type,turn:event.turn_id,stats:event.payload?.execution_summary});
+        window.visionEvents.push({type:event.type,turn:event.turn_id,stats:event.payload?.execution_summary,
+          ...(event.type==="turn.failed"?{error:String(event.payload?.message??"").slice(0,300)}:{})});
     });
   });
 }
@@ -140,9 +141,15 @@ async function paste(filename){
 }
 async function send(text,expected){
   const count=await page.locator(".message.agent").count();
+  const baseline=await page.evaluate(()=>window.visionEvents.length);
   if(text)await page.locator(".composer textarea").fill(text);
   await page.locator(".send-button").click();
-  await until(async()=> await page.locator(".message.agent").count()>count && !await page.locator(".stop-button").count(),live?370000:45000);
+  await until(async()=>{
+    const terminal=await page.evaluate(start=>window.visionEvents.slice(start)
+      .find(item=>["turn.completed","turn.failed","turn.cancelled"].includes(item.type)),baseline);
+    if(terminal?.type==="turn.failed"||terminal?.type==="turn.cancelled")throw Error(terminal.error||terminal.type);
+    return terminal && await page.locator(".message.agent").count()>count && !await page.locator(".stop-button").count();
+  },live?560000:45000);
   const reply=await page.locator(".message.agent").last().innerText();
   expected(reply);
   const events=await page.evaluate(()=>window.visionEvents);
