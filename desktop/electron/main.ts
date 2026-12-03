@@ -22,7 +22,7 @@ import { mkdtemp, readFile, stat, rm } from "node:fs/promises";
 import { SidecarHttpError } from "./openCodeSupervisor";
 import { OpenCodeRuntime } from "./openCodeRuntime";
 import { decodeImage, persistImage, readHistoryImage, readSelectedImage } from "./imageFiles";
-import { DEFAULT_IMAGE_PROMPT, MAX_IMAGES, MAX_SOURCE_BYTES, MAX_TURN_IMAGE_BYTES, ollamaVision, visionIdentity,
+import { DEFAULT_IMAGE_PROMPT, MAX_CONTEXT_IMAGE_BYTES, MAX_IMAGES, MAX_SOURCE_BYTES, MAX_TURN_IMAGE_BYTES, ollamaVision, visionIdentity,
   type ImageMeta, type VisionState } from "./visionInput";
 import { buildDiagnosticOpenCodeConfig, selectOpenCodeProfile, startOpenCodeModel } from "./openCodeConfig";
 import {OpenCodeUpdateManager} from "./openCodeUpdateManager";
@@ -2138,9 +2138,12 @@ function unpackImages(entries:unknown):ChatImage[] {
   if(entries===undefined)return [];
   if(!Array.isArray(entries) || entries.length>MAX_IMAGES)throw new Error("每条消息最多添加四张图片");
   let total=0;
+  let original=0;
   return entries.map(entry=>{
     if(typeof entry?.name!=="string" || entry.name.length>250 || !(entry.bytes instanceof Uint8Array) ||
        entry.bytes.byteLength>MAX_SOURCE_BYTES)throw new Error("图片附件参数无效或超过 10 MiB");
+    original+=entry.bytes.byteLength;
+    if(original>20*1024*1024)throw new Error("同一条消息的原始图片不得超过 20 MiB");
     const decoded=decodeImage(Buffer.from(entry.bytes),entry.name);
     total+=decoded.bytes.length;
     if(total>MAX_TURN_IMAGE_BYTES)throw new Error("同一条消息的处理后图片不得超过 6 MiB");
@@ -2155,8 +2158,11 @@ ipcMain.handle("vision:select",async ()=>{
   if(selection.filePaths.length>MAX_IMAGES)throw new Error("每条消息最多添加四张图片");
   const files=[];
   let total=0;
+  let original=0;
   for(const selected of selection.filePaths){
     const file=await readSelectedImage(selected);
+    original+=file.originalSize;
+    if(original>20*1024*1024)throw new Error("同一条消息的原始图片不得超过 20 MiB");
     total+=file.bytes.length;
     if(total>MAX_TURN_IMAGE_BYTES)throw new Error("同一条消息的处理后图片不得超过 6 MiB");
     files.push(rendererImage(file));
@@ -2254,6 +2260,9 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       if (!connection) throw new Error("当前模型缺少连接配置");
       const history=(threadRes.payload?.messages as ImageHistoryMessage[]|undefined)?.filter(message=>message.attachments?.length)??[];
       const visual=Boolean(history.length||images.length);
+      const expectedImages=[...history.flatMap(message=>message.attachments??[]),...images.map(image=>image.meta)];
+      if(expectedImages.length>16 || expectedImages.reduce((sum,image)=>sum+image.size,0)>MAX_CONTEXT_IMAGE_BYTES)
+        throw new Error("会话图片上下文超限，请新建会话");
       const visionBinding=visual ? visionIdentity(connection,profile) : undefined;
       if(history.some(message=>message.vision_binding!==visionBinding) || (history.length && (task || resumePlanId)))
         throw new Error("此会话包含绑定到原模型的图片。请恢复原模型，或新建纯文本会话。");
@@ -2304,7 +2313,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
             project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,
           }, {threadId});
         }, scheduled ? [] : [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()],undefined,
-        visual?{minImages:images.length+(history.length?1:0)}:undefined);
+        visual?{minImages:expectedImages.length}:undefined);
       await openCodeRuntime.ensureStarted(gateway.configContent, projectPath,Boolean(scheduled));
       entry.controller.signal.throwIfAborted();
       await openCodeRuntime.registerMcpServers(projectPath,nativeMcp.servers);
@@ -2709,7 +2718,8 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           for (const secret of Object.values(credentials)) {
             if (typeof secret === "string" && secret.length >= 12) text = text.split(secret).join("<REDACTED>");
           }
-          return text.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/g, "Bearer <REDACTED>").slice(0, 300);
+          return text.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/g, "Bearer <REDACTED>")
+            .replace(/data:image\/[^;,]+;base64,[A-Za-z0-9+/=]*/gi,"<REDACTED_IMAGE>").slice(0, 300);
         };
         const toolFailureCount = [...toolCalls.values()].filter(tool => tool.status === "failed").length;
         const diagnostic = [

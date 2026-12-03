@@ -19,10 +19,11 @@ const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.st
 Object.assign(env,{LCA_DATA_DIR:path.join(reportDir,"agent"),LCA_DESKTOP_DATA_DIR:path.join(reportDir,"desktop"),
   LCA_PROVIDER:"ollama",LCA_OLLAMA_URL:"http://127.0.0.1:1"});
 const py=(code,...args)=>execFileSync(path.join(root,".venv","Scripts","python.exe"),["-X","utf8","-c",code,...args],{cwd:root,env,encoding:"utf8"}).trim();
-const images=["a.png","b.png"].map(name=>path.join(project,name));
+const images=["a.png","b.jpg"].map(name=>path.join(project,name));
 const codes=JSON.parse(py(`
-import json, sys
+import io, json, sys
 from pathlib import Path
+from PIL import Image
 sys.path.insert(0,"scripts/validation")
 from importlib import import_module
 fixture=import_module("vision-preflight").fixture
@@ -30,7 +31,10 @@ result=[]
 for filename, color, shape in zip(sys.argv[1:],["blue","red"],["rectangle","ellipse"]):
     code, pixels=fixture(color,shape)
     result.append(code)
-    Path(filename).write_bytes(pixels)
+    if filename.endswith(".jpg"):
+        Image.open(io.BytesIO(pixels)).save(filename,format="JPEG",quality=97)
+    else:
+        Path(filename).write_bytes(pixels)
 print(json.dumps(result))
 `,...images));
 const report={mode:live?"live":"mock",status:"FAIL",evidence:{},requests:[]};
@@ -182,11 +186,11 @@ async function main(){
       assert.equal(await drafts.getByRole("img").count(),2);
     }
     await page.getByLabel("Chat model",{exact:true}).selectOption(selected);
-    await drafts.getByRole("button",{name:"移除 b.png"}).click();
+    await drafts.getByRole("button",{name:"移除 b.jpg"}).click();
     const encoded=fs.readFileSync(images[1]).toString("base64");
     await page.locator(".composer").evaluate((form,b64)=>{
       const transfer=new DataTransfer();
-      transfer.items.add(new File([Uint8Array.from(atob(b64),value=>value.charCodeAt(0))],"dragged.png",{type:"image/png"}));
+      transfer.items.add(new File([Uint8Array.from(atob(b64),value=>value.charCodeAt(0))],"dragged.jpg",{type:"image/jpeg"}));
       form.dispatchEvent(new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true}));
     },encoded);
     await until(async()=>await drafts.getByRole("img").count()===2);
@@ -254,6 +258,7 @@ async function main(){
     await page.evaluate(({thread,project})=>window.localAgent.deleteThread(thread,project),{thread,project:oldProject});
     assert(!fs.existsSync(path.join(env.LCA_DATA_DIR,"message-images",historical[0].id)));
     assert.equal(fs.existsSync(images[0]),true);
+    await page.evaluate(()=>window.localAgent.createThread("profile:text","Plain text regression"));
     await page.getByLabel("Chat model",{exact:true}).selectOption("profile:text");
     await app.evaluate(({clipboard})=>clipboard.writeText("ordinary pasted text"));
     await page.locator(".composer textarea").fill("");

@@ -136,7 +136,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
           if(imageCount>16 || imageBytes>MAX_CONTEXT_IMAGE_BYTES)return reject(413,"会话图片上下文超限，请新建会话");
         }
       }
-      if(limits.vision && imageCount < (upstreamRequests ? 1 : limits.vision.minImages))
+      if(limits.vision && imageCount < limits.vision.minImages)
         return reject(400,"OpenCode 未保留所需图片上下文，请新建会话重试");
       if(!limits.allowTools && ((body.tools!==undefined && (!Array.isArray(body.tools)||body.tools.length!==0)) || (body.tool_choice!==undefined && body.tool_choice!=="none" && body.tool_choice!=="auto")))return reject(403);
       if(limits.allowTools && body.tools!==undefined && (!Array.isArray(body.tools)||body.tools.length>64))return reject(400,"Tool schema exceeds relay limits");

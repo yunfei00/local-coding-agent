@@ -29,7 +29,7 @@ export async function readSelectedImage(file:string) {
     const buffer=Buffer.alloc(info.size+1);
     const {bytesRead}=await handle.read(buffer,0,buffer.length,0);
     if (bytesRead!==info.size) throw new Error("图片在读取时发生变化");
-    return decodeImage(buffer.subarray(0,bytesRead),path.basename(file));
+    return {...decodeImage(buffer.subarray(0,bytesRead),path.basename(file)),originalSize:bytesRead};
   } finally {await handle.close();}
 }
 
