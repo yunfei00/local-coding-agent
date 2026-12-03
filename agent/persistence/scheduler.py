@@ -15,7 +15,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK(kind IN ('reminder','smart')),
+    kind TEXT NOT NULL CHECK(kind IN ('reminder','smart','program')),
     project_id TEXT,
     profile_id TEXT,
     body TEXT NOT NULL,
@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     retries INTEGER NOT NULL,
     timeout INTEGER NOT NULL,
     revision INTEGER NOT NULL DEFAULT 1,
-    deleted INTEGER NOT NULL DEFAULT 0
+    deleted INTEGER NOT NULL DEFAULT 0,
+    options TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS scheduled_tasks_due ON scheduled_tasks(enabled, next_run_at);
 CREATE TABLE IF NOT EXISTS scheduled_grants (
@@ -55,6 +56,7 @@ CREATE TABLE IF NOT EXISTS scheduled_runs (
     code TEXT,
     result TEXT,
     thread_id TEXT,
+    details TEXT,
     UNIQUE(task_id, scheduled_at)
 );
 CREATE INDEX IF NOT EXISTS scheduled_runs_queue ON scheduled_runs(state, queued_at);
@@ -130,12 +132,53 @@ def next_after(rule: dict, zone: str, after: int) -> int | None:
 
 
 def migrate(connection: sqlite3.Connection) -> None:
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(scheduled_tasks)")}
+    if columns and "options" not in columns:
+        # The old CHECK declaration is immutable. Replace only the parent table
+        # while preserving task IDs, grants and run history.
+        create = SCHEMA.split("CREATE INDEX", 1)[0].replace("scheduled_tasks", "scheduled_tasks_new")
+        connection.commit()
+        connection.execute("PRAGMA foreign_keys=OFF")
+        try:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                connection.execute(create)
+                names = ",".join(row[1] for row in connection.execute("PRAGMA table_info(scheduled_tasks)"))
+                connection.execute(f"INSERT INTO scheduled_tasks_new({names}) SELECT {names} FROM scheduled_tasks")
+                connection.execute("DROP TABLE scheduled_tasks")
+                connection.execute("ALTER TABLE scheduled_tasks_new RENAME TO scheduled_tasks")
+                connection.execute("ALTER TABLE scheduled_runs ADD COLUMN details TEXT")
+                if connection.execute("PRAGMA foreign_key_check").fetchone():
+                    raise ValueError("调度迁移后的关联检查失败")
+        finally:
+            connection.execute("PRAGMA foreign_keys=ON")
     connection.executescript(SCHEMA)
 
 
 GRACE_MS = 60_000
 LIVE_STATES = ("queued", "running", "retry_wait")
 TERMINAL_STATES = {"succeeded", "partial", "failed", "cancelled", "interrupted", "skipped", "waiting_approval"}
+
+def valid_relative(value, *, root=False):
+    return isinstance(value,str) and (root and value=="." or
+        len(value)<=500 and all(part not in ("",".","..") for part in value.split("/")) and
+        not re.search(r'[:\\*?<>|"\x00-\x1f]',value))
+
+
+def smart_options(raw):
+    if not isinstance(raw,dict):
+        raise ValueError("无效智能任务授权")
+    reads=raw.get("read_paths", [])
+    skills=raw.get("skills",[])
+    output=raw.get("report_dir","")
+    git=raw.get("include_git",False)
+    if not isinstance(reads,list) or len(reads)>20 or any(not valid_relative(p,root=True) for p in reads):
+        raise ValueError("读取范围需要工程内相对路径，最多 20 项")
+    if not isinstance(skills,list) or len(skills)>20 or any(not isinstance(s,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,96}",s) for s in skills):
+        raise ValueError("无效的已授权 Skills")
+    if output and not valid_relative(output,root=True) or not isinstance(output,str) or type(git) is not bool:
+        raise ValueError("报告目录必须在工程内")
+    return {"read_paths":list(dict.fromkeys(reads)),"report_dir":output,"include_git":git,"skills":list(dict.fromkeys(skills))}
 
 
 class TaskSchedulerStore:
@@ -151,9 +194,13 @@ class TaskSchedulerStore:
     def _scope(self, task):
         if task["kind"] == "reminder":
             return None
+        if task["kind"] == "program" and not task["project_id"]:
+            return None
         row = self.db.execute("SELECT path FROM projects WHERE id=?", (task["project_id"],)).fetchone()
         if not row or self.store.get_setting("project.hidden:" + task["project_id"]) == "1" or not os.path.isdir(row["path"]):
             raise ValueError("已授权工程不可用")
+        if task["kind"] == "program":
+            return os.path.realpath(row["path"])
         catalog = self.catalog()
         profile = next((p for p in catalog["profiles"] if p["model_profile_id"] == task["profile_id"]), None)
         connection = profile and next((c for c in catalog["connections"] if c["connection_id"] == profile["connection_id"] and c["enabled"]), None)
@@ -169,8 +216,16 @@ class TaskSchedulerStore:
             raise ValueError("请选择启用的已保存本地模型")
         return {"profile": profile, "base_url": connection["base_url"]}
 
-    def _fingerprint(self, task):
+    def _fingerprint(self, task, *, program_fingerprint=None):
         fields = [task[key] for key in ("kind", "project_id", "profile_id", "title", "body", "target_file", "expected", "rule", "zone", "missed", "retries", "timeout")]
+        if task["options"] != "{}":
+            fields.append(json.loads(task["options"]))
+        if task["kind"] == "program":
+            from agent.tools.scheduled_program import resolve_program
+            resolved = resolve_program(json.loads(task["options"]), self._scope(task)).fingerprint
+            if program_fingerprint is not None and program_fingerprint != resolved:
+                raise ValueError("脚本或解释器在授权期间发生变化")
+            fields.append(resolved)
         return hashlib.sha256(json.dumps([fields, self._scope(task)], sort_keys=True).encode()).hexdigest()
 
     def _task(self, task_id):
@@ -185,24 +240,38 @@ class TaskSchedulerStore:
         grant = self.db.execute("SELECT fingerprint FROM scheduled_grants WHERE task_id=? AND revision=? AND revoked_at IS NULL", (task["id"], task["revision"])).fetchone()
         try:
             return bool(grant and grant["fingerprint"] == self._fingerprint(task))
-        except ValueError:
+        except (ValueError, OSError):
             return False
 
     def _stop_task_runs(self, task_id, now):
         self.db.execute("""UPDATE scheduled_runs SET state='cancelled', code='CONFIG_CHANGED', finished_at=?
                         WHERE task_id=? AND state IN ('queued','running','retry_wait')""", (now, task_id))
 
-    def save(self, data, authorize=False):
+    def save(self, data, authorize=False, *, program_fingerprint=None):
         title, body, expected, target = (data.get(key, "") for key in ("title", "body", "expected", "target_file"))
         if not all(isinstance(value, str) for value in (title, body, expected, target)) or not title.strip() or len(title) > 120 or not body.strip() or len(body) > 6000:
             raise ValueError("标题或内容不符合长度要求")
         kind, zone = data.get("kind"), data.get("zone")
-        if kind not in ("reminder", "smart"):
-            raise ValueError("仅支持提醒与智能任务")
-        if kind == "smart" and not re.fullmatch(r"[A-Za-z0-9_.:-]{6,80}", expected):
+        if kind not in ("reminder", "smart", "program"):
+            raise ValueError("无效任务类型")
+        options = {}
+        if kind == "program":
+            from agent.tools.scheduled_program import validate_program
+            options = validate_program(data.get("options"))
+        if kind == "smart" and data.get("options"):
+            options=smart_options(data["options"])
+        if kind == "smart" and not options.get("read_paths") and not re.fullmatch(r"[A-Za-z0-9_.:-]{6,80}", expected):
             raise ValueError("智能任务需要由用户指定的可验证结果标记（6–80 个 ASCII 字符）")
-        if kind == "smart" and (len(target) > 500 or any(part in ("", ".", "..") for part in target.split("/")) or re.search(r'[:\\*?<>|"\x00-\x1f]', target)):
+        if kind == "smart" and not options.get("read_paths") and not valid_relative(target):
             raise ValueError("请输入相对于工程根目录的单个文件路径")
+        source=data.get("source_thread_id")
+        if source is not None:
+            if not isinstance(source,str) or len(source)>128:
+                raise ValueError("来源会话无效")
+            previous_source=self.db.execute("SELECT project_id FROM threads WHERE id=?", (source,)).fetchone()
+            if previous_source:
+                options["source_thread_id"]=source
+                options["source_project_id"]=previous_source["project_id"]
         zone_info(zone)
         rule = validate_rule(data.get("rule"))
         missed, retries, timeout = (data.get(key) for key in ("missed", "retries", "timeout"))
@@ -215,25 +284,31 @@ class TaskSchedulerStore:
             previous = self._task(data["id"]) if data.get("id") else None
             if previous and data.get("revision") != previous["revision"]:
                 raise ValueError("任务已更新，请刷新后再编辑")
+            if previous:
+                old_options=json.loads(previous["options"])
+                for name in ("source_thread_id","source_project_id"):
+                    if name in old_options:
+                        options.setdefault(name,old_options[name])
             task = dict(
                 id=previous["id"] if previous else uuid4().hex, title=title.strip(), kind=kind,
-                project_id=data.get("project_id") if kind == "smart" else None,
+                project_id=(data.get("project_id") or None) if kind in ("smart", "program") else None,
                 profile_id=data.get("profile_id") if kind == "smart" else None,
                 body=body.strip(), expected=expected if kind == "smart" else "", target_file=target if kind == "smart" else "",
                 rule=json.dumps(rule, sort_keys=True), zone=zone, enabled=int(data["enabled"]),
                 next_run_at=next_after(rule, zone, now - 1) if data["enabled"] else None,
                 missed=missed, retries=retries, timeout=timeout, revision=previous["revision"] + 1 if previous else 1,
+                options=json.dumps(options, sort_keys=True),
             )
-            fingerprint = self._fingerprint(task) if kind == "smart" else None
-            if kind == "smart" and not authorize:
+            fingerprint = self._fingerprint(task, program_fingerprint=program_fingerprint) if kind != "reminder" and authorize else None
+            if kind != "reminder" and not authorize:
                 task["enabled"], task["next_run_at"] = 0, None
             self.db.execute("""
-                INSERT INTO scheduled_tasks(id,title,kind,project_id,profile_id,body,target_file,expected,rule,zone,enabled,next_run_at,missed,retries,timeout,revision)
-                VALUES(:id,:title,:kind,:project_id,:profile_id,:body,:target_file,:expected,:rule,:zone,:enabled,:next_run_at,:missed,:retries,:timeout,:revision)
+                INSERT INTO scheduled_tasks(id,title,kind,project_id,profile_id,body,target_file,expected,rule,zone,enabled,next_run_at,missed,retries,timeout,revision,options)
+                VALUES(:id,:title,:kind,:project_id,:profile_id,:body,:target_file,:expected,:rule,:zone,:enabled,:next_run_at,:missed,:retries,:timeout,:revision,:options)
                 ON CONFLICT(id) DO UPDATE SET title=excluded.title,kind=excluded.kind,project_id=excluded.project_id,
                 profile_id=excluded.profile_id,body=excluded.body,target_file=excluded.target_file,expected=excluded.expected,rule=excluded.rule,zone=excluded.zone,
                 enabled=excluded.enabled,next_run_at=excluded.next_run_at,missed=excluded.missed,retries=excluded.retries,
-                timeout=excluded.timeout,revision=excluded.revision
+                timeout=excluded.timeout,revision=excluded.revision,options=excluded.options
             """, task)
             if previous:
                 self.db.execute("UPDATE scheduled_grants SET revoked_at=? WHERE task_id=? AND revoked_at IS NULL", (now, task["id"]))
@@ -243,7 +318,9 @@ class TaskSchedulerStore:
         return self._public(task)
 
     def _public(self, task):
-        return {**task, "rule": json.loads(task["rule"]), "authorized": self._authorized(task)}
+        options=json.loads(task["options"])
+        return {**task, "rule": json.loads(task["rule"]), "options":options, "authorized": self._authorized(task),
+                "source_thread_id":options.get("source_thread_id"), "source_project_id":options.get("source_project_id")}
 
     def toggle(self, task_id, enabled):
         if type(enabled) is not bool:
@@ -279,9 +356,11 @@ class TaskSchedulerStore:
             task = self._task(task_id)
             if not self._authorized(task):
                 raise ValueError("任务没有有效授权")
+            if self.db.execute("SELECT 1 FROM scheduled_runs WHERE task_id=? AND state IN ('queued','running','retry_wait')", (task_id,)).fetchone():
+                return self._queue(task, self.clock(), state="skipped", code="TASK_ALREADY_ACTIVE")
             return self._queue(task, self.clock())
 
-    def claim(self, *, smart_available, paused=False):
+    def claim(self, *, smart_available, paused=False, busy_projects=(), finishing_tasks=()):
         now = self.clock()
         with self.transaction():
             if paused:
@@ -296,22 +375,29 @@ class TaskSchedulerStore:
                     self.db.execute("UPDATE scheduled_tasks SET enabled=0,next_run_at=NULL WHERE id=?", (task["id"],))
                 elif now - stamp >= GRACE_MS and task["missed"] == "skip":
                     self._queue(task, now, stamp, "skipped", "MISSED")
-                elif not self.db.execute("SELECT 1 FROM scheduled_runs WHERE task_id=? AND scheduled_at IS NOT NULL AND state IN ('queued','running','retry_wait')", (task["id"],)).fetchone():
+                elif not self.db.execute("SELECT 1 FROM scheduled_runs WHERE task_id=? AND state IN ('queued','running','retry_wait')", (task["id"],)).fetchone():
                     self._queue(task, now, stamp)
-            if self.db.execute("SELECT 1 FROM scheduled_runs WHERE state='running'").fetchone():
-                return None
+                else:
+                    self._queue(task, now, stamp, "skipped", "TASK_ALREADY_ACTIVE")
             self.db.execute("""UPDATE scheduled_runs SET state='failed',code='RETRY_EXPIRED',finished_at=?,retry_at=NULL
                 WHERE state='retry_wait' AND queued_at+3600000<=?""", (now, now))
             rows = self.db.execute("""SELECT r.id AS run_id,r.attempt,r.revision AS run_revision,t.*
                 FROM scheduled_runs r JOIN scheduled_tasks t ON t.id=r.task_id
                 WHERE (r.state='queued' OR (r.state='retry_wait' AND r.retry_at<=?)) AND t.deleted=0
-                AND (t.kind='reminder' OR ?) ORDER BY r.queued_at,r.id""", (now, smart_available)).fetchall()
+                AND (t.kind!='smart' OR ?) ORDER BY r.queued_at,r.id""", (now, smart_available)).fetchall()
+            running = self.db.execute("""SELECT t.id,t.kind,t.project_id FROM scheduled_runs r
+                JOIN scheduled_tasks t ON t.id=r.task_id WHERE r.state='running'""").fetchall()
+            occupied_projects = set(busy_projects) | {r["project_id"] for r in running if r["project_id"]}
             for row in rows:
+                if (row["id"] in finishing_tasks or any(r["id"] == row["id"] for r in running) or
+                        row["project_id"] in occupied_projects or
+                        sum(r["kind"] == row["kind"] for r in running) >= (3 if row["kind"] == "program" else 1)):
+                    continue
                 if row["revision"] != row["run_revision"] or not self._authorized(row):
                     self.db.execute("UPDATE scheduled_runs SET state='waiting_approval',code='AUTHORIZATION_REQUIRED',finished_at=? WHERE id=?", (now, row["run_id"]))
                     continue
                 self.db.execute("UPDATE scheduled_runs SET state='running',started_at=?,attempt=attempt+1 WHERE id=?", (now, row["run_id"]))
-                return {**dict(row), "attempt": row["attempt"] + 1, "scope": self._scope(row)}
+                return {**dict(row), "options":json.loads(row["options"]), "attempt": row["attempt"] + 1, "scope": self._scope(row)}
         return None
 
     def active(self, run_id):
@@ -324,21 +410,22 @@ class TaskSchedulerStore:
             self.db.execute("""UPDATE scheduled_runs SET state='cancelled',code='USER_CANCELLED',finished_at=?
                 WHERE id=? AND state IN ('queued','running','retry_wait')""", (self.clock(), run_id))
 
-    def finish(self, run_id, state, code=None, result=None, *, retryable=False, model=None):
+    def finish(self, run_id, state, code=None, result=None, *, retryable=False, model=None, details=None):
         if state not in TERMINAL_STATES:
             raise ValueError("无效执行终态")
         now = self.clock()
         with self.transaction():
-            row = self.db.execute("""SELECT r.attempt,r.queued_at,t.retries,t.timeout FROM scheduled_runs r
+            row = self.db.execute("""SELECT r.attempt,r.queued_at,t.retries,t.timeout,t.options FROM scheduled_runs r
                 JOIN scheduled_tasks t ON t.id=r.task_id WHERE r.id=? AND r.state='running'""", (run_id,)).fetchone()
             if not row:
                 return False
-            retry = now + 1000 * 15 * (2 ** (row["attempt"] - 1))
+            retry = now + 1000 * json.loads(row["options"]).get("retry_seconds",15) * (2 ** (row["attempt"] - 1))
+            saved = json.dumps(details, ensure_ascii=False) if details else None
             if retryable and state == "failed" and row["attempt"] <= row["retries"] and retry + row["timeout"] * 1000 <= row["queued_at"] + 3_600_000:
-                self.db.execute("UPDATE scheduled_runs SET state='retry_wait',retry_at=?,code=? WHERE id=?", (retry, code, run_id))
+                self.db.execute("UPDATE scheduled_runs SET state='retry_wait',retry_at=?,code=?,details=? WHERE id=?", (retry, code, saved, run_id))
             else:
-                self.db.execute("UPDATE scheduled_runs SET state=?,code=?,result=?,finished_at=?,retry_at=NULL,model=? WHERE id=?",
-                                (state, code, result, now, model, run_id))
+                self.db.execute("UPDATE scheduled_runs SET state=?,code=?,result=?,finished_at=?,retry_at=NULL,model=?,details=? WHERE id=?",
+                                (state, code, result, now, model, saved, run_id))
             return True
 
     def recover(self):
@@ -347,7 +434,7 @@ class TaskSchedulerStore:
 
     def list(self):
         tasks = [self._public(dict(row)) for row in self.db.execute("SELECT * FROM scheduled_tasks WHERE deleted=0 ORDER BY title,id")]
-        runs = [dict(row) for row in self.db.execute("""SELECT r.*,t.title FROM scheduled_runs r JOIN scheduled_tasks t ON r.task_id=t.id
+        runs = [{**dict(row),"details":json.loads(row["details"]) if row["details"] else None} for row in self.db.execute("""SELECT r.*,t.title FROM scheduled_runs r JOIN scheduled_tasks t ON r.task_id=t.id
             ORDER BY r.queued_at DESC,r.id LIMIT 200""")]
         return {"tasks": tasks, "runs": runs, "history_days": int(self.store.get_setting("scheduler.history_days") or "0")}
 
@@ -360,6 +447,6 @@ class TaskSchedulerStore:
     def trim_results(self, days):
         if days:
             with self.transaction():
-                self.db.execute("""UPDATE scheduled_runs SET result=NULL,model=NULL
-                    WHERE state IN ('succeeded','skipped','cancelled') AND finished_at<? AND (result IS NOT NULL OR model IS NOT NULL)""",
+                self.db.execute("""UPDATE scheduled_runs SET result=NULL,model=NULL,details=NULL
+                    WHERE state IN ('succeeded','skipped','cancelled') AND finished_at<? AND (result IS NOT NULL OR model IS NOT NULL OR details IS NOT NULL)""",
                     (self.clock()-days*86_400_000,))

@@ -127,7 +127,8 @@ class SchedulerQueueTests(unittest.TestCase):
         self.scheduler.revoke(task["id"], delete=True)
         state = self.scheduler.list()
         self.assertEqual(state["tasks"], [])
-        self.assertEqual(state["runs"][0]["state"], "cancelled")
+        self.assertEqual(next(row for row in state["runs"] if row["id"]==run)["state"], "cancelled")
+        self.assertTrue(any(row["state"]=="skipped" and row["code"]=="TASK_ALREADY_ACTIVE" for row in state["runs"]))
 
     def test_history_retention_removes_success_details_and_keeps_failure_evidence(self):
         task = self.task(enabled=False)

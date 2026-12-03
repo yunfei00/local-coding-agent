@@ -195,6 +195,7 @@ class AgentServer:
         self.tasks = TaskService(self)
         from agent.persistence.scheduler import TaskSchedulerStore
         self.scheduler = TaskSchedulerStore(self.store, lambda: time_ns() // 1_000_000, self._scheduler_catalog)
+        self.scheduled_programs: dict[str, tuple[dict, asyncio.Task]] = {}
         if data_service:
             self.scheduler.recover()
         self.runtime_ledger.recover_executions()
@@ -334,6 +335,21 @@ class AgentServer:
         raw = self.store.get_setting(KEY)
         return validate_catalog(json.loads(raw)) if raw else {"connections": [], "profiles": []}
 
+    async def _run_scheduled_program(self, run, proxy):
+        from agent.tools.scheduled_program import run_program
+        identifier = run["run_id"]
+        try:
+            result = await run_program(run, lambda:self.scheduler.active(identifier), proxy)
+        except asyncio.CancelledError:
+            result = {"state":"interrupted","code":"APP_QUIT"}
+        except Exception:
+            result = {"state":"failed","code":"PROGRAM_EXECUTION_FAILED"}
+        try:
+            if self.scheduler.finish(identifier, **result):
+                self.scheduler.trim_results(int(self.store.get_setting("scheduler.history_days") or "0"))
+        finally:
+            self.scheduled_programs.pop(identifier, None)
+
     async def _scheduler_request(self, ws, kind, payload, request_id):
         scheduler = self.scheduler
         identifier = payload.get("id")
@@ -349,7 +365,15 @@ class AgentServer:
                 result["background"] = self.store.get_setting("scheduler.background") == "1"
                 result["paused"] = self.store.get_setting("scheduler.paused") == "1"
             elif kind == "save":
-                result = {"task": scheduler.save(payload["task"], payload.get("authorize") is True)}
+                result = {"task": scheduler.save(payload["task"], payload.get("authorize") is True,
+                    program_fingerprint=payload.get("program_fingerprint"))}
+            elif kind == "program_preview":
+                from agent.tools.scheduled_program import resolve_program
+                task = payload["task"]
+                root = scheduler._scope({"kind":"program","project_id":task.get("project_id")})
+                program = resolve_program(task.get("options"),root)
+                result = {"program":str(program.target),"cwd":str(program.cwd),"executable":program.fingerprint[1],
+                          "fingerprint":program.fingerprint}
             elif kind == "settings":
                 result = {name: self.store.get_setting("scheduler." + name) == "1" for name in ("background", "paused")}
             elif kind == "local_profile":
@@ -371,7 +395,32 @@ class AgentServer:
             elif kind == "run":
                 result = {"run_id": scheduler.run_now(identifier)}
             elif kind == "claim":
-                result = {"run": scheduler.claim(smart_available=payload.get("smart") is True, paused=self.store.get_setting("scheduler.paused") == "1")}
+                pending = [run for run,_ in self.scheduled_programs.values()]
+                projects = payload.get("busy_projects",[])
+                if not isinstance(projects,list) or any(not isinstance(project,str) for project in projects) or len(projects)>20:
+                    raise ValueError("无效运行中工程")
+                run = scheduler.claim(smart_available=payload.get("smart") is True, paused=self.store.get_setting("scheduler.paused") == "1",
+                    busy_projects={*projects,*(item["project_id"] for item in pending if item["project_id"])},
+                    finishing_tasks={item["id"] for item in pending})
+                if run and run["kind"] == "program":
+                    proxy = {}
+                    from urllib.parse import urlsplit
+                    for key, value in (payload.get("proxy") or {}).items():
+                        if key in {"HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","NO_PROXY"} and isinstance(value,str) and len(value)<=1000:
+                            if key=="NO_PROXY" or (urlsplit(value).scheme in {"http","https"} and not urlsplit(value).username and not urlsplit(value).password):
+                                proxy[key]=value
+                    self.scheduled_programs[run["run_id"]] = (run, asyncio.create_task(self._run_scheduled_program(run,proxy)))
+                result = {"run":run}
+            elif kind == "program_status":
+                result = {"running":identifier in self.scheduled_programs}
+            elif kind == "project_busy":
+                result = {"busy":any(run["project_id"] == identifier for run,_ in self.scheduled_programs.values())}
+            elif kind == "program_stop":
+                entry=self.scheduled_programs.get(identifier)
+                if entry:
+                    entry[1].cancel()
+                    await asyncio.gather(entry[1],return_exceptions=True)
+                result = {}
             elif kind == "active":
                 result = {"active": scheduler.active(identifier)}
             elif kind == "cancel":
@@ -379,7 +428,7 @@ class AgentServer:
                 result = {}
             elif kind == "finish":
                 result = {"updated": scheduler.finish(identifier, payload["state"], payload.get("code"), payload.get("result"),
-                         retryable=payload.get("retryable") is True, model=payload.get("model"))}
+                         retryable=payload.get("retryable") is True, model=payload.get("model"),details=payload.get("details"))}
                 scheduler.trim_results(int(self.store.get_setting("scheduler.history_days") or "0"))
             elif kind in {"background", "paused"} and type(payload.get("value")) is bool:
                 self.store.set_setting("scheduler." + kind, "1" if payload["value"] else "0")
@@ -4777,6 +4826,11 @@ class AgentServer:
             }
 
     async def close_async(self) -> None:
+        programs = [task for _,task in self.scheduled_programs.values()]
+        for program in programs:
+            program.cancel()
+        if programs:
+            await asyncio.gather(*programs, return_exceptions=True)
         pending=[t for t in self.active_turns.values() if not t.done()]
         for task in pending:task.cancel()
         if pending:await asyncio.gather(*pending,return_exceptions=True)

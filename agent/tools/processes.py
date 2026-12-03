@@ -276,7 +276,8 @@ class ProcessManager:
             if not raw:
                 break
 
-    async def launch(self, arguments, *, owner="", on_output=None, on_raw_output=None, environment=None, argv=None, reuse_running=False, verification_guard=None):
+    async def launch(self, arguments, *, owner="", on_output=None, on_raw_output=None, environment=None, argv=None, reuse_running=False,
+                     verification_guard=None, owned_environment=None):
         command = arguments.get("command")
         if not isinstance(command, str) or not command.strip() or len(command) > 32768:
             raise ToolError("INVALID_COMMAND", "Provide a nonempty command of at most 32768 characters")
@@ -302,6 +303,8 @@ class ProcessManager:
         if sum(s.owner == owner and s.state == "running" for s in self.sessions.values()) >= 8 or len(self.sessions) >= 64:
             raise ToolError("PROCESS_LIMIT", "Stop existing processes before starting more")
         env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
+        if owned_environment is not None:
+            env = dict(owned_environment)
         if arguments.get("isolated_cwd") is True:
             env["LCA_PROJECT_ROOT"] = str(self.workspace.root)
         if self.project_path_prefix:env['PATH']=os.pathsep.join([*self.project_path_prefix,env.get('PATH','')])
