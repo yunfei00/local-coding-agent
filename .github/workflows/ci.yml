@@ -134,6 +134,10 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/validation/scheduler-desktop.cjs
 
+      - name: Windows native picture input and history
+        if: runner.os == 'Windows'
+        run: node scripts/validation/opencode/vision-input.cjs --mock
+
       - name: Native Skills discovery
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/p1-skills-discovery.cjs

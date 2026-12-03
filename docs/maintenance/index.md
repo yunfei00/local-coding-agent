@@ -33,3 +33,7 @@ Windows 打包通过 `scripts/build/package-windows.ps1`。候选 CI 绑定 Git 
 ## 路线图
 
 本阶段集中于可重复安装、启动诊断、升级数据保护与工程整理。后续范围为公司 Windows 网络环境复验、真实模型及原生工具矩阵、继续将旧独立 Python 运行时和数据服务解耦。当前保留与删除依据见 [工程清理报告](v2.1.1-cleanup-report.md)。
+
+## v2.3.0 图片聊天
+
+[开发记录](../development/v2.3.0-vision-input.md) · [验收入口](../validation/v2.3.0-acceptance-report.md) · [使用说明](../releases/v2.3.0.md)
