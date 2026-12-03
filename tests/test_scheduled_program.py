@@ -82,6 +82,15 @@ class ScheduledProgramTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(expected[runtime],result["details"]["stdout"])
             self.scheduler.finish(run["run_id"],**result)
 
+    @unittest.skipUnless(os.name=="nt","Windows EXE")
+    async def test_real_windows_executable(self):
+        binary=Path(os.environ["SystemRoot"])/"System32"/"where.exe"
+        self.save(str(binary),runtime="exe",args=["cmd.exe"])
+        run=self.scheduler.claim(smart_available=False)
+        result=await run_program(run,lambda:self.scheduler.active(run["run_id"]))
+        self.assertEqual(result["state"],"succeeded",result)
+        self.assertIn("cmd.exe",result["details"]["stdout"].lower())
+
     @unittest.skipUnless(shutil.which("node"),"Node.js is not installed")
     async def test_independent_due_jobs_claim_without_waiting_for_another_program(self):
         (self.root/"fixture.js").write_text("console.log('NODE_MARKER')",encoding="utf-8")

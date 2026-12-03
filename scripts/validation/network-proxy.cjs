@@ -5,6 +5,7 @@ const {execFileSync}=require("node:child_process");
 const fs=require("node:fs");
 const net=require("node:net");
 const https=require("node:https");
+const tls=require("node:tls");
 const os=require("node:os");
 const path=require("node:path");
 const {_electron}=require("../../desktop/node_modules/playwright-core");
@@ -42,14 +43,15 @@ function createCertificates(){
   run("req","-x509","-newkey","rsa:2048","-nodes","-keyout","ca.key","-out","ca.pem","-days","1",
     "-subj","/CN=LCA isolated fixture CA","-config","root.cnf");
   run("req","-new","-newkey","rsa:2048","-nodes","-keyout","site.key","-out","site.csr","-subj","/CN=proxy-test.lca.invalid");
-  fs.writeFileSync(path.join(temporary,"leaf.ext"),"subjectAltName="+hostNames.map(host=>"DNS:"+host).join(",")+"\n");
+  fs.writeFileSync(path.join(temporary,"leaf.ext"),"subjectAltName="+hostNames.map(host=>"DNS:"+host).join(",")+",IP:127.0.0.1\n");
   run("x509","-req","-in","site.csr","-CA","ca.pem","-CAkey","ca.key","-CAcreateserial","-out","site.pem","-days","1","-extfile","leaf.ext");
 }
 
+const certificate=()=>({
+  key:fs.readFileSync(path.join(temporary,"site.key")),cert:fs.readFileSync(path.join(temporary,"site.pem")),
+});
 function serveOrigin(skillArchive){
-  return https.createServer({
-    key:fs.readFileSync(path.join(temporary,"site.key")),cert:fs.readFileSync(path.join(temporary,"site.pem")),
-  },(request,response)=>{
+  return https.createServer(certificate(),(request,response)=>{
     assert(!request.headers["proxy-authorization"],"Proxy credentials reached target");
     report.origins.push([request.headers.host,request.url]);
     if(request.url==="/repos/yunfei00/local-coding-agent/releases/latest"){
@@ -120,8 +122,8 @@ function proofPacket(packet,nonce){
   return response.subarray(0,16).equals(createHmac("md5",key).update(nonce).update(response.subarray(16)).digest());
 }
 
-function connectProxy(originPort,mode){
-  return net.createServer(socket=>{
+function connectProxy(originPort,mode,secure=false){
+  const accept=socket=>{
     track(socket);
     let pending=Buffer.alloc(0);
     const nonce=randomBytes(8);
@@ -163,7 +165,8 @@ function connectProxy(originPort,mode){
       socket.once("close",()=>tunnel.destroy());
     }
     socket.on("data",input);
-  });
+  };
+  return secure?tls.createServer(certificate(),accept):net.createServer(accept);
 }
 
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -172,7 +175,7 @@ const until=async(predicate)=>{
   throw Error("Timed out waiting for fixture");
 };
 
-let origin,basicProxy,ntlmProxy;
+let origin,basicProxy,ntlmProxy,httpsProxy;
 async function main(){
   if(process.platform!=="win32")throw Error("Windows Electron runner required");
   createCertificates();
@@ -237,6 +240,11 @@ async function main(){
   assert(report.origins.some(([host,url])=>host==="codeload.github.com"&&url.includes("/test/fixture/zip/")));
   report.checks.push("opencode_update_proxy_preserves_version_on_bad_hash","skills_archive_proxy");
 
+  httpsProxy=connectProxy(targetPort,"basic",true);
+  await configure(page,{...config,proxyUrl:"https://127.0.0.1:"+await listen(httpsProxy)},"set",password);
+  assert.equal((await page.evaluate(()=>window.localAgent.checkForUpdates())).latest_version,version);
+  report.checks.push("real_https_proxy");
+
   await configure(page,{...config,mode:"env",auth:"none",username:""},"clear");
   const envRoute=await app.evaluate(async ({app},proxy)=>{
     const path=process.getBuiltinModule("path");
@@ -293,7 +301,7 @@ async function main(){
 main().catch(error=>{report.error=String(error.stack||error);process.exitCode=1;}).finally(async()=>{
   if(app)await app.close().catch(()=>{});
   for(const socket of sockets)socket.destroy();
-  for(const server of [origin,basicProxy,ntlmProxy])if(server?.listening)await new Promise(resolve=>server.close(resolve));
+  for(const server of [origin,basicProxy,ntlmProxy,httpsProxy])if(server?.listening)await new Promise(resolve=>server.close(resolve));
   fs.rmSync(temporary,{recursive:true,force:true,maxRetries:2});
   fs.mkdirSync(path.join(root,"validation-reports"),{recursive:true});
   const artifact=exe?(/-Portable\.exe$/i.test(exe)?"portable":"setup"):"source";

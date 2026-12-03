@@ -11,6 +11,9 @@ const {launchPortable}=require("./portable-electron.cjs");
 const root=path.resolve(__dirname,"../../..");
 const live=process.argv.includes("--live");
 const large=process.argv.includes("--large");
+const thin=process.argv.includes("--thin");
+const compressed=process.argv.includes("--compressed");
+const cpu=process.argv.includes("--cpu");
 const processing=process.argv.includes("--processing");
 const sendPolicy=process.argv.includes("--policy");
 const executable=process.argv.find(arg=>arg.startsWith("--exe="))?.slice(6);
@@ -34,24 +37,33 @@ sys.path.insert(0,"scripts/validation")
 from importlib import import_module
 fixture=import_module("vision-preflight").fixture
 result=[]
-for filename, color, shape in zip(sys.argv[2:],["blue","red"],["rectangle","ellipse"]):
+for filename, color, shape in zip(sys.argv[4:],["blue","red"],["rectangle","ellipse"]):
     code, pixels=fixture(color,shape)
     while code in result:
         code, pixels=fixture(color,shape)
     result.append(code)
-    if sys.argv[1]:
+    if sys.argv[3]:
         from random import Random
-        picture=Image.new("RGB",(7680,4320),"white")
-        picture.paste(Image.open(io.BytesIO(pixels)).convert("RGB").resize((3072,1728)),(800,750))
+        picture=Image.new("RGB",(2300,1480),"white")
+        picture.paste(Image.open(io.BytesIO(pixels)).convert("RGB").resize((1130,650)),(50,80))
+        noise=Image.frombytes("RGB",(1100,1370),Random(29).randbytes(4521000))
+        picture.paste(noise,(1200,70))
+        picture.save(filename,quality=100,subsampling=0,compress_level=1)
+    elif sys.argv[1]:
+        from random import Random
+        w,h=(9200,1350) if sys.argv[2] else (7680,4320)
+        picture=Image.new("RGB",(w,h),"white")
+        picture.paste(Image.open(io.BytesIO(pixels)).convert("RGB").resize((1920,1080) if sys.argv[2] else (3072,1728)),
+                      (450,80) if sys.argv[2] else (800,750))
         noise=Image.frombytes("RGB",(1500,1200),Random(29).randbytes(5400000))
-        picture.paste(noise,(6050,2800))
+        picture.paste(noise,(w-1650,h-1250))
         picture.save(filename,quality=98)
     elif filename.endswith(".jpg"):
         Image.open(io.BytesIO(pixels)).save(filename,format="JPEG",quality=97)
     else:
         Path(filename).write_bytes(pixels)
 print(json.dumps(result))
-`,large?"1":"",...images));
+`,large?"1":"",thin?"1":"",compressed?"1":"",...images));
 const report={mode:live?"live":"mock",status:"FAIL",evidence:{},requests:[]};
 const server=http.createServer((req,res)=>{
   let body="";
@@ -171,9 +183,10 @@ async function until(fn,timeout=30000){
   throw Error("Timed out waiting for the vision acceptance condition");
 }
 async function launch(){
-  app=executable && /-Portable\.exe$/i.test(executable)?await launchPortable(path.resolve(executable),env):
-    await _electron.launch(executable?{executablePath:path.resolve(executable),env,timeout:60000}:
-    {executablePath:require("../../../desktop/node_modules/electron"),args:[path.join(root,"desktop")],env,timeout:60000});
+  const flags=cpu?["--disable-gpu"]:[];
+  app=executable && /-Portable\.exe$/i.test(executable)?await launchPortable(path.resolve(executable),env,flags):
+    await _electron.launch(executable?{executablePath:path.resolve(executable),args:flags,env,timeout:60000}:
+    {executablePath:require("../../../desktop/node_modules/electron"),args:[path.join(root,"desktop"),...flags],env,timeout:60000});
   page=await app.firstWindow();
   if(executable){
     const info=await app.evaluate(({app})=>({version:app.getVersion(),packaged:app.isPackaged,portable:Boolean(process.env.PORTABLE_EXECUTABLE_DIR)}));
@@ -270,7 +283,7 @@ async function main(){
   assert.equal(await visionState(selected,true),"supported");
   await page.getByText("支持图片识别",{exact:true}).waitFor();
   let drafts=page.getByRole("region",{name:"待发送图片"});
-  if(large){
+  if(large||compressed){
     await app.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},images[0]);
     await page.getByRole("button",{name:"添加图片"}).click();
   }else await paste(images[0]);
@@ -357,10 +370,12 @@ async function main(){
   await until(async()=>await page.locator(".message.user .chat-image-list img").count()===2);
   const historical=(await page.evaluate(thread=>window.localAgent.getThread(thread),thread)).payload.messages.find(message=>message.attachments?.length).attachments;
   assert.equal(historical.length,2);
-  if(live&&large){
-    assert(historical.every(image=>image.width<7680&&image.height<4320&&image.size<=3*1024*1024));
+  if(live&&(large||compressed)){
+    if(large)assert(historical.every(image=>image.width<(thin?9200:7680)&&image.height<(thin?1350:4320)));
+    const originals=images.map(file=>fs.statSync(file).size);
+    assert(historical.every((image,index)=>image.size<=3*1024*1024&&image.size<originals[index]));
     assert(historical.reduce((sum,image)=>sum+image.size,0)<=6*1024*1024);
-    report.evidence.I11={source:images.map(file=>fs.statSync(file).size),
+    report.evidence.I11={source:originals,sourceDimensions:compressed?[2300,1480]:thin?[9200,1350]:[7680,4320],
       processed:historical.map(image=>({width:image.width,height:image.height,size:image.size,mime:image.mime}))};
   }
   if(!live){
