@@ -4,14 +4,38 @@ import {promisify} from "node:util";
 import {createHash,randomUUID,X509Certificate} from "node:crypto";
 import {lstat,readFile,rename,unlink,writeFile} from "node:fs/promises";
 import {existsSync} from "node:fs";
-import {Readable} from "node:stream";
+import type {Readable} from "node:stream";
 import {getCACertificates} from "node:tls";
 import path from "node:path";
 import {Agent,ProxyAgent,request} from "undici";
 import {defaultNetworkSettings,loopback,privateHost,parseNetworkSettings,selectNetworkRoute,type NetworkScope,type NetworkSettings,type NetworkRoute} from "./networkPolicy";
 
 const exec=promisify(execFile);
-const bodyStream=(stream:Readable)=>Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>;
+function bodyStream(stream:Readable):ReadableStream<Uint8Array> {
+  const body=stream[Symbol.asyncIterator]();
+  let ended=false;
+  // Undici may emit an abort between cancellation and the iterator's first pull.
+  // The iterator delivers read failures to the consumer when the body is active.
+  stream.on("error",()=>{});
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const next=await body.next();
+        if(ended)return;
+        if(next.done){ended=true;controller.close();}
+        else controller.enqueue(next.value);
+      }catch(error){
+        if(!ended){ended=true;controller.error(error);}
+      }
+    },
+    cancel(){
+      // Set the terminal state before destroying the Node stream. Its pending
+      // read must never close or error a web controller that was cancelled.
+      ended=true;
+      stream.destroy();
+    },
+  });
+}
 
 export async function systemProxy(key="HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings") {
   if(process.platform!=="win32")return undefined;

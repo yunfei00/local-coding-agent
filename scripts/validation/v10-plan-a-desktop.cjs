@@ -30,7 +30,18 @@ async function close(){if(app){Object.assign(report,await closeOwnedApplication(
  mode='bad';await page.getByRole('button',{name:'重新下载',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[aria-label="软件更新"]')?.textContent.includes('校验失败'));assert(await page.getByRole('button',{name:'打开安装包',exact:true}).isDisabled());report.checks.push('真实校验失败阻止打开');
  mode='normal';await page.getByRole('button',{name:'重新下载',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[aria-label="软件更新"]')?.textContent.includes('请关闭软件后手动安装'));
  assert.equal((await app.evaluate(()=>globalThis.updateOpenCalls)).length,0);const after=await page.evaluate(()=>window.localAgent.getAgentStatus());assert.equal(after.state,'ready');assert.equal(after.port,before.port);
- await page.getByRole('button',{name:'打开所在文件夹',exact:true}).click();await page.getByRole('button',{name:'打开安装包',exact:true}).click();const opened=await app.evaluate(()=>globalThis.updateOpenCalls);assert.equal(opened.length,1);assert(opened[0].startsWith(path.join(out,'desktop','updates')+path.sep));assert.equal(crypto.createHash('sha256').update(fs.readFileSync(opened[0])).digest('hex'),hash);assert.equal((await app.evaluate(()=>globalThis.updateFolders)).length,1);report.checks.push('只有主动点击才调用系统打开；未暂停后端或退出');
+ await page.getByRole('button',{name:'打开所在文件夹',exact:true}).click();
+ await page.getByRole('button',{name:'打开安装包',exact:true}).click();
+ const opened=await app.evaluate(async()=>{
+  const deadline=Date.now()+10000;
+  while(!globalThis.updateOpenCalls.length&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,50));
+  return globalThis.updateOpenCalls;
+ });
+ assert.equal(opened.length,1);
+ assert(opened[0].startsWith(path.join(out,'desktop','updates')+path.sep));
+ assert.equal(crypto.createHash('sha256').update(fs.readFileSync(opened[0])).digest('hex'),hash);
+ assert.equal((await app.evaluate(()=>globalThis.updateFolders)).length,1);
+ report.checks.push('只有主动点击才调用系统打开；未暂停后端或退出');
  await close();page=await launch();await page.waitForFunction(()=>document.querySelector('[aria-label="软件更新"]')?.textContent.includes('已恢复并重新校验'));report.checks.push('安装版重启后真实缓存重校验');await close();
  report.result='PASS';
 }catch(e){report.result='FAIL';report.error=String(e.stack||e).slice(0,2200);process.exitCode=1;}finally{await close();server.closeAllConnections();await new Promise(r=>server.close(r));fs.writeFileSync(path.join(out,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));}})();

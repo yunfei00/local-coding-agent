@@ -10,6 +10,7 @@ const os=require("node:os");
 const path=require("node:path");
 const {_electron}=require("../../desktop/node_modules/playwright-core");
 const {launchPortable}=require("./opencode/portable-electron.cjs");
+const {closeOwnedApplication}=require("./live_gui_guard.cjs");
 
 const root=path.resolve(__dirname,"../..");
 const exe=process.argv.find(value=>value.startsWith("--exe="))?.slice(6);
@@ -32,7 +33,7 @@ const runtimeAsset="opencode-windows-x64.zip";
 const runtimePath="/anomalyco/opencode/releases/download/"+runtimeVersion+"/"+runtimeAsset;
 const listen=server=>new Promise(resolve=>server.listen(0,"127.0.0.1",()=>resolve(server.address().port)));
 let app;
-let wrongSum=false,waitDownload=false,downloadStarted=false;
+let wrongSum=false,waitDownload=false,downloadStarted=false,denyUpdateMetadata=false;
 
 function createCertificates(){
   const git=execFileSync("git",["--exec-path"],{encoding:"utf8"}).trim();
@@ -59,6 +60,10 @@ function serveOrigin(skillArchive){
       return;
     }
     if(request.url==="/repos/yunfei00/local-coding-agent/releases/latest"){
+      if(denyUpdateMetadata && request.method==="GET"){
+        response.writeHead(403).write("fixture refused update metadata");
+        return;
+      }
       response.setHeader("content-type","application/json");
       return response.end(JSON.stringify({tag_name:"v"+version,assets:[
         ...[exeName,portableName].map(name=>({name,browser_download_url:base+name,size:installBytes.length})),
@@ -213,6 +218,18 @@ async function main(){
   const metadata=await page.evaluate(()=>window.localAgent.checkForUpdates());
   assert.equal(metadata.ok,true,JSON.stringify(metadata));
   assert.equal(metadata.latest_version,version);
+  denyUpdateMetadata=true;
+  let rejectDeadline;
+  try{
+    const denied=await Promise.race([
+      page.evaluate(()=>window.localAgent.checkForUpdates()),
+      new Promise((_resolve,reject)=>{rejectDeadline=setTimeout(()=>reject(Error("HTTP 403 handling did not return")),8000);}),
+    ]);
+    assert.equal(denied.ok,false);
+    assert.match(denied.error,/HTTP 403/);
+  }finally{clearTimeout(rejectDeadline);denyUpdateMetadata=false;}
+  assert.equal((await page.evaluate(()=>window.localAgent.checkForUpdates())).ok,true);
+  report.checks.push("http_403_incomplete_body_cancelled_without_crash");
   await app.close();app=null;
   app=await launch();
   page=await app.firstWindow();
@@ -303,7 +320,12 @@ async function main(){
 }
 
 main().catch(error=>{report.error=String(error.stack||error);process.exitCode=1;}).finally(async()=>{
-  if(app)await app.close().catch(()=>{});
+  if(app?.process){
+    const lifecycle=await closeOwnedApplication(app,app.process());
+    if(lifecycle.forced&&report.status==="PASS"){
+      report.status="FAIL";report.error="Electron did not close normally after proxy validation";process.exitCode=1;
+    }
+  }else if(app)await app.close().catch(()=>{});
   for(const socket of sockets)socket.destroy();
   for(const server of [origin,basicProxy,ntlmProxy,httpsProxy])if(server?.listening)await new Promise(resolve=>server.close(resolve));
   fs.rmSync(temporary,{recursive:true,force:true,maxRetries:2});
