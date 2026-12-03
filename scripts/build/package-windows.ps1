@@ -306,12 +306,14 @@ if ($Version -eq '2.2.0') {
     }
 }
 $PermissionEvidence = Join-Path $RepoRoot ('validation-reports\v10-installed-permissions-'+[guid]::NewGuid().ToString('N'))
+Write-Host "Verify installed permission approval and restart..."
 try { Invoke-Checked node scripts/validation/v10-permission-desktop.cjs $InstalledExe $PermissionEvidence }
 catch { $RegressionFailures.Add("Installed permission regression: $($_.Exception.Message)") }
 if (Test-Path (Join-Path $PermissionEvidence 'report.json')) {
     Copy-Item (Join-Path $PermissionEvidence 'report.json') (Join-Path $RepoRoot 'build\packaged-permission-smoke.json')
 }
 $UpdateEvidence = Join-Path $RepoRoot ('validation-reports\v10-plan-a-installed-'+[guid]::NewGuid().ToString('N'))
+Write-Host "Verify installed application updater..."
 try { Invoke-Checked node scripts/validation/v10-plan-a-desktop.cjs $InstalledExe $UpdateEvidence }
 catch { $RegressionFailures.Add("Installed application updater regression: $($_.Exception.Message)") }
 if (Test-Path (Join-Path $UpdateEvidence 'report.json')) {

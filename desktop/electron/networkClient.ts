@@ -162,6 +162,7 @@ export class NetworkClient {
     const headers=new Headers(init.headers);
     headers.delete("Proxy-Authorization");
     headers.set("Accept-Encoding","identity");
+    if(url.hostname==="api.github.com"&&!headers.has("User-Agent"))headers.set("User-Agent","Local-Coding-Agent");
     const customCa=await readCa(settings.customCa).catch(()=>{throw new Error("TLS 证书文件校验失败");});
     if(proxy && (settings.auth==="ntlm" || settings.auth==="auto" && process.platform==="win32" && !proxy.username && !this.password)){
       if(process.platform!=="win32")throw new Error("NTLM 集成认证需要 Windows");

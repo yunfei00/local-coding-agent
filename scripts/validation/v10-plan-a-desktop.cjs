@@ -11,7 +11,7 @@ const server=http.createServer((req,res)=>{if(req.url.endsWith('SHA256SUMS.txt')
 const report={result:'RUNNING',real:'installed UI, IPC, backend, HTTP and files',mock:'release metadata namespace, network mapping to loopback, native confirmation, OS open callbacks; inert fixture never executed',checks:[]};
 async function launch(){
  const env={...process.env,LCA_DATA_DIR:path.join(out,'agent'),LCA_DESKTOP_DATA_DIR:path.join(out,'desktop'),LCA_HEADLESS_SMOKE:'1',LCA_PROVIDER:'openai_compatible',LCA_OPENAI_BASE_URL:'http://127.0.0.1:1/v1',LCA_OPENAI_API_KEY:'',LCA_OLLAMA_URL:'http://127.0.0.1:1'};for(const key of ['ELECTRON_RUN_AS_NODE','LCA_PACKAGED_SMOKE_FILE'])delete env[key];
- app=await _electron.launch({executablePath:exe,args:['--disable-gpu'],env,cwd:out,timeout:60000});const page=await app.firstWindow();await page.waitForFunction(()=>!!window.localAgent);
+ app=await _electron.launch({executablePath:exe,args:['--disable-gpu'],env,cwd:out,timeout:60000});const page=await app.firstWindow();page.setDefaultTimeout(30000);await page.waitForFunction(()=>!!window.localAgent);
  const deadline=Date.now()+45000;let ready=false;while(Date.now()<deadline){ready=(await page.evaluate(()=>window.localAgent.getAgentStatus())).state==='ready';if(ready)break;await new Promise(r=>setTimeout(r,100));}assert(ready);
  await app.evaluate(({app,dialog,shell},{port,name,size,hash,updateVersion})=>{
   const require=process.mainModule.require.bind(process.mainModule),path=require('node:path'),http=require('node:http');

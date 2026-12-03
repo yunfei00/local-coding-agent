@@ -15,7 +15,7 @@ async function launch(){
  for(const name of ['ELECTRON_RUN_AS_NODE','LCA_PACKAGED_SMOKE_FILE','LCA_HEADLESS_SMOKE','LCA_UPDATE_CHECK_URL'])delete env[name];
  app=await _electron.launch({executablePath:exe,args:['--disable-gpu'],env,cwd:root,timeout:60000});
  app.process().stdout?.on('data',data=>{report.process_events=(report.process_events||[]).concat(String(data).split('\n').filter(line=>/WebSocket|error|Error|Exception/.test(line)).map(line=>line.slice(0,500))).slice(-30);});
- const page=await app.firstWindow();await page.waitForFunction(()=>!!window.localAgent);
+ const page=await app.firstWindow();page.setDefaultTimeout(30000);await page.waitForFunction(()=>!!window.localAgent);
  // Playwright polling predicates are synchronous; a Promise is truthy even
  // when it eventually resolves false. Poll actual awaited IPC in the driver.
  let connected=false;const deadline=Date.now()+45000;
@@ -34,7 +34,7 @@ async function close(){if(app){Object.assign(report,await closeOwnedApplication(
   assert.equal((await page.evaluate(()=>window.localAgent.getPermission())).payload.mode,'workspace');report.checks.push('首次拒绝不授予完全访问');
   await app.evaluate(()=>{globalThis.permissionAnswer=1;});
   await page.evaluate(()=>window.localAgent.setPermission('full_access'));
-  await page.waitForFunction(()=>document.querySelector('.permission-select')?.value==='full_access');
+  await page.waitForFunction(()=>document.querySelector('.permission-select')?.value==='full_access',undefined,{timeout:15000});
   await page.evaluate(()=>window.localAgent.setPermission('workspace'));await page.evaluate(()=>window.localAgent.setPermission('full_access'));
   const dialogs=await app.evaluate(()=>globalThis.permissionDialogs);assert.equal(dialogs.length,2);assert(dialogs.every(d=>d.detail.includes('UAC')&&d.detail.includes('脱敏截图')));
   report.checks.push('明确说明风险后一次授权；再次启用不重复确认');

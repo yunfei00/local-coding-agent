@@ -54,6 +54,10 @@ function serveOrigin(skillArchive){
   return https.createServer(certificate(),(request,response)=>{
     assert(!request.headers["proxy-authorization"],"Proxy credentials reached target");
     report.origins.push([request.headers.host,request.url]);
+    if(request.headers.host==="api.github.com" && !request.headers["user-agent"]){
+      response.writeHead(403).end("GitHub API requires User-Agent");
+      return;
+    }
     if(request.url==="/repos/yunfei00/local-coding-agent/releases/latest"){
       response.setHeader("content-type","application/json");
       return response.end(JSON.stringify({tag_name:"v"+version,assets:[
