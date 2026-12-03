@@ -413,6 +413,10 @@ class AgentServer:
                 result = {"run":run}
             elif kind == "program_status":
                 result = {"running":identifier in self.scheduled_programs}
+                if not result["running"]:
+                    row=self.store.connection.execute("SELECT state,code FROM scheduled_runs WHERE id=?", (identifier,)).fetchone()
+                    if row:
+                        result.update(dict(row))
             elif kind == "project_busy":
                 result = {"busy":any(run["project_id"] == identifier for run,_ in self.scheduled_programs.values())}
             elif kind == "program_stop":

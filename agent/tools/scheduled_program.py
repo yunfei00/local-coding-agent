@@ -109,7 +109,7 @@ def _resolve_program(options, project):
     elif cfg["executable"]:
         binary=_validated_path(cfg["executable"],cwd)
     elif runtime=="venv":
-        binary=(cwd / (".venv/Scripts/python.exe" if os.name=="nt" else ".venv/bin/python")).resolve(strict=True)
+        binary=cwd / (".venv/Scripts/python.exe" if os.name=="nt" else ".venv/bin/python")
     else:
         exact=next((found for name in defaults[runtime] if (found:=shutil.which(name))),None)
         if not exact:
@@ -134,7 +134,7 @@ def _resolve_program(options, project):
         argv=[str(target),*args]
     else:
         argv=[str(binary),str(target),*args]
-    fingerprint=[str(cwd),str(binary),str(target)]
+    fingerprint=[str(cwd),str(binary),str(target),str(binary.resolve(strict=True))]
     if cfg["script_policy"]=="fixed":
         fingerprint.append(_digest(target))
     return ResolvedProgram(cwd,argv,cmd,target,fingerprint)

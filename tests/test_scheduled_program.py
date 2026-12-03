@@ -1,7 +1,9 @@
 from contextlib import closing
+import asyncio
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -90,3 +92,55 @@ class ScheduledProgramTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(first["run_id"],second["run_id"])
         result=await run_program(second,lambda:self.scheduler.active(second["run_id"]))
         self.assertEqual(result["state"],"succeeded")
+
+    @unittest.skipUnless(shutil.which("uv"),"uv is not installed")
+    async def test_uv_and_project_venv_preserve_python_environment(self):
+        (self.root/"pyproject.toml").write_text('[project]\nname="scheduled-receipt"\nversion="0.0.1"\nrequires-python=">=3.11"\n',
+            encoding="utf-8")
+        env={key:value for key,value in os.environ.items() if key!="VIRTUAL_ENV" and not key.startswith("UV_")}
+        subprocess.run([sys.executable,"-m","venv","--without-pip",".venv"],cwd=self.root,env=env,check=True,timeout=30)
+        env.update(UV_NO_CACHE="1",UV_PYTHON_DOWNLOADS="never")
+        locked=subprocess.run(["uv","lock","--offline"],cwd=self.root,env=env,text=True,capture_output=True,timeout=30)
+        self.assertEqual(locked.returncode,0,locked.stderr)
+        (self.root/"check.py").write_text(
+            "import sys\nfrom pathlib import Path\nassert Path(sys.prefix).name == '.venv'\nprint('VENV_PROOF')\n",encoding="utf-8")
+        for runtime in ("venv","uv"):
+            task=self.save("check.py",runtime=runtime,output_marker="VENV_PROOF")
+            run=self.scheduler.claim(smart_available=False)
+            self.assertEqual(run["id"],task["id"])
+            result=await run_program(run,lambda:self.scheduler.active(run["run_id"]))
+            self.assertEqual(result["state"],"succeeded",result)
+            self.scheduler.finish(run["run_id"],**result)
+
+    async def test_cancelling_scheduled_program_terminates_managed_child(self):
+        (self.root/"child.py").write_text("import time\ntime.sleep(60)\n",encoding="utf-8")
+        (self.root/"parent.py").write_text(
+            "import subprocess,sys,time\nfrom pathlib import Path\n"
+            "child=subprocess.Popen([sys.executable,'child.py'])\nPath('child.pid').write_text(str(child.pid))\ntime.sleep(60)\n",
+            encoding="utf-8")
+        self.save("parent.py",executable=sys.executable)
+        run=self.scheduler.claim(smart_available=False)
+        process=asyncio.create_task(run_program(run,lambda:self.scheduler.active(run["run_id"])))
+        pid_file=self.root/"child.pid"
+        try:
+            async with asyncio.timeout(3):
+                while not pid_file.exists() or not pid_file.stat().st_size:
+                    await asyncio.sleep(0.03)
+            pid=int(pid_file.read_text())
+        finally:
+            self.scheduler.cancel(run["run_id"])
+            await asyncio.wait_for(process,10)
+        if os.name=="nt":
+            import ctypes
+            from ctypes import wintypes
+            system=ctypes.WinDLL("kernel32",use_last_error=True)
+            system.OpenProcess.restype=wintypes.HANDLE
+            system.WaitForSingleObject.argtypes=[wintypes.HANDLE,wintypes.DWORD]
+            system.CloseHandle.argtypes=[wintypes.HANDLE]
+            handle=system.OpenProcess(0x00100000,False,pid)
+            if handle:
+                try:self.assertEqual(system.WaitForSingleObject(handle,0),0)
+                finally:system.CloseHandle(handle)
+        else:
+            status=Path(f"/proc/{pid}/stat")
+            self.assertTrue(not status.exists() or status.read_text().rsplit(")",1)[1].split()[0]=="Z")

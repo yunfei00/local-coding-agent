@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 
 export const MAX_IMAGES = 4;
-export const MAX_SOURCE_BYTES = 10 * 1024 * 1024;
+export const MAX_SOURCE_BYTES = 50 * 1024 * 1024;
+export const MAX_TURN_SOURCE_BYTES = 80 * 1024 * 1024;
+export const MAX_SOURCE_PIXELS = 64_000_000;
+export const MAX_SOURCE_SIDE = 32768;
 export const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 export const MAX_TURN_IMAGE_BYTES = 6 * 1024 * 1024;
 export const MAX_CONTEXT_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -12,6 +15,33 @@ export type ImageMime = "image/png" | "image/jpeg";
 export type VisionState = "supported" | "unsupported" | "unknown";
 export type ImageMeta = { id: string; name: string; mime: ImageMime; size: number; width: number; height: number; sha256: string };
 export type ImagePromptFile = { uri: string; name: string };
+export type VisionSendMode = "allow" | "trusted" | "ask";
+export type VisionSettings = { mode: VisionSendMode; trustedOrigins: string[] };
+
+export function parseVisionSettings(value: unknown): VisionSettings {
+  const {mode, trustedOrigins} = (value ?? {}) as Partial<VisionSettings>;
+  if (mode !== "allow" && mode !== "trusted" && mode !== "ask") throw new Error("无效的图片发送策略");
+  if (!Array.isArray(trustedOrigins) || trustedOrigins.length > 50) throw new Error("最多配置 50 个受信任的模型连接");
+  const origins = trustedOrigins.map(item => {
+    if (typeof item !== "string" || item.length > 512) throw new Error("无效的模型连接地址");
+    const url = new URL(item.trim());
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
+        (url.pathname !== "/" && url.pathname !== "")) throw new Error("请输入 HTTP(S) 模型站点地址，例如 https://model.example.com");
+    return url.origin;
+  });
+  return {mode, trustedOrigins:[...new Set(origins)]};
+}
+
+export function confirmVisionSend(settings: VisionSettings, endpoint: URL) {
+  if (settings.mode === "allow") return false;
+  if (settings.mode === "ask") return true;
+  return !settings.trustedOrigins.includes(endpoint.origin);
+}
+
+export function fittedImageSize(width: number, height: number, scale = 1) {
+  const factor = Math.min(1, MAX_SIDE / Math.max(width, height), Math.sqrt(MAX_PIXELS / (width * height))) * scale;
+  return {width: Math.max(1, Math.floor(width * factor)), height: Math.max(1, Math.floor(height * factor))};
+}
 
 export function imageDataUri(uri: unknown) {
   if (typeof uri !== "string" || uri.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 24) return;
@@ -62,11 +92,11 @@ export function checkImageDimensions(width: number, height: number) {
   if (!width || !height || width>MAX_SIDE || height>MAX_SIDE || width*height>MAX_PIXELS) throw new Error("图片宽高或像素数超限");
 }
 
-export async function ollamaVision(baseUrl: string, model: string): Promise<VisionState> {
+export async function ollamaVision(baseUrl: string, model: string, request:typeof fetch=fetch): Promise<VisionState> {
   try {
     const base = new URL(baseUrl);
     base.pathname = base.pathname.replace(/\/+$/,"").replace(/\/v1$/,"") + "/api/show";
-    const response = await fetch(base, {method:"POST", headers:{"Content-Type":"application/json"},
+    const response = await request(base, {method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({model}), redirect:"error", signal:AbortSignal.timeout(5000)});
     if (!response.ok) return "unknown";
     const value = await response.json() as {capabilities?:unknown};

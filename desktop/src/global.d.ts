@@ -268,8 +268,13 @@ declare global {
       taskRequest: (threadId: string, operation: string, payload?: Record<string, unknown>) => Promise<AgentEnvelope>;
       planRequest: (threadId: string, operation: string, payload?: Record<string, unknown>) => Promise<AgentEnvelope>;
       visionCapability:(model?:string,refresh?:boolean)=>Promise<import("./components/ChatImages").VisionStatus>;
-      selectChatImages:()=>Promise<import("./components/ChatImages").DraftImage[]>;
-      validateChatImages:(files:{name:string;bytes:Uint8Array}[])=>Promise<import("./components/ChatImages").DraftImage[]>;
+      selectChatImages:(current?:import("./components/ChatImages").DraftImage[])=>Promise<import("./components/ChatImages").DraftImage[]>;
+      validateChatImages:(files:{name:string;bytes:Uint8Array}[],current?:import("./components/ChatImages").DraftImage[])=>Promise<import("./components/ChatImages").DraftImage[]>;
+      getVisionSettings:()=>Promise<import("../electron/visionInput").VisionSettings>;
+      saveVisionSettings:(value:import("../electron/visionInput").VisionSettings)=>Promise<import("../electron/visionInput").VisionSettings>;
+      getNetworkSettings:()=>Promise<import("../electron/networkPolicy").NetworkSettings&{passwordConfigured:boolean}>;
+      saveNetworkSettings:(value:Partial<import("../electron/networkPolicy").NetworkSettings>,action:string,password?:string)=>ReturnType<Window["localAgent"]["getNetworkSettings"]>;
+      testNetworkSettings:(profileId?:string)=>Promise<Record<string,{source?:string;auth?:string;status:number;tls?:boolean;elapsed_ms?:number;error?:string}>>;
       chatHistoryImage:(thread:string,id:string)=>Promise<string>;
       startTurn: (threadId: string, prompt: string, model?: string, unified?: boolean, resume?:{run_id:string;confirm_workspace:boolean},routing?:{allow_fallback:boolean},images?:import("./components/ChatImages").DraftImage[]) => Promise<AgentEnvelope>;
       appendTurn:(threadId:string,turnId:string,prompt:string,messageId:string)=>Promise<AgentEnvelope>;

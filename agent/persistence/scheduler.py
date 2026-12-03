@@ -170,15 +170,19 @@ def smart_options(raw):
         raise ValueError("无效智能任务授权")
     reads=raw.get("read_paths", [])
     skills=raw.get("skills",[])
+    mcp=raw.get("mcp_actions",[])
     output=raw.get("report_dir","")
     git=raw.get("include_git",False)
     if not isinstance(reads,list) or len(reads)>20 or any(not valid_relative(p,root=True) for p in reads):
         raise ValueError("读取范围需要工程内相对路径，最多 20 项")
     if not isinstance(skills,list) or len(skills)>20 or any(not isinstance(s,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,96}",s) for s in skills):
         raise ValueError("无效的已授权 Skills")
+    if not isinstance(mcp,list) or len(mcp)>20 or any(not isinstance(s,str) or not re.fullmatch(r"mcp_[a-zA-Z0-9_-]{1,160}",s) for s in mcp):
+        raise ValueError("无效的 MCP 工具授权")
     if output and not valid_relative(output,root=True) or not isinstance(output,str) or type(git) is not bool:
         raise ValueError("报告目录必须在工程内")
-    return {"read_paths":list(dict.fromkeys(reads)),"report_dir":output,"include_git":git,"skills":list(dict.fromkeys(skills))}
+    return {"read_paths":list(dict.fromkeys(reads)),"report_dir":output,"include_git":git,"skills":list(dict.fromkeys(skills)),
+            "mcp_actions":list(dict.fromkeys(mcp))}
 
 
 class TaskSchedulerStore:
@@ -260,6 +264,12 @@ class TaskSchedulerStore:
             options = validate_program(data.get("options"))
         if kind == "smart" and data.get("options"):
             options=smart_options(data["options"])
+        if kind != "reminder" and isinstance(data.get("options"),dict):
+            for name in ("notify_success","notify_failure"):
+                if name in data["options"]:
+                    if type(data["options"][name]) is not bool:
+                        raise ValueError("无效的任务通知选项")
+                    options[name]=data["options"][name]
         if kind == "smart" and not options.get("read_paths") and not re.fullmatch(r"[A-Za-z0-9_.:-]{6,80}", expected):
             raise ValueError("智能任务需要由用户指定的可验证结果标记（6–80 个 ASCII 字符）")
         if kind == "smart" and not options.get("read_paths") and not valid_relative(target):
@@ -426,6 +436,10 @@ class TaskSchedulerStore:
             else:
                 self.db.execute("UPDATE scheduled_runs SET state=?,code=?,result=?,finished_at=?,retry_at=NULL,model=?,details=? WHERE id=?",
                                 (state, code, result, now, model, saved, run_id))
+            if saved:
+                self.db.execute("""UPDATE scheduled_runs SET details=NULL WHERE id IN (
+                    SELECT id FROM scheduled_runs WHERE details IS NOT NULL ORDER BY queued_at DESC,id LIMIT -1 OFFSET 200
+                )""")
             return True
 
     def recover(self):

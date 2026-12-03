@@ -10,7 +10,7 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
-PROTECTED_FILES=('model-secrets.json','provider-secrets.json','mcp-secrets.json','Local State')
+PROTECTED_FILES=('model-secrets.json','provider-secrets.json','mcp-secrets.json','network-settings.json','Local State')
 
 
 def file_digest(path):

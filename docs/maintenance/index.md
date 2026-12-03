@@ -37,3 +37,9 @@ Windows 打包通过 `scripts/build/package-windows.ps1`。候选 CI 绑定 Git 
 ## v2.3.0 图片聊天
 
 [开发记录](../development/v2.3.0-vision-input.md) · [验收入口](../validation/v2.3.0-acceptance-report.md) · [使用说明](../releases/v2.3.0.md)
+
+## v2.4.0 调度、图片与网络
+
+运行 `node scripts/validation/scheduler-desktop.cjs --v240`、`node scripts/validation/opencode/vision-input.cjs --mock --processing` 和 `node scripts/validation/network-proxy.cjs` 验证 Windows 专项。打包验收可传入 `--exe=程序路径`。真实模型专项仅使用指定的 gemma4:31b，测试数据库独立于日常应用数据。
+
+[开发与架构](../development/v2.4.0-architecture.md) · [验收](../validation/v2.4.0-acceptance-report.md) · [使用与故障排查](../releases/v2.4.0.md)

@@ -3,7 +3,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {createReadStream,createWriteStream,existsSync} from 'node:fs';
 import {mkdir,readFile,rename,unlink,writeFile,stat,statfs,realpath,lstat} from 'node:fs/promises';
-import {Transform} from 'node:stream';
+import {Readable,Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {compareVersions,requestJson,type ReleaseMetadata} from './updateCheck';
 
@@ -12,7 +12,7 @@ const API=`https://api.github.com/repos/${REPOSITORY}/releases/latest`;
 const MAX=600*1024*1024;
 type Asset={name:string;browser_download_url:string;size:number};
 export type Offer={version:string;notes:string;installer:Asset;checksums:Asset};
-export type UpdateState={state:'IDLE'|'CHECKING'|'UP_TO_DATE'|'AVAILABLE'|'DOWNLOADING'|'VERIFYING'|'READY_TO_INSTALL'|'ERROR'|'CANCELLED';current_version:string;platform:string;source:string;version?:string;notes?:string;bytes:number;total?:number;sha256?:string;error?:string;portable:boolean;message?:string};
+export type UpdateState={state:'IDLE'|'CHECKING'|'UP_TO_DATE'|'AVAILABLE'|'DOWNLOADING'|'VERIFYING'|'READY_TO_INSTALL'|'ERROR'|'CANCELLED';current_version:string;platform:string;source:string;version?:string;notes?:string;bytes:number;total?:number;bytes_per_second?:number;sha256?:string;error?:string;portable:boolean;message?:string};
 export type DownloadOptions={signal?:AbortSignal;progress?:(bytes:number,total?:number)=>void;total?:number};
 export type Download=(url:string,file:string,limit:number,options?:DownloadOptions)=>Promise<void>;
 
@@ -67,6 +67,81 @@ export function assetDownloader(get:typeof https.get=https.get):Download{return 
 };}
 export const downloadAsset=assetDownloader();
 
+function downloadUrl(address:string|URL){
+ const parsed=new URL(address);
+ if(parsed.protocol!=='https:'||parsed.username||parsed.password||parsed.port||!['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(parsed.hostname))
+   throw Error('更新下载跳转来源不受信任');
+ return parsed;
+}
+
+export async function getReleaseMetadata(url:string, request:typeof fetch, timeout:number):Promise<ReleaseMetadata>{
+ const response=await request(url,{headers:{Accept:"application/vnd.github+json"},redirect:"error",signal:AbortSignal.timeout(timeout)});
+ if(!response.ok||!response.body){await response.body?.cancel();throw Error("版本检查 HTTP "+response.status);}
+ const reader=response.body.getReader();
+ let length=0;
+ const chunks:Buffer[]=[];
+ try{
+   for(;;){const next=await reader.read();if(next.done)break;
+     length+=next.value.length;if(length>1024*1024)throw Error("版本响应超过大小限制");
+     chunks.push(Buffer.from(next.value));}
+ }finally{await reader.cancel().catch(()=>{});}
+ return JSON.parse(Buffer.concat(chunks).toString("utf8")) as ReleaseMetadata;
+}
+
+/** Each trusted redirect is routed separately. The caller verifies SHA256 before exposing the package. */
+export function routedAssetDownloader(request:typeof fetch,timeLimits:()=>Promise<{downloadSeconds:number;idleSeconds:number}>):Download{
+ return async(url,file,limit,options={})=>{
+  const settings=await timeLimits();
+  const deadline=AbortSignal.timeout(settings.downloadSeconds*1000);
+  const signal=options.signal?AbortSignal.any([deadline,options.signal]):deadline;
+  const temporary=file+".partial";
+  for(let attempt=0;;attempt++){
+   let idle:ReturnType<typeof setTimeout>|undefined;
+   const idleController=new AbortController();
+   const transferSignal=AbortSignal.any([signal,idleController.signal]);
+   try{
+    let address=downloadUrl(url);
+    for(let hops=0;;hops++){
+     transferSignal.throwIfAborted();
+     const reply=await request(address,{signal:transferSignal,redirect:"manual",headers:{"User-Agent":"Local-Coding-Agent-Updater"}});
+     if([301,302,303,307,308].includes(reply.status)){
+      const location=reply.headers.get("location");
+      await reply.body?.cancel();
+      if(hops>=5||!location)throw Error("更新跳转次数超限");
+      address=downloadUrl(new URL(location,address));
+      continue;
+     }
+     if(reply.status!==200||!reply.body){await reply.body?.cancel();throw Error("更新下载 HTTP "+reply.status);}
+     const length=Number(reply.headers.get("content-length"));
+     const total=options.total||(Number.isSafeInteger(length)&&length>0?length:undefined);
+     if(total&&total>limit){await reply.body.cancel();throw Error("更新下载超过大小上限");}
+     let bytes=0;
+     const resetIdle=()=>{clearTimeout(idle);idle=setTimeout(()=>idleController.abort(),settings.idleSeconds*1000);};
+     resetIdle();
+     const bound=new Transform({transform(chunk,_encoding,done){
+       resetIdle();bytes+=chunk.length;options.progress?.(bytes,total);
+       done(bytes>limit?Error("更新下载超过大小上限"):null,chunk);
+     }});
+     await pipeline(Readable.fromWeb(reply.body as Parameters<typeof Readable.fromWeb>[0]),bound,
+       createWriteStream(temporary,{flags:"wx"}),{signal:transferSignal});
+     if(total&&bytes!==total)throw Error("更新下载中断");
+     transferSignal.throwIfAborted();
+     await rename(temporary,file);
+     return;
+    }
+   }catch(error){
+    await unlink(temporary).catch(()=>{});
+    const message=String(error instanceof Error?error.message:error);
+    const temporaryFailure=idleController.signal.aborted||/中断|连接失败|超时|terminated|ECONNRESET|HTTP (?:502|503|504)/i.test(message);
+    if(attempt>=1||signal.aborted||!temporaryFailure){
+      if(idleController.signal.aborted)throw Error("更新下载长时间无数据");
+      throw error;
+    }
+   }finally{clearTimeout(idle);}
+  }
+ };
+}
+
 type Options={portable?:boolean;platform?:string;emit?:(state:UpdateState)=>void;freeSpace?:(directory:string)=>Promise<number>};
 export class UpdateManager {
  private ready?:{offer:Offer;file:string;sha256:string};
@@ -102,8 +177,11 @@ export class UpdateManager {
    this.set({state:'DOWNLOADING',version:offer.version,notes:offer.notes,bytes:0,total:offer.installer.size||undefined,sha256:undefined,error:undefined});
    const sums=path.join(directory,'SHA256SUMS.txt');await this.download(offer.checksums.browser_download_url,sums,1024*1024,{signal});
    const sha256=checksumFor(await readFile(sums,'utf8'),offer.installer.name);file=path.join(directory,offer.installer.name);
-   let last=0;
-   await this.download(offer.installer.browser_download_url,file,offer.installer.size||MAX,{signal,total:offer.installer.size||undefined,progress:(bytes,total)=>{if(Date.now()-last>100){last=Date.now();this.set({bytes,total});}}});
+   let last=0,lastBytes=0;
+   await this.download(offer.installer.browser_download_url,file,offer.installer.size||MAX,{signal,total:offer.installer.size||undefined,progress:(bytes,total)=>{
+     const now=Date.now();
+     if(now-last>100){this.set({bytes,total,bytes_per_second:last&&bytes>=lastBytes?Math.round((bytes-lastBytes)*1000/(now-last)):undefined});last=now;lastBytes=bytes;}
+   }});
    signal.throwIfAborted();this.set({state:'VERIFYING',bytes:(await stat(file)).size});
    if((offer.installer.size&&(await stat(file)).size!==offer.installer.size)||await digestFile(file)!==sha256)throw Error('更新包 SHA256 或文件大小校验失败');
    signal.throwIfAborted();this.ready={offer,file,sha256};

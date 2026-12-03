@@ -8,6 +8,8 @@ const {_electron}=require("../../../desktop/node_modules/playwright-core");
 const {launchPortable}=require("./portable-electron.cjs");
 const root=path.resolve(__dirname,"../../..");
 const live=process.argv.includes("--live");
+const large=process.argv.includes("--large");
+const processing=process.argv.includes("--processing");
 const executable=process.argv.find(arg=>arg.startsWith("--exe="))?.slice(6);
 const evidenceRoot=path.join(root,"validation-reports");
 fs.mkdirSync(evidenceRoot,{recursive:true});
@@ -29,17 +31,24 @@ sys.path.insert(0,"scripts/validation")
 from importlib import import_module
 fixture=import_module("vision-preflight").fixture
 result=[]
-for filename, color, shape in zip(sys.argv[1:],["blue","red"],["rectangle","ellipse"]):
+for filename, color, shape in zip(sys.argv[2:],["blue","red"],["rectangle","ellipse"]):
     code, pixels=fixture(color,shape)
     while code in result:
         code, pixels=fixture(color,shape)
     result.append(code)
-    if filename.endswith(".jpg"):
+    if sys.argv[1]:
+        from random import Random
+        picture=Image.new("RGB",(7680,4320),"white")
+        picture.paste(Image.open(io.BytesIO(pixels)).convert("RGB").resize((3072,1728)),(800,750))
+        noise=Image.frombytes("RGB",(1500,1200),Random(29).randbytes(5400000))
+        picture.paste(noise,(6050,2800))
+        picture.save(filename,quality=98)
+    elif filename.endswith(".jpg"):
         Image.open(io.BytesIO(pixels)).save(filename,format="JPEG",quality=97)
     else:
         Path(filename).write_bytes(pixels)
 print(json.dumps(result))
-`,...images));
+`,large?"1":"",...images));
 const report={mode:live?"live":"mock",status:"FAIL",evidence:{},requests:[]};
 const server=http.createServer((req,res)=>{
   let body="";
@@ -103,6 +112,47 @@ store.close()
 print("profile:"+profiles[0]["model_profile_id"])
 `,port||"",path.join(process.env.APPDATA,"local-coding-agent-desktop","local-coding-agent.sqlite3"));
 }
+async function checkProcessing(){
+  const fixtures=["4k.png","5k.png","8k.png","long.png","texture.jpg","too-large.png"].map(name=>path.join(project,name));
+  py(`
+import sys
+from PIL import Image
+from random import Random
+rng=Random(22)
+noise=Image.frombytes("RGB",(2200,1500),rng.randbytes(9900000))
+for filename,size in zip(sys.argv[1:],[(3840,2160),(5120,2880),(7680,4320),(750,20000),(4000,2200),(13000,5000)]):
+    frame=Image.new("RGB",size,"white")
+    frame.paste(noise.crop((0,0,min(2200,size[0]),1500)),(0,0))
+    frame.save(filename,quality=100,compress_level=1)
+`,...fixtures);
+  const setFiles=files=>app.evaluate(({dialog},paths)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:paths});},files);
+  const dimensions=[];
+  const rssBefore=await app.evaluate(()=>process.memoryUsage().rss);
+  for(const file of fixtures.slice(0,-1)){
+    await setFiles([file]);
+    const data=await page.evaluate(async()=>{
+      const [image]=await window.localAgent.selectChatImages();
+      return {width:image.width,height:image.height,size:image.bytes.length,source:image.source};
+    });
+    assert(data.width*data.height<=16000000);
+    assert(data.width<=data.source.width && data.height<=data.source.height);
+    assert(Math.abs(data.width/data.height-data.source.width/data.source.height)<0.005);
+    assert(data.size<=3*1024*1024);
+    dimensions.push(data);
+  }
+  assert(dimensions.some(image=>image.source.size>3*1024*1024 && image.size<image.source.size));
+  assert(dimensions.some(image=>image.source.width===7680 && image.width<7680));
+  await setFiles(Array(4).fill(fixtures[0]));
+  const fitted=await page.evaluate(async()=>(await window.localAgent.selectChatImages()).map(image=>image.bytes.length));
+  assert.equal(fitted.length,4);
+  assert(dimensions[0].size*4>6*1024*1024);
+  assert(fitted.reduce((sum,bytes)=>sum+bytes,0)<=6*1024*1024);
+  await setFiles([fixtures.at(-1)]);
+  await assert.rejects(()=>page.evaluate(()=>window.localAgent.selectChatImages()),/安全解码上限/);
+  const rssAfter=await app.evaluate(()=>process.memoryUsage().rss);
+  report.evidence.processing={dimensions,fitted,rssBefore,rssAfter};
+  report.status="PASS";
+}
 async function until(fn,timeout=30000){
   for(const end=Date.now()+timeout;Date.now()<end;){
     const value=await fn();
@@ -118,7 +168,7 @@ async function launch(){
   page=await app.firstWindow();
   if(executable){
     const info=await app.evaluate(({app})=>({version:app.getVersion(),packaged:app.isPackaged,portable:Boolean(process.env.PORTABLE_EXECUTABLE_DIR)}));
-    assert.equal(info.version,"2.3.0");
+    assert.equal(info.version,require("../../../desktop/package.json").version);
     assert.equal(info.packaged,true);
     if(/-Portable\.exe$/i.test(executable))assert.equal(info.portable,true);
     report.evidence.package=info;
@@ -165,6 +215,7 @@ async function main(){
   if(live)Object.assign(env,{LCA_OLLAMA_URL:"http://127.0.0.1:11435",LCA_OLLAMA_MODEL:"gemma4:31b"});
   else env.LCA_OLLAMA_URL=`http://127.0.0.1:${port}`;
   await launch();
+  if(processing){await checkProcessing();return;}
   await app.evaluate(({dialog},folder)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[folder]});},project);
   const opened=await page.evaluate(model=>window.localAgent.openProject(model),selected);
   assert.equal(opened.canceled,false);

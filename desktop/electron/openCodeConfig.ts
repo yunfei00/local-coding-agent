@@ -150,7 +150,7 @@ export function selectOpenCodeProfile(catalog: ModelCatalog, selection: string |
 export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConfig, credentials: Record<string, string>,
   profileId: string, globalUsage: {api_calls?:number; reserved_tokens?:number} = {},
   reserveOnline?: (inputBytes:number,maxOutput:number)=>Promise<void>,
-  skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: {minImages:number}) {
+  skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: {minImages:number}, request?:typeof fetch) {
   const spec = buildOpenCodeConfig({catalog, config, credentials, selectedProfileId:profileId,skillDirectories,mcp});
   const profile = catalog.profiles.find(item => item.model_profile_id === profileId)!;
   const connection = catalog.connections.find(item => item.connection_id === profile.connection_id)!;
@@ -175,7 +175,7 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   if (requests < 1 || (reserveTokens !== undefined && reserveTokens <= maxOutput)) throw new Error("BUDGET_EXHAUSTED：执行预算耗尽");
   const durationMs = Math.min((budget.task_seconds ?? 600) * 1000, 600_000);
   const gateway = await startCompatibleGateway(profile.model_id, {baseUrl:provider.settings.baseURL, apiKey:provider.settings.apiKey}, {
-    requests, reserveTokens, inputBytes:vision ? 18*1024*1024 : 2_000_000, maxOutput, durationMs, vision,
+    requests, reserveTokens, inputBytes:vision ? 18*1024*1024 : 2_000_000, maxOutput, durationMs, vision, request,
     requestMs:Math.min((budget.request_seconds ?? 120) * 1000,durationMs),
     temperature: profile.temperature ?? undefined, allowTools: profile.tool_mode !== "none",
     reasoningEffort: connection.provider_type === "ollama" && profile.model_id === "qwen3:4b" ? "none" : undefined,

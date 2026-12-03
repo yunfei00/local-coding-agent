@@ -1,6 +1,6 @@
 import {createServer} from "node:http";
 import {expect,test} from "vitest";
-import {checkImageDimensions,imageDataUri,imageHeader,ollamaVision} from "./visionInput";
+import {checkImageDimensions,confirmVisionSend,fittedImageSize,imageDataUri,imageHeader,ollamaVision,parseVisionSettings} from "./visionInput";
 import {startCompatibleGateway} from "./localModelGateway";
 
 test("Ollama vision uses explicit exact-model metadata and treats offline/incomplete responses as unknown",async()=>{
@@ -31,6 +31,24 @@ test("images allow only bounded PNG and JPEG data URIs and check decoded dimensi
   expect(imageDataUri("data:image/jpeg;base64,eA==")?.bytes).toBe(1);
   expect(()=>checkImageDimensions(4096,4096)).toThrow(/像素/);
   expect(()=>imageHeader(Buffer.from("broken"))).toThrow(/PNG/);
+});
+
+test("8K and tall images fit without changing aspect ratio or enlarging small images",()=>{
+  const size=fittedImageSize(7680,4320);
+  expect(size.width*size.height).toBeLessThanOrEqual(16_000_000);
+  expect(size.width/size.height).toBeCloseTo(7680/4320,2);
+  expect(fittedImageSize(1000,20000)).toEqual({width:409,height:8192});
+  expect(fittedImageSize(220,120)).toEqual({width:220,height:120});
+});
+
+test("image send rules distinguish exact scheme and port and reject credentials",()=>{
+  const target=new URL("https://model.example:8443/v1");
+  expect(confirmVisionSend(parseVisionSettings({mode:"allow",trustedOrigins:[]}),target)).toBe(false);
+  expect(confirmVisionSend(parseVisionSettings({mode:"ask",trustedOrigins:[]}),target)).toBe(true);
+  const settings=parseVisionSettings({mode:"trusted",trustedOrigins:["https://model.example:8443/"]});
+  expect(confirmVisionSend(settings,target)).toBe(false);
+  expect(confirmVisionSend(settings,new URL("https://model.example/v1"))).toBe(true);
+  expect(()=>parseVisionSettings({mode:"trusted",trustedOrigins:["https://user:secret@model.example"]})).toThrow();
 });
 
 test("gateway never forwards unapproved images, remote URLs or absent required pixels",async()=>{

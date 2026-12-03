@@ -27,7 +27,7 @@ import { ThreadItem } from "./components/ThreadItem";
 import { RenameThreadDialog } from "./components/RenameThreadDialog";
 import { NewProjectDialog } from "./components/NewProjectDialog";
 import { Modal } from "./components/Modal";
-import { TaskCenter } from "./components/TaskCenter";
+import { TaskCenter, type Task as ScheduledTask } from "./components/TaskCenter";
 import { ActionMenu } from "./components/ActionMenu";
 import { Icon } from "./components/Icon";
 import {
@@ -118,6 +118,8 @@ type ThreadRecord = {
 
 type ChatLocation = {projectId:string; threadId:string | null};
 const sameChat = (a:ChatLocation | undefined, b:ChatLocation) => a?.projectId === b.projectId && a.threadId === b.threadId;
+const isScheduleIntent=(value:string)=>/^(?:请(?:帮我)?\s*)?(?:每(?:隔|天|周|个工作日)|工作日|以后每|从明天起每|(?:添加|创建|设置)(?:一个)?定时|.{1,60}完成后[，, ]*以后每)/.test(value)
+  && /提醒|运行|执行|生成|重复|定时/.test(value);
 
 type ChatItem = {
   id: string;
@@ -126,6 +128,8 @@ type ChatItem = {
   tool?: ToolView;
   trace?: TurnTrace;
   images?: (DraftImage|HistoryImage)[];
+  schedule?:Partial<ScheduledTask>;
+  scheduleRequests?:number;
 };
 
 type StoredMessage = {
@@ -232,6 +236,8 @@ function resultObject(value: unknown): Record<string, unknown> {
 
 function App() {
   const [taskCenterOpen, setTaskCenterOpen] = useState(false);
+  const [scheduleEdit,setScheduleEdit]=useState<Partial<ScheduledTask>>();
+  const [scheduleDraftBusy,setScheduleDraftBusy]=useState(false);
   const [projectDiffOpen,setProjectDiffOpen]=useState(false);
   const [projectSearchOpen,setProjectSearchOpen]=useState(false);
   const [engineStatus, setEngineStatus] = useState<Awaited<ReturnType<NonNullable<Window["localAgent"]["getEngineStatus"]>>> | null>(null);
@@ -294,6 +300,7 @@ function App() {
   const [input, setInput] = useState("");
   const inputDrafts = useRef(new Map<string, string>());
   const imageDrafts = useRef(new Map<string,DraftImage[]>());
+  const loadingImages=useRef(new Set<string>());
   const [draftImages,setDraftImages]=useState<DraftImage[]>([]);
   const [visionState,setVisionState]=useState<VisionStatus>("unknown");
   const visionSequence=useRef(0);
@@ -1453,35 +1460,53 @@ function App() {
     else imageDrafts.current.delete(owner);
     if(activeInputOwner.current===owner)setDraftImages(images);
   };
-  const addImages=async(load:()=>Promise<DraftImage[]>)=>{
+  const addImages=async(load:(current:DraftImage[])=>Promise<DraftImage[]>)=>{
     const owner=inputOwner;
-    if(!owner || sendingRef.current)return;
+    if(!owner || sendingRef.current || loadingImages.current.has(owner))return;
+    const current=imageDrafts.current.get(owner);
+    loadingImages.current.add(owner);
     try{
-      const added=await load();
-      const images=[...(imageDrafts.current.get(owner)??[]),...added];
-      if(images.length>4 || images.reduce((bytes,image)=>bytes+image.bytes.length,0)>6*1024*1024)
-        throw new Error("每条消息最多四张图片，处理后合计不得超过 6 MiB");
-      replaceImages(images,owner);
+      const images=await load(current??[]);
+      if(imageDrafts.current.get(owner)===current && !sendingRef.current) replaceImages(images,owner);
     }catch(error){setUiError(String(error));}
+    finally {loadingImages.current.delete(owner);}
   };
-  const addImageFiles=(files:File[])=>addImages(async()=>{
-    if(files.some(file=>file.size>10*1024*1024) || files.length>4 || files.reduce((bytes,file)=>bytes+file.size,0)>20*1024*1024)
-      throw new Error("最多四张，单张原图不得超过 10 MiB，合计不得超过 20 MiB");
+  const addImageFiles=(files:File[])=>addImages(async current=>{
+    if(files.some(file=>file.size>50*1024*1024) || files.length+current.length>4 ||
+      files.reduce((bytes,file)=>bytes+file.size,current.reduce((bytes,file)=>bytes+file.source.size,0))>80*1024*1024)
+      throw new Error("最多四张，单张原图不得超过 50 MiB，合计不得超过 80 MiB");
     return window.localAgent.validateChatImages(await Promise.all(files.map(async file=>({
       name:file.name||"clipboard.png",bytes:new Uint8Array(await file.arrayBuffer()),
-    }))));
+    }))),current);
   });
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const attached=draftImages;
     const original=input.trim();
     const prompt = original || (attached.length ? IMAGE_PROMPT : "");
+    if(isScheduleIntent(original)&&workspace&&!attached.length&&!runningTurnId&&!conversationTasks.active&&!sendingRef.current){
+      if(scheduleDraftBusy)return;
+      setScheduleDraftBusy(true);
+      try{
+        const thread=await ensureConversation(prompt);
+        const result=await window.localAgent.scheduler("draft",{text:prompt,profile_id:selectedModel,
+          project_id:workspace.id,source_thread_id:thread.id});
+        setItems(previous=>[...previous,{id:crypto.randomUUID(),role:"user",text:prompt},
+          {id:crypto.randomUUID(),role:"agent",text:"定时任务草稿待确认",schedule:result.task as Partial<ScheduledTask>,
+            scheduleRequests:typeof result.model_requests==="number"?result.model_requests:undefined}]);
+        setInput("");
+        inputDrafts.current.delete(inputOwner);
+      }catch(error){setUiError(String(error));}
+      finally{setScheduleDraftBusy(false);}
+      return;
+    }
     if (
       !workspace ||
       !prompt ||
       historyBusy ||
       !providerReady
       || sendingRef.current
+      || loadingImages.current.has(inputOwner)
       || Boolean(attached.length && (visionState!=="supported" || runningTurnId || conversationTasks.active))
     ) {
       return;
@@ -1561,7 +1586,17 @@ function App() {
 
   return (
     <div className={"app-shell" + (sidebarCollapsed ? " sidebar-collapsed" : "")}>
-      {taskCenterOpen && <TaskCenter onClose={()=>setTaskCenterOpen(false)} />}
+      {taskCenterOpen && <TaskCenter initialTask={scheduleEdit}
+        onNavigate={async(projectId,threadId)=>{
+          if(runningTurnId)throw new Error("请先结束当前聊天回合");
+          const project=projects.find(item=>item.id===projectId);
+          if(!project)throw new Error("关联工程已不可用");
+          if(!threadId){await selectProject(project);return;}
+          const thread=readThread(await window.localAgent.getThread(threadId));
+          if(!thread)throw new Error("来源会话已不可用");
+          await openProjectThread(project,thread);
+        }}
+        onClose={()=>{setTaskCenterOpen(false);setScheduleEdit(undefined);}} />}
         <header className="topbar" aria-label="Window title bar">
           <div className="window-navigation">
             <button type="button" aria-label="Go back" title="Go back" disabled={historyBusy || Boolean(runningTurnId) || status.state !== "ready" || (!settingsOpen && chatHistory.current.index <= 0)} onClick={() => void navigateChat(-1)}><Icon name="back" /></button>
@@ -1762,11 +1797,28 @@ function App() {
                     <MessageContent text={item.text} markdown={false} />
                   </details>
                 ) : item.role === "tool" && item.tool ? (
-                  <ToolCard key={item.id} tool={item.tool} />
+                  <div key={item.id}>
+                    <ToolCard tool={item.tool} />
+                    {item.tool.status==="completed"&&workspace&&["write","edit","multiedit","write_file","apply_patch"].includes(item.tool.name)&&
+                      Object.entries(item.tool.arguments).filter(([key,value])=>["filePath","file_path","path"].includes(key)&&
+                        typeof value==="string"&&/\.(py|ps1|bat|cmd|exe|mjs|cjs|js|sh)$/i.test(value)).slice(0,3).map(([key,file])=>
+                        <button key={key} type="button" onClick={()=>void window.localAgent.scheduler("script_draft",{
+                          file,project_id:workspace.id,source_thread_id:activeThread?.id,
+                        }).then(result=>{setScheduleEdit(result.task as Partial<ScheduledTask>);setTaskCenterOpen(true);}).catch(error=>setUiError(String(error)))}>
+                          添加到任务中心
+                        </button>)}
+                  </div>
                 ) : (
                   <div key={item.id} className={"message " + item.role}>
                     <div className="message-role">{item.role}</div>
                     <MessageContent text={item.text} markdown={item.role === "agent"} />
+                    {item.schedule&&<section className="scheduler-item" data-model-requests={item.scheduleRequests}>
+                      <strong>{item.schedule.title}</strong><p>{item.schedule.body}</p>
+                      <p>{item.schedule.rule?.time??(item.schedule.rule?.minutes?item.schedule.rule.minutes+" 分钟间隔":"")}
+                        {item.schedule.next_run_at?" · 下次 "+new Date(item.schedule.next_run_at).toLocaleString():""}</p>
+                      <button type="button" onClick={()=>{setScheduleEdit({...item.schedule,enabled:true});setTaskCenterOpen(true);}}>编辑并确认任务</button>
+                      <button type="button" onClick={()=>setItems(previous=>previous.filter(value=>value.id!==item.id))}>取消草稿</button>
+                    </section>}
                     {item.images?.length?<div className="chat-image-list">{item.images.map((image,index)=>
                       <ChatImageTile key={"id" in image?image.id:index} image={image} thread={activeThread?.id}/>)}</div>:null}
                   </div>
@@ -2006,10 +2058,10 @@ function App() {
                   (!input.trim() && !draftImages.length) ||
                   (draftImages.length>0 && visionState!=="supported") ||
                   status.state !== "ready" ||
-                  !providerReady
+                  (!providerReady && !isScheduleIntent(input.trim())) || scheduleDraftBusy
                 }
               >
-                Send
+                {scheduleDraftBusy?"生成任务草稿…":"Send"}
               </button>
             )}
           </div>

@@ -1,6 +1,6 @@
 {
   "name": "local-coding-agent-desktop",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "private": true,
   "description": "Local-first desktop coding agent with Ollama and OpenAI-compatible providers",
   "main": "dist-electron/main.js",
@@ -18,6 +18,7 @@
     "react-dom": "^19.1.1",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
+    "undici": "7.30.3",
     "ws": "^8.18.3"
   },
   "devDependencies": {
@@ -48,7 +49,8 @@
       "dist/**/*",
       "dist-electron/**/*",
       "package.json",
-      "node_modules/ws/**/*"
+      "node_modules/ws/**/*",
+      "node_modules/undici/**/*"
     ],
     "extraResources": [
       {
