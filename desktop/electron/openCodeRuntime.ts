@@ -1,3 +1,4 @@
+import type { ImagePromptFile } from "./visionInput";
 import { app } from "electron";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -128,6 +129,12 @@ export class OpenCodeRuntime implements EventSource {
     return this.store;
   }
 
+  savedBindings(): EngineSessionStore {
+    const version=(this.selectedVersion?.() ?? this.bundledVersion())?.version.replace(/^v/,"");
+    const filename=version && version!==VERSION ? "opencode-projects-v"+version+"-session-bindings.json" : "opencode-session-bindings.json";
+    return new EngineSessionStore(path.join(app.getPath("userData"),filename));
+  }
+
   async request(route: string, method = "GET", body?: unknown): Promise<unknown> {
     return this.supervisor.request(route, method, body);
   }
@@ -233,9 +240,10 @@ export class OpenCodeRuntime implements EventSource {
     await this.request("/api/session/" + encodeURIComponent(sessionId) + "/model", "POST", {model});
   }
 
-  async prompt(sessionId: string, text: string, message?:{id:string;steer?:boolean}): Promise<void> {
+  async prompt(sessionId: string, text: string, message?:{id:string;steer?:boolean;files?:ImagePromptFile[]}): Promise<void> {
     await this.request("/api/session/" + encodeURIComponent(sessionId) + "/prompt", "POST", {
       text, ...(message ? {id:message.id} : {}), ...(message?.steer ? {delivery:"steer",resume:false} : {}),
+      ...(message?.files?.length ? {files:message.files} : {}),
     });
   }
 

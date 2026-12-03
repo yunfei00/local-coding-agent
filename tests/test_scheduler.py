@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agent.persistence.scheduler import TaskSchedulerStore, next_after, validate_rule
-from agent.persistence.store import SQLiteStore
+from agent.persistence.store import SCHEMA_VERSION, SQLiteStore
 
 
 def ts(value):
@@ -30,7 +30,7 @@ class SchedulerSchemaTests(unittest.TestCase):
                     PRAGMA user_version=8;
                 """)
             with closing(SQLiteStore(directory)) as upgraded:
-                self.assertEqual(upgraded.connection.execute("PRAGMA user_version").fetchone()[0], 9)
+                self.assertEqual(upgraded.connection.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
                 self.assertEqual(upgraded.get_setting("models.catalog.v1"), "original")
                 self.assertEqual(upgraded.connection.execute("SELECT content FROM messages").fetchone()[0], "history")
                 self.assertEqual(upgraded.connection.execute("SELECT count(*) FROM scheduled_runs").fetchone()[0], 0)

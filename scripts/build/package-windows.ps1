@@ -256,6 +256,9 @@ try {
 
 Write-Host "[9/11] Smoke test Portable executable..."
 Invoke-DesktopSmoke -Executable $Portable -Name "portable"
+if ($Version -eq '2.3.0') {
+    Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock "--exe=$Portable"
+}
 if ($Version -eq '2.2.0') {
     Invoke-DesktopSmoke -Executable $Portable -Name "portable-scheduler" -Scheduler
     Copy-Item (Join-Path $RepoRoot 'build/packaged-portable-scheduler-smoke.json') (Join-Path $RepoRoot 'build/packaged-portable-scheduler-first-smoke.json')
@@ -278,6 +281,9 @@ if ($InstallProcess.ExitCode -ne 0) { throw "Setup installer exited with code $(
 $InstalledExe = Join-Path $InstallDir "LocalCodingAgent.exe"
 if (-not (Test-Path $InstalledExe)) { throw "Setup did not create expected executable: $InstalledExe" }
 Invoke-DesktopSmoke -Executable $InstalledExe -Name "setup"
+if ($Version -eq '2.3.0') {
+    Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock "--exe=$InstalledExe"
+}
 if ($Version -eq '2.2.0') {
     Invoke-DesktopSmoke -Executable $InstalledExe -Name "setup-scheduler" -Scheduler
     Copy-Item (Join-Path $RepoRoot 'build/packaged-setup-scheduler-smoke.json') (Join-Path $RepoRoot 'build/packaged-setup-scheduler-first-smoke.json')

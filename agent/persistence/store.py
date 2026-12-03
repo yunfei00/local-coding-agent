@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from pathlib import Path
@@ -11,7 +12,7 @@ from agent.server.startup import StartupFailure, startup_stage
 from agent.persistence.scheduler import migrate as migrate_scheduler
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 def default_data_dir() -> Path:
@@ -185,6 +186,10 @@ class SQLiteStore:
             "CREATE INDEX IF NOT EXISTS idx_mcp_servers_scope ON mcp_servers(scope, project_id)"
         )
         migrate_scheduler(self.connection)
+        self.connection.execute("""CREATE TABLE IF NOT EXISTS message_images (
+            message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+            binding TEXT NOT NULL, attachments TEXT NOT NULL
+        )""")
         self.connection.execute("PRAGMA user_version = " + str(SCHEMA_VERSION))
         self.connection.commit()
 
@@ -429,6 +434,22 @@ class SQLiteStore:
             self.connection.execute("""UPDATE projects SET active_thread_id = (
                 SELECT id FROM threads WHERE project_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1
             ) WHERE id = ? AND active_thread_id = ?""", (project_id, project_id, thread_id))
+            rows = self.connection.execute("""SELECT message_images.message_id, attachments FROM message_images
+                JOIN messages ON messages.id=message_images.message_id JOIN threads ON threads.id=messages.thread_id
+                WHERE thread_id=? AND project_id=? AND deleted_at IS NOT NULL""", (thread_id, project_id)).fetchall()
+        root = self.data_dir / "message-images"
+        if root.is_symlink() or (root.exists() and root.resolve() != self.data_dir.resolve() / root.name):
+            return
+        from re import fullmatch
+        for row in rows:
+            try:
+                for image in json.loads(row["attachments"]):
+                    if fullmatch(r"[a-f0-9]{32}", image["id"]):
+                        (root / image["id"]).unlink(missing_ok=True)
+            except (ValueError, KeyError, TypeError, OSError):
+                continue
+            with self.connection:
+                self.connection.execute("DELETE FROM message_images WHERE message_id=?", (row["message_id"],))
 
     def thread_is_deleted(self, project_id: str, thread_id: str) -> bool:
         row = self.connection.execute("SELECT deleted_at FROM threads WHERE project_id=? AND id=?", (project_id, thread_id)).fetchone()
@@ -442,21 +463,26 @@ class SQLiteStore:
         content: str,
         created_at: str,
         commit: bool = True,
+        attachments=None,
+        vision_binding=None,
     ) -> None:
-        self.connection.execute(
+        result = self.connection.execute(
             """
             INSERT INTO messages(thread_id, role, content, created_at)
             VALUES(?, ?, ?, ?)
             """,
             (thread_id, role, content, created_at),
         )
+        if attachments:
+            self.connection.execute("INSERT INTO message_images VALUES (?, ?, ?)",
+                                    (result.lastrowid, vision_binding, json.dumps(attachments, ensure_ascii=False)))
         if commit:self.connection.commit()
 
-    def list_messages(self, thread_id: str) -> list[dict[str, str]]:
+    def list_messages(self, thread_id: str) -> list[dict]:
         rows = self.connection.execute(
             """
-            SELECT role, content
-            FROM messages
+            SELECT role, content, attachments, binding
+            FROM messages LEFT JOIN message_images ON message_id=messages.id
             WHERE thread_id = ?
             ORDER BY id ASC
             """,
@@ -466,6 +492,7 @@ class SQLiteStore:
             {
                 "role": str(row["role"]),
                 "content": str(row["content"]),
+                **({"attachments":json.loads(row["attachments"]), "vision_binding":row["binding"]} if row["attachments"] else {}),
             }
             for row in rows
         ]

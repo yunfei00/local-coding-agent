@@ -4,8 +4,9 @@ import {Readable,Transform} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {setTimeout as delay} from "node:timers/promises";
 import {classifyProviderLimit,retryAfterMs,type ModelInterruption} from "./gatewayRateLimit";
+import {imageDataUri,MAX_CONTEXT_IMAGE_BYTES} from "./visionInput";
 
-export type GatewayLimits={requests:number;inputBytes:number;maxOutput:number;durationMs:number;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none";reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>};
+export type GatewayLimits={requests:number;inputBytes:number;maxOutput:number;durationMs:number;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none";vision?:{minImages:number};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>};
 export type CompatibleEndpoint = { baseUrl:string; apiKey?:string };
 const forwardedFields = ["top_p","stop","seed","presence_penalty","frequency_penalty","response_format",
   "parallel_tool_calls","reasoning_effort","thinking","reasoning","stream_options"] as const;
@@ -70,6 +71,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   let requests=0,bytes=0,reserved=0,closed=false;
   let upstreamRequests=0;
   let providerRetries=0;
+  let imageRequests=0;
   let failedBody: string | undefined;
   let interruption: ModelInterruption | undefined;
   let lastStatus:number|undefined;
@@ -120,6 +122,22 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       try { body=JSON.parse(Buffer.concat(chunks).toString("utf8")); }
       catch { return reject(400,"模型网关收到无效 JSON"); }
       if(!body||body.model!==model||!Array.isArray(body.messages))return reject(400,"Model or messages do not match the selected profile");
+      let imageCount=0, imageBytes=0, encodedImageBytes=0;
+      for(const message of body.messages){
+        if(!Array.isArray(message?.content))continue;
+        for(const item of message.content){
+          if(item?.type!=="image_url")continue;
+          if(!limits.vision) return reject(403,"当前模型未获准接收图片");
+          const image=imageDataUri(item.image_url?.url);
+          if(!image) return reject(400,"OpenCode 返回了非法或超限的图片负载");
+          imageCount++;
+          imageBytes+=image.bytes;
+          encodedImageBytes+=image.data.length;
+          if(imageCount>16 || imageBytes>MAX_CONTEXT_IMAGE_BYTES)return reject(413,"会话图片上下文超限，请新建会话");
+        }
+      }
+      if(limits.vision && imageCount < limits.vision.minImages)
+        return reject(400,"OpenCode 未保留所需图片上下文，请新建会话重试");
       if(!limits.allowTools && ((body.tools!==undefined && (!Array.isArray(body.tools)||body.tools.length!==0)) || (body.tool_choice!==undefined && body.tool_choice!=="none" && body.tool_choice!=="auto")))return reject(403);
       if(limits.allowTools && body.tools!==undefined && (!Array.isArray(body.tools)||body.tools.length>64))return reject(400,"Tool schema exceeds relay limits");
       for(const key of ["max_tokens","max_completion_tokens"]){
@@ -144,7 +162,10 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       }
       const encoded = JSON.stringify(outbound);
       const forwardedBytes = Buffer.byteLength(encoded);
-      const reservation = forwardedBytes + max;
+      // Preserve the existing conservative text estimate. Base64 characters are
+      // transport bytes, while the provider tokenizes a bounded image separately.
+      const billedInput = forwardedBytes - encodedImageBytes + imageCount*4096;
+      const reservation = billedInput + max;
       const fingerprint=createHash("sha256").update(encoded).digest("hex");
       const requestDeadline=Math.min(deadline,Date.now()+(limits.requestMs??Infinity));
       let response: Response;
@@ -152,13 +173,14 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         if (upstreamRequests>=limits.requests) return stopLocal("budget","本地 Gateway 的模型请求预算已用完");
         if (limits.reserveTokens !== undefined && reserved + reservation > limits.reserveTokens)
           return stopLocal("budget","本地 Gateway 的 Token 预算不足");
-        try { await limits.reserve?.(forwardedBytes,max); }
+        try { await limits.reserve?.(billedInput,max); }
         catch { return stopLocal("budget","本地持久预算不足或无法预留请求"); }
         reserved += reservation;
         controller.signal.throwIfAborted();
         if(failedBody===fingerprint)providerRetries++;
         failedBody=fingerprint;
         upstreamRequests++;
+        if(imageCount)imageRequests++;
         response=await fetch(upstream,{
         method:"POST",headers:{"content-type":"application/json",...(endpoint.apiKey ? {authorization:"Bearer "+endpoint.apiKey} : {})},redirect:"error",signal:controller.signal,
         body:encoded
@@ -201,7 +223,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",()=>{server.removeListener("error",reject);resolve();});});
   const address=server.address();
   if(!address||typeof address==="string")throw new Error("Gateway address unavailable");
-  return {port:address.port,token,usage:()=>({requests,upstreamRequests,providerRetries,bytes,reserved,lastStatus,failure,interruption}),close:async()=>{
+  return {port:address.port,token,usage:()=>({requests,upstreamRequests,providerRetries,imageRequests,bytes,reserved,lastStatus,failure,interruption}),close:async()=>{
     closed=true;for(const c of active)c.abort();
     await new Promise<void>((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();});
   }};
