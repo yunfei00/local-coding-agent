@@ -5,6 +5,7 @@ const {execFileSync} = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const {_electron} = require("../../desktop/node_modules/playwright-core");
+const {launchPortable}=require("./opencode/portable-electron.cjs");
 
 const root = path.resolve(__dirname,"../..");
 const reports = path.join(root,"validation-reports");
@@ -13,6 +14,7 @@ const data = fs.mkdtempSync(path.join(reports,"scheduler-"));
 const project = path.join(data,"验证 工程");
 fs.mkdirSync(project);
 const live = process.argv.includes("--live");
+const v240 = process.argv.includes("--v240");
 const testLogin = process.argv.includes("--login");
 const executable = process.argv.find(value=>value.startsWith("--exe="))?.slice(6);
 const marker = "SCHED_"+randomBytes(8).toString("hex");
@@ -70,7 +72,7 @@ import json,sqlite3,sys
 from pathlib import Path
 with sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True) as db:
     db.row_factory=sqlite3.Row
-    print(json.dumps([dict(r) for r in db.execute("select id,state,scheduled_at,attempt,result,code,model from scheduled_runs")]))
+    print(json.dumps([dict(r) for r in db.execute("select * from scheduled_runs")]))
 `,path.join(data,"agent","local-coding-agent.sqlite3")));
 }
 
@@ -107,7 +109,8 @@ async function localUi() {
 
 async function run() {
   const profileId=live?seedLiveProfile():null;
-  app=await _electron.launch(executable?{executablePath:path.resolve(executable),env,args:[],timeout:60000}:
+  app=executable&&/-Portable\.exe$/i.test(executable)?await launchPortable(path.resolve(executable),env):
+    await _electron.launch(executable?{executablePath:path.resolve(executable),env,args:[],timeout:60000}:
     {executablePath:require("../../desktop/node_modules/electron"),args:[path.join(root,"desktop")],env,timeout:60000});
   page=await app.firstWindow();
   await until(async()=>{
@@ -116,7 +119,7 @@ async function run() {
     return status.state==="ready";
   });
   const before=await page.evaluate(()=>window.localAgent.getProject());
-  if(!live) await localUi();
+  if(!live&&!v240) await localUi();
   if(testLogin) {
     assert.equal((await call("list")).supportsAutoStart,true);
     assert.equal((await call("list")).autoStart,false);
@@ -128,22 +131,64 @@ async function run() {
   }
   await call("background",{value:true});
   let options=draft();
-  if(live){
+  if(live||v240){
     await app.evaluate(({dialog},project)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[project]});},project);
     const opened=await page.evaluate(()=>window.localAgent.openProject());
     assert.equal(opened.canceled,false);
     const listed=await call("list");
-    assert.equal(listed.profiles.length,1);
     const projectId=listed.projects.find(p=>path.normalize(p.path)===path.normalize(project))?.id;
     assert(projectId);
-    await assert.rejects(()=>call("save",{task:draft({kind:"smart",project_id:projectId,profile_id:profileId,target_file:"../receipt.txt",expected:marker}),authorize:true}));
     await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1});});
-    options=draft({title:"真实 31B 定时检查",kind:"smart",body:"Read receipt.txt and reply with its sole line.",
-      project_id:projectId,profile_id:profileId,target_file:"receipt.txt",expected:marker,timeout:540});
+    if(live){
+      assert.equal(listed.profiles.length,1);
+      await assert.rejects(()=>call("save",{task:draft({kind:"smart",project_id:projectId,profile_id:profileId,target_file:"../receipt.txt",expected:marker}),authorize:true}));
+      options=draft({title:"真实 31B 定时检查",kind:"smart",body:"Read receipt.txt and reply with its sole line.",
+        project_id:projectId,profile_id:profileId,target_file:"receipt.txt",expected:marker,timeout:540});
+      if(v240){
+        fs.mkdirSync(path.join(project,"reports"));
+        fs.writeFileSync(path.join(project,"second.txt"),"SECOND_"+marker);
+        fs.copyFileSync(path.join(root,"manual-fixtures","v2.4.0-scheduler","receipt.py"),path.join(project,"receipt.py"));
+        await page.getByLabel("Chat model",{exact:true}).selectOption("profile:"+profileId);
+        await page.locator(".composer textarea").fill("每隔半小时重复运行这个脚本");
+        await page.locator(".send-button").click();
+        await page.getByRole("button",{name:"编辑并确认任务"}).waitFor({timeout:260000});
+        const action=page.getByRole("button",{name:"编辑并确认任务"});
+        report.evidence.draft_requests=Number(await action.locator("xpath=..").getAttribute("data-model-requests"));
+        assert(report.evidence.draft_requests>0);
+        await action.click();
+        const modal=page.getByRole("dialog",{name:"任务中心"});
+        assert.equal(await modal.locator('select:has(option[value="program"]):has(option[value="smart"]):not(:has(option[value="all"]))').inputValue(),"program");
+        assert.equal(await modal.getByLabel("间隔（分钟）").inputValue(),"30");
+        await modal.getByLabel("程序或脚本").fill("receipt.py");
+        await modal.getByLabel("指定解释器").fill(python);
+        await modal.getByRole("button",{name:"授权并保存"}).click();
+        await until(async()=> (await call("list")).tasks.find(task=>task.kind==="program"&&task.enabled&&task.authorized&&task.source_thread_id));
+        await modal.getByRole("button",{name:"Close dialog"}).click();
+        report.evidence.T11=true;
+        options=draft({...options,title:"真实 31B 多文件报告",body:"Read both approved files, then put both contents in the final report. Do not use tools besides read.",
+          expected:"",target_file:"",rule:{type:"once",at:Date.now()+6500},options:{read_paths:["receipt.txt","second.txt"],report_dir:"reports"}});
+      }
+    }else{
+      fs.copyFileSync(path.join(root,"manual-fixtures","v2.4.0-scheduler","receipt.py"),path.join(project,"receipt.py"));
+      const threadInfo=await page.evaluate(()=>window.localAgent.getProject());
+      const thread=threadInfo.payload.active_thread||(await page.evaluate(()=>window.localAgent.createThread(undefined,"Program draft"))).payload.thread;
+      await assert.rejects(()=>call("script_draft",{file:"missing.py",project_id:projectId}));
+      const {task:script}=await call("script_draft",{file:"receipt.py",project_id:projectId,source_thread_id:thread.id});
+      assert.equal(script.options.program,"receipt.py");
+      options=draft({...script,timeout:15,options:{...script.options,executable:python,args:["结果 文件.txt",marker],
+        output_file:"结果 文件.txt",output_marker:marker}});
+      report.evidence.T12=true;
+    }
   }
-  const scheduled=(await call("save",{task:options,authorize:live})).task;
+  const scheduled=(await call("save",{task:options,authorize:live||v240})).task;
   assert.equal(scheduled.enabled,1);
   assert.equal(scheduled.next_run_at,options.rule.at);
+  if(v240&&!live){
+    await page.evaluate(({thread,project})=>window.localAgent.deleteThread(thread,project),
+      {thread:scheduled.source_thread_id,project:options.project_id});
+    assert((await call("list")).tasks.some(task=>task.id===scheduled.id));
+    report.evidence.T13=true;
+  }
   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].close());
   await until(async()=>!(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length)));
   const state=await until(()=>evidenceFromDatabase().find(item=>item.scheduled_at===options.rule.at &&
@@ -151,7 +196,22 @@ async function run() {
   report.evidence.scheduled=state;
   assert.equal(state.state,"succeeded",state.code);
   assert.equal(state.attempt,1);
-  if(live){
+  if(v240&&live){
+    const output=path.join(project,"reports",`scheduled-${state.id}.md`);
+    const contents=fs.readFileSync(output,"utf8");
+    assert(contents.includes(marker)&&contents.includes("SECOND_"+marker));
+    assert.equal(fs.readFileSync(path.join(project,"outside-scope.txt"),"utf8"),"PRIVATE_FIXTURE");
+    assert.equal(state.model,"gemma4:31b");
+    assert(JSON.parse(state.details).model_requests>=1);
+    report.evidence.T14=report.evidence.T15=true;
+  }else if(v240){
+    const details=JSON.parse(state.details);
+    assert.equal(state.model,null);
+    assert.equal(details.exit_code,0);
+    assert(details.stdout.includes(marker)&&details.stderr.includes("fixture stderr"));
+    assert.equal(fs.readFileSync(path.join(project,"结果 文件.txt"),"utf8").trim(),marker);
+    report.evidence.T01=report.evidence.T04=report.evidence.T05=report.evidence.T09=true;
+  }else if(live){
     assert.equal(state.model,"gemma4:31b");
     assert(state.result.includes(marker));
     assert.equal(fs.readFileSync(path.join(project,"receipt.txt"),"utf8"),marker+"\n");

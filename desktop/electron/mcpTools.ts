@@ -26,6 +26,7 @@ export type McpToolDescriptor = {
   action: string;
   description: string;
   inputSchema: unknown;
+  readOnly?:boolean;
 };
 
 export type McpServerCatalog = {
@@ -41,6 +42,7 @@ export type McpToolCatalog = {
   byAction: Map<string, McpToolDescriptor>;
 };
 
+type ListedTool={name:string;description:string;inputSchema:unknown;readOnly?:boolean};
 type JsonRpcResponse = { jsonrpc?: string; id?: unknown; result?: unknown; error?: { code?: number; message?: string } };
 
 const PROTOCOL_VERSION = "2025-06-18";
@@ -61,18 +63,19 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   });
 }
 
-function parseTools(result: unknown): Array<{ name: string; description: string; inputSchema: unknown }> {
+function parseTools(result: unknown): ListedTool[] {
   const list = (result as { tools?: unknown })?.tools;
   if (!Array.isArray(list)) throw new Error("MCP tools/list 响应缺少 tools 数组");
   if (list.length > MAX_TOOLS) throw new Error("MCP 工具数量超出上限");
-  const tools: Array<{ name: string; description: string; inputSchema: unknown }> = [];
+  const tools: ListedTool[] = [];
   for (const item of list) {
-    const row = item as { name?: unknown; description?: unknown; inputSchema?: unknown };
+    const row = item as { name?: unknown; description?: unknown; inputSchema?: unknown; annotations?:{readOnlyHint?:boolean;destructiveHint?:boolean} };
     if (typeof row?.name !== "string" || !row.name || row.name.length > MAX_TOOL_NAME) throw new Error("MCP 工具名称无效");
     tools.push({
       name: row.name,
       description: typeof row.description === "string" ? row.description.slice(0, 4000) : "",
       inputSchema: row.inputSchema ?? {},
+      ...(row.annotations?.readOnlyHint===true&&row.annotations.destructiveHint!==true?{readOnly:true}:{}),
     });
   }
   return tools;
@@ -84,7 +87,7 @@ async function listStdioTools(
   environment: Record<string, string>,
   timeoutMs: number,
   signal?: AbortSignal,
-): Promise<Array<{ name: string; description: string; inputSchema: unknown }>> {
+): Promise<ListedTool[]> {
   if (!server.command?.trim()) throw new Error("MCP 命令为空");
   const child = spawn(server.command, server.args ?? [], {
     cwd: server.cwd && server.cwd.trim() ? server.cwd : undefined,
@@ -186,14 +189,15 @@ async function listHttpTools(
   headers: Record<string, string>,
   timeoutMs: number,
   signal?: AbortSignal,
-): Promise<Array<{ name: string; description: string; inputSchema: unknown }>> {
+  request:typeof fetch=fetch,
+): Promise<ListedTool[]> {
   const url = new URL(server.url ?? "");
   if (url.username || url.password) throw new Error("MCP URL 不允许包含凭据");
   let sessionId: string | undefined;
   let nextId = 1;
 
   const post = async (payload: Record<string, unknown>): Promise<JsonRpcResponse> => {
-    const response = await fetch(url, {
+    const response = await request(url, {
       method: "POST",
       redirect: "error",
       signal: signal ?? AbortSignal.timeout(timeoutMs),
@@ -226,7 +230,7 @@ async function listHttpTools(
     params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "local-coding-agent", version: "2.1.0" } },
   });
   if (init.error) throw new Error("MCP 初始化失败：" + (init.error.message ?? "unknown"));
-  await fetch(url, {
+  await request(url, {
     method: "POST",
     redirect: "error",
     signal: signal ?? AbortSignal.timeout(timeoutMs),
@@ -237,7 +241,7 @@ async function listHttpTools(
       ...headers,
     },
     body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
-  }).catch(() => undefined);
+  }).then(response=>response.body?.cancel()).catch(() => undefined);
   const listed = await post({ jsonrpc: "2.0", id: nextId++, method: "tools/list", params: {} });
   if (listed.error) throw new Error("MCP 工具发现失败：" + (listed.error.message ?? "unknown"));
   return parseTools(listed.result);
@@ -248,6 +252,7 @@ export type McpDiscoveryOptions = {
   secrets?: Record<string, Record<string, string>>;
   timeoutMs?: number;
   signal?: AbortSignal;
+  request?: typeof fetch;
 };
 
 /**
@@ -277,12 +282,13 @@ export async function discoverMcpTools(
       const tools = server.transport === "stdio"
         ? await listStdioTools(server, resolved, timeoutMs, options.signal)
         : server.transport === "streamable_http"
-          ? await listHttpTools(server, resolved, timeoutMs, options.signal)
+          ? await listHttpTools(server, resolved, timeoutMs, options.signal,options.request)
           : (() => { throw new Error("不支持的 MCP 传输"); })();
       const descriptors: McpToolDescriptor[] = tools.map((tool) => ({
         serverId: server.id,
         serverName: server.name,
         tool: tool.name,
+        ...(tool.readOnly?{readOnly:true}:{}),
         action: mcpActionName(server.id, tool.name),
         description: tool.description,
         inputSchema: tool.inputSchema,

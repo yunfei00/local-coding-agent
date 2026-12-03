@@ -13,6 +13,7 @@ export type OpenCodeSupervisorOptions = {
   binarySha256?: string;
   cwd?: string;
   compatibilityProbe?: boolean;
+  maxContextBytes?: number;
 };
 export class OpenCodeSupervisor {
   private child?: ChildProcess;
@@ -22,10 +23,12 @@ export class OpenCodeSupervisor {
   private fixtureTools = false;
   private starting = false;
   private stopping = false;
+  private lastExit?: string;
   private options: OpenCodeSupervisorOptions = {};
   async start(binary: string, isolatedRoot: string, localOrOptions?: {profile:LocalModelProfile;gateway:{port:number;token:string};fixtureTools?:boolean} | OpenCodeSupervisorOptions): Promise<void> {
     if (this.child || this.starting || this.stopping) throw new Error("Sidecar already owned");
     this.starting = true;
+    this.lastExit=undefined;
     const local = localOrOptions && "profile" in localOrOptions ? localOrOptions as {profile:LocalModelProfile;gateway:{port:number;token:string};fixtureTools?:boolean} : undefined;
     const options = localOrOptions && !("profile" in localOrOptions) ? localOrOptions as OpenCodeSupervisorOptions : {};
     this.options = options;
@@ -53,7 +56,9 @@ export class OpenCodeSupervisor {
       this.child = child;
       child.stderr?.resume();
       child.on("error",()=>{this.origin=undefined;});
-      child.once("close",()=>{if(this.child===child){this.child=undefined;this.origin=undefined;this.password=undefined;}});
+      child.once("close",(code,signal)=>{if(this.child===child){
+        this.lastExit=signal??String(code??"unknown");this.child=undefined;this.origin=undefined;this.password=undefined;
+      }});
       const origin = await new Promise<string>((resolve,reject)=>{
         let buffer="";
         const timer=setTimeout(()=>finish(new Error("Sidecar readiness timeout")),30000);
@@ -164,7 +169,15 @@ export class OpenCodeSupervisor {
         if(body!==undefined) throw new Error("Unexpected request body");
       } else throw new Error("Route not allowed");
     } else if(body!==undefined) throw new Error("Unexpected request body");
-    const response=await fetch(this.origin+route,{method,headers:{...this.headers(),"content-type":"application/json"},body:body===undefined?undefined:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(method==="GET" ? 5000 : promptAllowed ? 30000 : 8000)});
+    const headers={...this.headers(),"content-type":"application/json"};
+    let response:Response;
+    try {
+      response=await fetch(this.origin+route,{method,headers,body:body===undefined?undefined:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(method==="GET" ? 5000 : promptAllowed ? 30000 : 8000)});
+    } catch(error) {
+      const cause=(error as {cause?:{code?:unknown}})?.cause?.code;
+      const code=typeof cause==="string"&&/^[A-Z_0-9]{1,35}$/.test(cause)?cause:undefined;
+      throw new Error("OpenCode 本机请求失败"+(this.lastExit?`（进程退出 ${this.lastExit}）`:code?`（${code}）`:""));
+    }
     if(!response.ok){await response.body?.cancel();throw new SidecarHttpError(response.status);}
     if (privateContext && response.body) {
       const reader = response.body.getReader();
@@ -175,7 +188,7 @@ export class OpenCodeSupervisor {
           const {done,value} = await reader.read();
           if (done) break;
           size += value.byteLength;
-          if (size > 2 * 1024 * 1024) throw new Error("OpenCode context exceeds recovery size limit");
+          if (size > (this.options.maxContextBytes??2*1024*1024)) throw new Error("OpenCode context exceeds recovery size limit");
           chunks.push(value);
         }
       } finally { await reader.cancel().catch(()=>{}); reader.releaseLock(); }

@@ -138,6 +138,20 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/vision-input.cjs --mock
 
+      - name: Windows v2.4 scheduled programs, large images and authenticated proxy
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          node scripts/validation/scheduler-desktop.cjs --v240
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/validation/opencode/vision-input.cjs --mock --processing
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/validation/opencode/vision-input.cjs --mock --policy
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/validation/opencode/vision-input.cjs --mock --large
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/validation/network-proxy.cjs
+
       - name: Native Skills discovery
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/p1-skills-discovery.cjs

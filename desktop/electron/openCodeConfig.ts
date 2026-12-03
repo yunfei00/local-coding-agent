@@ -1,4 +1,5 @@
 import type {NativeMcpConfig} from "./openCodeMcpConfig";
+import {MAX_IMAGE_BYTES,MAX_SIDE} from "./visionInput";
 type Connection = { connection_id: string; display_name: string; provider_type: "ollama" | "openai_compatible"; base_url: string; credential_reference: string | null; enabled: boolean };
 type ModelProfile = { model_profile_id: string; connection_id: string; model_id: string; display_name: string; context_window?: number | null; max_output_tokens?: number | null; temperature?: number | null; tool_mode?: string; supports_vision?: boolean };
 type ModelCatalog = { connections: Connection[]; profiles: ModelProfile[] };
@@ -18,6 +19,7 @@ export type OpenCodeConfig = {
   model?: string;
   skills?: string[];
   mcp?: NativeMcpConfig;
+  media?:{image:{auto_resize:boolean;max_width:number;max_height:number;max_base64_bytes:number}};
 };
 
 export function buildOpenCodeConfig(options: {
@@ -150,13 +152,18 @@ export function selectOpenCodeProfile(catalog: ModelCatalog, selection: string |
 export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConfig, credentials: Record<string, string>,
   profileId: string, globalUsage: {api_calls?:number; reserved_tokens?:number} = {},
   reserveOnline?: (inputBytes:number,maxOutput:number)=>Promise<void>,
-  skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: {minImages:number}) {
+  skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: {minImages:number}, request?:typeof fetch) {
   const spec = buildOpenCodeConfig({catalog, config, credentials, selectedProfileId:profileId,skillDirectories,mcp});
   const profile = catalog.profiles.find(item => item.model_profile_id === profileId)!;
   const connection = catalog.connections.find(item => item.connection_id === profile.connection_id)!;
   const providerID = sanitizeId(connection.connection_id);
   const provider = spec.providers![providerID];
-  if(vision) provider.models[profile.model_id].capabilities!.input=["text","image"];
+  if(vision) {
+    provider.models[profile.model_id].capabilities!.input=["text","image"];
+    // Electron already normalized the exact payload shown in the preview.
+    // Keep native size checks, while avoiding the pinned Windows Photon resize path.
+    spec.media={image:{auto_resize:false,max_width:MAX_SIDE,max_height:MAX_SIDE,max_base64_bytes:Math.ceil(MAX_IMAGE_BYTES/3)*4}};
+  }
   const limits = provider.models[profile.model_id].limit ?? {};
   const maxOutput = limits.output ?? 2048;
   const budget = config.budget ?? {};
@@ -175,7 +182,7 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   if (requests < 1 || (reserveTokens !== undefined && reserveTokens <= maxOutput)) throw new Error("BUDGET_EXHAUSTED：执行预算耗尽");
   const durationMs = Math.min((budget.task_seconds ?? 600) * 1000, 600_000);
   const gateway = await startCompatibleGateway(profile.model_id, {baseUrl:provider.settings.baseURL, apiKey:provider.settings.apiKey}, {
-    requests, reserveTokens, inputBytes:vision ? 18*1024*1024 : 2_000_000, maxOutput, durationMs, vision,
+    requests, reserveTokens, inputBytes:vision ? 18*1024*1024 : 2_000_000, maxOutput, durationMs, vision, request,
     requestMs:Math.min((budget.request_seconds ?? 120) * 1000,durationMs),
     temperature: profile.temperature ?? undefined, allowTools: profile.tool_mode !== "none",
     reasoningEffort: connection.provider_type === "ollama" && profile.model_id === "qwen3:4b" ? "none" : undefined,

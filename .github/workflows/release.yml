@@ -132,6 +132,7 @@ jobs:
                    elseif ($desktop.version -eq '2.1.1') { @('--notes-file','docs/releases/v2.1.1.md') }
                    elseif ($desktop.version -eq '2.2.0') { @('--notes-file','docs/releases/v2.2.0.md') }
                    elseif ($desktop.version -eq '2.3.0') { @('--notes-file','docs/releases/v2.3.0.md') }
+                   elseif ($desktop.version -eq '2.4.0') { @('--notes-file','docs/releases/v2.4.0.md') }
                    else { @('--generate-notes') }
           gh release create $releaseTag @assets --draft --target $env:GITHUB_SHA --title "Local Coding Agent $releaseTag" @notes
           if ($LASTEXITCODE -ne 0) { throw '创建草稿 Release 失败' }

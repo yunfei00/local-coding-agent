@@ -54,7 +54,7 @@ export interface EventSource {
 }
 export class EngineEventBridge {
   private running=false;
-  constructor(private readonly source:EventSource,private readonly retries=3){}
+  constructor(private readonly source:EventSource,private readonly retries=3,private readonly maxFrameChars?:number){}
   async follow(sessionId:string,signal:AbortSignal,emit:(event:EngineEvent)=>void):Promise<void>{
     if(this.running)throw new Error("Event bridge already running");
     if(!sessionId)throw new Error("Session required");
@@ -72,7 +72,7 @@ export class EngineEventBridge {
           if(data?.id!==sessionId)throw new Error("Session snapshot mismatch");
           if(signal.aborted)return;
           emit({...base,kind:"snapshot",payload:{outcome:data.outcome,verified:false,reconciliationRequired:attempt>0}});
-          for await(const raw of readEngineEvents(response)){
+          for await(const raw of readEngineEvents(response,this.maxFrameChars)){
             if(signal.aborted)return;
             const event=translateEngineEvent(raw,sessionId);
             if(event && deduper.accept(raw))emit(event);

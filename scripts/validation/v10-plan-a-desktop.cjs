@@ -11,7 +11,7 @@ const server=http.createServer((req,res)=>{if(req.url.endsWith('SHA256SUMS.txt')
 const report={result:'RUNNING',real:'installed UI, IPC, backend, HTTP and files',mock:'release metadata namespace, network mapping to loopback, native confirmation, OS open callbacks; inert fixture never executed',checks:[]};
 async function launch(){
  const env={...process.env,LCA_DATA_DIR:path.join(out,'agent'),LCA_DESKTOP_DATA_DIR:path.join(out,'desktop'),LCA_HEADLESS_SMOKE:'1',LCA_PROVIDER:'openai_compatible',LCA_OPENAI_BASE_URL:'http://127.0.0.1:1/v1',LCA_OPENAI_API_KEY:'',LCA_OLLAMA_URL:'http://127.0.0.1:1'};for(const key of ['ELECTRON_RUN_AS_NODE','LCA_PACKAGED_SMOKE_FILE'])delete env[key];
- app=await _electron.launch({executablePath:exe,args:['--disable-gpu'],env,cwd:out,timeout:60000});const page=await app.firstWindow();await page.waitForFunction(()=>!!window.localAgent);
+ app=await _electron.launch({executablePath:exe,args:['--disable-gpu'],env,cwd:out,timeout:60000});const page=await app.firstWindow();page.setDefaultTimeout(30000);await page.waitForFunction(()=>!!window.localAgent);
  const deadline=Date.now()+45000;let ready=false;while(Date.now()<deadline){ready=(await page.evaluate(()=>window.localAgent.getAgentStatus())).state==='ready';if(ready)break;await new Promise(r=>setTimeout(r,100));}assert(ready);
  await app.evaluate(({app,dialog,shell},{port,name,size,hash,updateVersion})=>{
   const require=process.mainModule.require.bind(process.mainModule),path=require('node:path'),http=require('node:http');
@@ -30,7 +30,18 @@ async function close(){if(app){Object.assign(report,await closeOwnedApplication(
  mode='bad';await page.getByRole('button',{name:'重新下载',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[aria-label="软件更新"]')?.textContent.includes('校验失败'));assert(await page.getByRole('button',{name:'打开安装包',exact:true}).isDisabled());report.checks.push('真实校验失败阻止打开');
  mode='normal';await page.getByRole('button',{name:'重新下载',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[aria-label="软件更新"]')?.textContent.includes('请关闭软件后手动安装'));
  assert.equal((await app.evaluate(()=>globalThis.updateOpenCalls)).length,0);const after=await page.evaluate(()=>window.localAgent.getAgentStatus());assert.equal(after.state,'ready');assert.equal(after.port,before.port);
- await page.getByRole('button',{name:'打开所在文件夹',exact:true}).click();await page.getByRole('button',{name:'打开安装包',exact:true}).click();const opened=await app.evaluate(()=>globalThis.updateOpenCalls);assert.equal(opened.length,1);assert(opened[0].startsWith(path.join(out,'desktop','updates')+path.sep));assert.equal(crypto.createHash('sha256').update(fs.readFileSync(opened[0])).digest('hex'),hash);assert.equal((await app.evaluate(()=>globalThis.updateFolders)).length,1);report.checks.push('只有主动点击才调用系统打开；未暂停后端或退出');
+ await page.getByRole('button',{name:'打开所在文件夹',exact:true}).click();
+ await page.getByRole('button',{name:'打开安装包',exact:true}).click();
+ const opened=await app.evaluate(async()=>{
+  const deadline=Date.now()+10000;
+  while(!globalThis.updateOpenCalls.length&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,50));
+  return globalThis.updateOpenCalls;
+ });
+ assert.equal(opened.length,1);
+ assert(opened[0].startsWith(path.join(out,'desktop','updates')+path.sep));
+ assert.equal(crypto.createHash('sha256').update(fs.readFileSync(opened[0])).digest('hex'),hash);
+ assert.equal((await app.evaluate(()=>globalThis.updateFolders)).length,1);
+ report.checks.push('只有主动点击才调用系统打开；未暂停后端或退出');
  await close();page=await launch();await page.waitForFunction(()=>document.querySelector('[aria-label="软件更新"]')?.textContent.includes('已恢复并重新校验'));report.checks.push('安装版重启后真实缓存重校验');await close();
  report.result='PASS';
 }catch(e){report.result='FAIL';report.error=String(e.stack||e).slice(0,2200);process.exitCode=1;}finally{await close();server.closeAllConnections();await new Promise(r=>server.close(r));fs.writeFileSync(path.join(out,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));}})();

@@ -38,9 +38,9 @@ export async function withSkillZip<T>(zip:Buffer,fn:(folder:string)=>Promise<T>)
   }finally{await rm(root,{recursive:true,force:true});}
 }
 export async function installSkillZip<T>(file:string,fn:(folder:string)=>Promise<T>){return withSkillZip(await readFile(file),fn);}
-export async function installGitHubSkill<T>(repository:string,revision:string,fn:(folder:string)=>Promise<T>){
+export async function installGitHubSkill<T>(repository:string,revision:string,fn:(folder:string)=>Promise<T>,request:typeof fetch=fetch){
   if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)||repository.split("/").some(p=>p==="."||p==="..")||! /^[a-f0-9]{40}$/i.test(revision))throw new Error("Use owner/repository and a full commit SHA");
-  const response=await fetch("https://codeload.github.com/"+repository+"/zip/"+revision,{redirect:"error",signal:AbortSignal.timeout(60000)});
+  const response=await request("https://codeload.github.com/"+repository+"/zip/"+revision,{redirect:"error",signal:AbortSignal.timeout(60000)});
   if(!response.ok||!response.body)throw new Error("GitHub download failed");
   const reader=response.body.getReader();const chunks:Buffer[]=[];let size=0;
   try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>LIMIT)throw new Error("GitHub archive too large");chunks.push(Buffer.from(value));}}finally{await reader.cancel().catch(()=>{});}

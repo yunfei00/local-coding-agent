@@ -13,9 +13,9 @@ async function ports(){
   }finally{reservations.forEach(server=>server.close());}
 }
 
-async function launchPortable(executable,env) {
+async function launchPortable(executable,env,args=[]) {
   const [nodePort,cdpPort]=await ports();
-  const child=spawn(executable,[`--inspect=127.0.0.1:${nodePort}`,`--remote-debugging-port=${cdpPort}`,"--remote-debugging-address=127.0.0.1"],{
+  const child=spawn(executable,[`--inspect=127.0.0.1:${nodePort}`,`--remote-debugging-port=${cdpPort}`,"--remote-debugging-address=127.0.0.1",...args],{
     env,windowsHide:true,stdio:"ignore",
   });
   let exited=false,failure;

@@ -14,7 +14,7 @@ export function UpdateSettings(){
   <p>更新源：{status?.source||'https://github.com/yunfei00/local-coding-agent/releases'}</p>
   {status?.version&&<p>最新版本：v{status.version}</p>}
   {status&&<p role="status">{labels[status.state]}</p>}
-  {status?.state==='DOWNLOADING'&&<div>{status.total?<progress value={status.bytes} max={status.total}/>:<progress/>}<p>{status.bytes.toLocaleString()} 字节{status.total?` / ${status.total.toLocaleString()} 字节`:' · 总大小未知'}</p></div>}
+  {status?.state==='DOWNLOADING'&&<div>{status.total?<progress value={status.bytes} max={status.total}/>:<progress/>}<p>{status.bytes.toLocaleString()} 字节{status.total?` / ${status.total.toLocaleString()} 字节`:' · 总大小未知'}{status.bytes_per_second?` · ${(status.bytes_per_second/1024).toFixed(0)} KiB/s`:""}</p></div>}
   {status?.notes&&<details><summary>版本说明</summary><pre style={{whiteSpace:'pre-wrap'}}>{status.notes}</pre></details>}
   {status?.sha256&&<p style={{overflowWrap:'anywhere'}}>SHA256 已通过：{status.sha256}</p>}
   {status?.state==='READY_TO_INSTALL'&&!later&&<p>{status.message||'安装包已下载并通过校验，请关闭软件后手动安装新版本。'}</p>}

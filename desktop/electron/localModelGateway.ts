@@ -6,7 +6,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {classifyProviderLimit,retryAfterMs,type ModelInterruption} from "./gatewayRateLimit";
 import {imageDataUri,MAX_CONTEXT_IMAGE_BYTES} from "./visionInput";
 
-export type GatewayLimits={requests:number;inputBytes:number;maxOutput:number;durationMs:number;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none";vision?:{minImages:number};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>};
+export type GatewayLimits={requests:number;inputBytes:number;maxOutput:number;durationMs:number;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none";vision?:{minImages:number};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
 export type CompatibleEndpoint = { baseUrl:string; apiKey?:string };
 const forwardedFields = ["top_p","stop","seed","presence_penalty","frequency_penalty","response_format",
   "parallel_tool_calls","reasoning_effort","thinking","reasoning","stream_options"] as const;
@@ -181,7 +181,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         failedBody=fingerprint;
         upstreamRequests++;
         if(imageCount)imageRequests++;
-        response=await fetch(upstream,{
+        response=await (limits.request??fetch)(upstream,{
         method:"POST",headers:{"content-type":"application/json",...(endpoint.apiKey ? {authorization:"Bearer "+endpoint.apiKey} : {})},redirect:"error",signal:controller.signal,
         body:encoded
         });

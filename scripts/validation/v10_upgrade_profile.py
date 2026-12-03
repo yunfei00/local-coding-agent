@@ -42,8 +42,30 @@ def main():
             store.set_setting('v10.upgrade.canary','retained')
             store.set_setting('permission_mode','workspace')
             store.set_setting('v11.upgrade.model-fixture','gemma4:31b')
+            attachment_id=None
+            scheduled_id=None
+            if SCHEMA_VERSION>=10:
+                from PIL import Image
+                from agent.persistence.scheduler import TaskSchedulerStore
+                attachment_id='a'*32
+                image_dir=data/'message-images';image_dir.mkdir()
+                image_path=image_dir/attachment_id
+                Image.new('RGB',(16,16),'blue').save(image_path,format='PNG')
+                project.state.append_message(thread.id,role='user',content='合成图片历史',
+                    attachments=[dict(id=attachment_id,name='upgrade.png',mime='image/png',width=16,height=16,
+                                      size=image_path.stat().st_size,sha256=digest(image_path))],vision_binding='b'*64)
+                scheduler=TaskSchedulerStore(store,lambda:1_800_000_000_000,lambda:{})
+                scheduled_id=scheduler.save(dict(kind='reminder',title='保留提醒',body='升级校验',zone='UTC',enabled=False,
+                    rule=dict(type='daily',time='09:00'),missed='skip',retries=0,timeout=10))['id']
+                from agent.core.model_catalog import KEY, validate_catalog
+                store.set_setting(KEY,json.dumps(validate_catalog({
+                    'connections':[dict(connection_id='upgrade-ollama',display_name='既有模型配置',provider_type='ollama',
+                      base_url='http://127.0.0.1:11434',enabled=True,credential_reference=None)],
+                    'profiles':[dict(model_profile_id='upgrade-model',display_name='gemma4:31b',
+                      connection_id='upgrade-ollama',model_id='gemma4:31b')]})))
             snapshot.write_text(json.dumps({'project':project.id,'thread':thread.id,'plan':plan,'checkpoint':checkpoint,
                 'original':str(folder/'original.txt'),'digest':digest(folder/'original.txt'),
+                'attachment':attachment_id,'scheduled':scheduled_id,
                 'encrypted_files':{p.name:digest(p) for p in (data/'desktop').glob('*-secrets.json')}}),encoding='utf-8')
         finally:store.close()
         print(json.dumps({'seeded':True,'schema':SCHEMA_VERSION,'task_state':'pending'},ensure_ascii=False))
@@ -62,11 +84,20 @@ def main():
         assert digest(Path(contract['original']))==contract['digest']
         assert all(digest(data/'desktop'/name)==value for name,value in contract['encrypted_files'].items())
         assert store.get_setting('v11.upgrade.model-fixture')=='gemma4:31b'
+        if contract.get('attachment'):
+            from agent.core.model_catalog import KEY
+            record=store.connection.execute('SELECT attachments FROM message_images').fetchone()
+            saved=json.loads(record[0])[0]
+            assert saved['id']==contract['attachment'] and digest(data/'message-images'/saved['id'])==saved['sha256']
+            task=store.connection.execute('SELECT title,kind FROM scheduled_tasks WHERE id=?',(contract['scheduled'],)).fetchone()
+            assert tuple(task)==('保留提醒','reminder')
+            assert json.loads(store.get_setting(KEY))['profiles'][0]['model_id']=='gemma4:31b'
         if args.previous_schema != SCHEMA_VERSION:
             assert any((data/'backups').iterdir())
     finally:store.close()
     print(json.dumps({'result':'PASS','schema':SCHEMA_VERSION,'history':True,'pending_task':True,'checkpoint':True,'memory':True,
-        'original_file':True,'encrypted_files':True,'migration_backup_required':args.previous_schema != SCHEMA_VERSION},ensure_ascii=False))
+        'original_file':True,'encrypted_files':True,'scheduler_and_images':bool(contract.get('attachment')),
+        'migration_backup_required':args.previous_schema != SCHEMA_VERSION},ensure_ascii=False))
 
 
 if __name__=='__main__':main()

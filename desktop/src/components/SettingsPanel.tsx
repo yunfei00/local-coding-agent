@@ -3,6 +3,8 @@ import {OpenCodeUpdateSettings} from './OpenCodeUpdateSettings';
 import { SkillsSettingsSection } from "./SkillsSettingsSection";
 import { MCPSettingsSection } from "./MCPSettingsSection";
 import { ModelSettingsSection } from "./ModelSettingsSection";
+import { VisionSettings } from "./VisionSettings";
+import { NetworkSettings } from "./NetworkSettings";
 import { useEffect, useMemo, useState } from "react";
 
 type PermissionMode = "read_only" | "workspace" | "full_access";
@@ -49,6 +51,7 @@ type PromptRulesPayload = {
 type Tab =
   | "about"
   | "general"
+  | "network"
   | "provider"
   | "models"
   | "agent"
@@ -69,6 +72,7 @@ type Props = {
 };
 
 const tabs: Array<{ id: Tab; label: string }> = [
+  { id: "network", label: "网络与代理" },
   { id: "general", label: "常规" },
   { id: "about", label: "关于" },
   { id: "provider", label: "Provider" },
@@ -512,10 +516,12 @@ export function SettingsPanel({
               <div className="settings-field" style={{ marginTop: 16 }}>
                 <p className="settings-hint">v2.0.0 RC2: OpenCode is the sole formal Agent execution core.</p>
               </div>
+              <VisionSettings/>
             </div>
           ) : null}
 
           {tab === "about" ? <div className="settings-section"><h2>关于</h2><UpdateSettings/><OpenCodeUpdateSettings/><button onClick={()=>void window.localAgent.backupData().then(event=>setMessage('备份已保存：'+String(event.payload?.path))).catch(error=>setError(String(error)))}>备份应用数据</button></div> : null}
+          {tab === "network" ? <NetworkSettings/> : null}
 
           {tab === "provider" ? <div className="settings-section"><h2>Provider Connections</h2><p>连接与模型统一由 Models &amp; Routing 管理。旧配置和凭据继续保留兼容。</p><button onClick={() => setTab("models")}>Manage model connections</button></div> : null}
 

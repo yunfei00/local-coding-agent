@@ -256,8 +256,15 @@ try {
 
 Write-Host "[9/11] Smoke test Portable executable..."
 Invoke-DesktopSmoke -Executable $Portable -Name "portable"
-if ($Version -eq '2.3.0') {
+if ($Version -in @('2.3.0','2.4.0')) {
     Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock "--exe=$Portable"
+}
+if ($Version -eq '2.4.0') {
+    Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock --processing "--exe=$Portable"
+    Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock --policy "--exe=$Portable"
+    Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock --large "--exe=$Portable"
+    Invoke-Checked node scripts/validation/scheduler-desktop.cjs --v240 "--exe=$Portable"
+    Invoke-Checked node scripts/validation/network-proxy.cjs "--exe=$Portable"
 }
 if ($Version -eq '2.2.0') {
     Invoke-DesktopSmoke -Executable $Portable -Name "portable-scheduler" -Scheduler
@@ -281,8 +288,14 @@ if ($InstallProcess.ExitCode -ne 0) { throw "Setup installer exited with code $(
 $InstalledExe = Join-Path $InstallDir "LocalCodingAgent.exe"
 if (-not (Test-Path $InstalledExe)) { throw "Setup did not create expected executable: $InstalledExe" }
 Invoke-DesktopSmoke -Executable $InstalledExe -Name "setup"
-if ($Version -eq '2.3.0') {
+if ($Version -in @('2.3.0','2.4.0')) {
     Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock "--exe=$InstalledExe"
+}
+if ($Version -eq '2.4.0') {
+    Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock --processing "--exe=$InstalledExe"
+    Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock --policy "--exe=$InstalledExe"
+    Invoke-Checked node scripts/validation/scheduler-desktop.cjs --v240 "--exe=$InstalledExe"
+    Invoke-Checked node scripts/validation/network-proxy.cjs "--exe=$InstalledExe"
 }
 if ($Version -eq '2.2.0') {
     Invoke-DesktopSmoke -Executable $InstalledExe -Name "setup-scheduler" -Scheduler
@@ -293,12 +306,14 @@ if ($Version -eq '2.2.0') {
     }
 }
 $PermissionEvidence = Join-Path $RepoRoot ('validation-reports\v10-installed-permissions-'+[guid]::NewGuid().ToString('N'))
+Write-Host "Verify installed permission approval and restart..."
 try { Invoke-Checked node scripts/validation/v10-permission-desktop.cjs $InstalledExe $PermissionEvidence }
 catch { $RegressionFailures.Add("Installed permission regression: $($_.Exception.Message)") }
 if (Test-Path (Join-Path $PermissionEvidence 'report.json')) {
     Copy-Item (Join-Path $PermissionEvidence 'report.json') (Join-Path $RepoRoot 'build\packaged-permission-smoke.json')
 }
 $UpdateEvidence = Join-Path $RepoRoot ('validation-reports\v10-plan-a-installed-'+[guid]::NewGuid().ToString('N'))
+Write-Host "Verify installed application updater..."
 try { Invoke-Checked node scripts/validation/v10-plan-a-desktop.cjs $InstalledExe $UpdateEvidence }
 catch { $RegressionFailures.Add("Installed application updater regression: $($_.Exception.Message)") }
 if (Test-Path (Join-Path $UpdateEvidence 'report.json')) {

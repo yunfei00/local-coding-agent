@@ -1,22 +1,27 @@
 export type ScheduledRun = {
-  run_id:string; id:string; kind:"reminder"|"smart"; title:string; body:string; timeout:number;
+  run_id:string; id:string; kind:"reminder"|"smart"|"program"; title:string; body:string; timeout:number;
   project_id:string | null; profile_id:string | null; target_file:string; expected:string;
-  scope:[string,{model_profile_id:string;model_id:string},{connection_id:string;base_url:string;provider_type:string}] | null;
+  scope:[string,{model_profile_id:string;model_id:string},{connection_id:string;base_url:string;provider_type:string}] | string | null;
+  options?:{read_paths?:string[];report_dir?:string;include_git?:boolean;skills?:string[];mcp_actions?:string[];
+    notify_success?:boolean;notify_failure?:boolean};
 };
-export type ScheduledResult = {state:"succeeded"|"failed"|"partial"|"waiting_approval"|"interrupted"; code?:string; result?:string; model?:string; retryable?:boolean};
+export type ScheduledResult = {state:"succeeded"|"failed"|"partial"|"waiting_approval"|"interrupted"; code?:string; result?:string; model?:string; retryable?:boolean; details?:{model_requests:number}};
 
 /** The data-service lock owns a profile; only it can atomically claim from SQLite. */
 export class SchedulerRunner {
   private timer?: ReturnType<typeof setInterval>;
   private checking = false;
   private stopped = false;
-  private active?: {id:string; controller:AbortController; done:Promise<void>};
-  private pendingResult?: Record<string,unknown>;
+  private active=new Map<string,{controller:AbortController;done:Promise<void>;kind:ScheduledRun["kind"]}>();
+  private pendingResults=new Map<string,Record<string,unknown>>();
   constructor(private readonly io: {
     ready:()=>boolean; smartAvailable:()=>boolean;
+    busyProjects?:()=>string[];
+    proxyEnvironment?:()=>Promise<Record<string,string>>;
     request:(operation:string,payload?:Record<string,unknown>)=>Promise<Record<string,unknown>>;
     execute:(run:ScheduledRun,signal:AbortSignal)=>Promise<ScheduledResult>;
     reportError:()=>void;
+    notify?:(run:ScheduledRun,state:unknown,code:unknown)=>void;
   }) {}
 
   start() {
@@ -28,26 +33,38 @@ export class SchedulerRunner {
     if (this.checking || this.stopped || !this.io.ready()) return;
     this.checking=true;
     try {
-      if (this.active) {
-        if (!(await this.io.request("active",{id:this.active.id})).active) this.active.controller.abort("AUTH_OR_STATE_CHANGED");
-        return;
+      for(const [id, operation] of this.active) {
+        if(operation.kind!=="program" && !(await this.io.request("active",{id})).active)
+          operation.controller.abort("AUTH_OR_STATE_CHANGED");
       }
-      if (this.pendingResult) {
-        await this.io.request("finish",this.pendingResult);
-        this.pendingResult=undefined;
+      for(const [id,result] of this.pendingResults) {
+        await this.io.request("finish",result);
+        this.pendingResults.delete(id);
       }
-      const {run}=await this.io.request("claim",{smart:this.io.smartAvailable()});
+      const {run}=await this.io.request("claim",{smart:this.io.smartAvailable(),busy_projects:this.io.busyProjects?.()??[],
+        proxy:await this.io.proxyEnvironment?.()??{}});
       if (!run) return;
       const task=run as ScheduledRun;
       const controller=new AbortController();
-      this.active={id:task.run_id,controller,done:this.run(task,controller)};
+      this.active.set(task.run_id,{controller,done:this.run(task,controller),kind:task.kind});
       if (this.stopped) controller.abort("APP_QUIT");
     } catch {
-      this.active?.controller.abort("DATA_SERVICE_LOST");
+      for(const operation of this.active.values()) operation.controller.abort("DATA_SERVICE_LOST");
       this.io.reportError();
     } finally {this.checking=false;}
   }
   private async run(task:ScheduledRun,controller:AbortController) {
+    if(task.kind==="program") {
+      try {
+        let status:Record<string,unknown>|undefined;
+        while(!controller.signal.aborted && (status=await this.io.request("program_status",{id:task.run_id})).running)
+          await new Promise(resolve=>setTimeout(resolve,500));
+        if(controller.signal.aborted) await this.io.request("program_stop",{id:task.run_id});
+        else this.io.notify?.(task,status?.state,status?.code);
+      } catch {this.io.reportError();}
+      finally {this.active.delete(task.run_id);}
+      return;
+    }
     const deadline=setTimeout(()=>controller.abort("TIMEOUT"),task.timeout*1000);
     let result:ScheduledResult;
     try {result=await this.io.execute(task,controller.signal);}
@@ -60,16 +77,18 @@ export class SchedulerRunner {
     try {
       // A reconnect may permit a pending final write, but never re-executes its effect.
       await this.io.request("finish",{id:task.run_id,...result});
+      if(task.kind==="smart"&&!result.retryable)this.io.notify?.(task,result.state,result.code);
     } catch {
-      this.pendingResult={id:task.run_id,...result};
+      this.pendingResults.set(task.run_id,{id:task.run_id,...result});
       this.io.reportError();
-    } finally {this.active=undefined;}
+    } finally {this.active.delete(task.run_id);}
   }
   async stop() {
     this.stopped=true;
     if(this.timer) clearInterval(this.timer);
     while(this.checking) await new Promise(resolve=>setTimeout(resolve,25));
-    this.active?.controller.abort("APP_QUIT");
-    await this.active?.done;
+    const operations=[...this.active.values()];
+    for(const operation of operations) operation.controller.abort("APP_QUIT");
+    await Promise.allSettled(operations.map(operation=>operation.done));
   }
 }
