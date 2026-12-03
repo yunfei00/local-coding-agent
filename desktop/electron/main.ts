@@ -21,7 +21,10 @@ import { OpenCodeAdapter } from "./engineAdapter";
 import { mkdtemp, readFile, stat, rm } from "node:fs/promises";
 import { SidecarHttpError } from "./openCodeSupervisor";
 import { OpenCodeRuntime } from "./openCodeRuntime";
-import { selectOpenCodeProfile, startOpenCodeModel } from "./openCodeConfig";
+import { decodeImage, persistImage, readHistoryImage, readSelectedImage } from "./imageFiles";
+import { DEFAULT_IMAGE_PROMPT, MAX_IMAGES, MAX_SOURCE_BYTES, MAX_TURN_IMAGE_BYTES, ollamaVision, visionIdentity,
+  type ImageMeta, type VisionState } from "./visionInput";
+import { buildDiagnosticOpenCodeConfig, selectOpenCodeProfile, startOpenCodeModel } from "./openCodeConfig";
 import {OpenCodeUpdateManager} from "./openCodeUpdateManager";
 import {probeOpenCodeCompatibility} from "./openCodeCompatibility";
 import { isScopedResource, type OpenCodePermissionMode } from "./openCodePermissions";
@@ -2056,6 +2059,27 @@ ipcMain.handle("agent:thread-rename", async (_event, threadId: string, title: st
   return sendRequest("thread.rename", "thread.updated", { title, project_id:projectId }, { threadId });
 });
 ipcMain.handle("agent:thread-delete", async (_event, threadId:string, projectId:string) => {
+  const vision=(await sendRequest("vision.thread","vision.thread.loaded",{thread_id:threadId,project_id:projectId})).payload;
+  if(vision?.has_images){
+    if(activeOpenCodeTurns.size||preparingOpenCodeTask) throw new Error("请先停止执行，再删除含图会话");
+    const workspace=vision.project_path;
+    if(typeof workspace!=="string" || !path.isAbsolute(workspace))throw new Error("无法确认图片会话工程");
+    const binding=await openCodeRuntime.savedBindings().get(threadId);
+    if(binding){
+      if(binding.engine!=="opencode" || path.relative(binding.projectRoot,workspace))throw new Error("无法确认 OpenCode 图片会话归属");
+      const release=await acquireEngineLease(imageDataDir());
+      try{
+        await openCodeRuntime.ensureStarted(JSON.stringify(buildDiagnosticOpenCodeConfig()),workspace);
+        await openCodeRuntime.deleteSession(binding.sessionId).catch(error=>{
+          if(!(error instanceof SidecarHttpError && error.status===404))throw error;
+        });
+      }finally{
+        await openCodeRuntime.stop();
+        await release();
+      }
+    }
+    return sendRequest("thread.delete","thread.deleted",{project_id:projectId,cancel_tasks:true},{threadId},60_000);
+  }
   for (const [, entry] of activeOpenCodeTurns.entries()) {
     if (entry.threadId === threadId) {
       entry.cancelled = true;
@@ -2080,7 +2104,73 @@ ipcMain.handle("agent:thread-get", async (_event, threadId: string) => {
     { threadId }
   );
 });
-async function startOpenCodeTurn(threadId: string, prompt: string, model?: string, task?:OpenCodeTask, resumePlanId?:string, scheduled?:ScheduledTurn): Promise<AgentEnvelope> {
+type ChatImage = ReturnType<typeof decodeImage>;
+type ImageHistoryMessage = {attachments?:ImageMeta[];vision_binding?:string};
+type VisionConnection = {base_url:string;provider_type:string};
+type VisionProfile = {model_profile_id:string;model_id:string;supports_vision?:boolean};
+const visionCache=new Map<string,{state:VisionState;expires:number}>();
+const imageDataDir=()=>process.env.LCA_DATA_DIR||app.getPath("userData");
+async function queryVision(connection:VisionConnection,profile:VisionProfile,refresh=false):Promise<VisionState> {
+  if(connection.provider_type!=="ollama"){
+    const result=await sendRequest("model.capabilities","model.capabilities.loaded");
+    const entry=(result.payload?.models as {model_profile_id:string;capabilities:{vision:{state:string}}}[]|undefined)
+      ?.find(model=>model.model_profile_id===profile.model_profile_id);
+    return entry?.capabilities.vision.state==="SUPPORTED"?"supported":
+      entry?.capabilities.vision.state==="UNSUPPORTED" || profile.supports_vision===false?"unsupported":"unknown";
+  }
+  const key=visionIdentity(connection,profile);
+  const cached=visionCache.get(key);
+  if(!refresh && cached && cached.expires>Date.now())return cached.state;
+  const state=await ollamaVision(connection.base_url,profile.model_id);
+  if(visionCache.size>=256) visionCache.clear();
+  visionCache.set(key,{state,expires:Date.now()+(state==="unknown"?5000:60000)});
+  return state;
+}
+ipcMain.handle("vision:capability",async (_event,model:string|undefined,refresh:boolean)=>{
+  const response=(await sendRequest("task.catalog.get","task.loaded")).payload;
+  const catalog=response?.catalog as Parameters<typeof selectOpenCodeProfile>[0];
+  const id=selectOpenCodeProfile(catalog,model,response?.chat_default,response?.config as Parameters<typeof selectOpenCodeProfile>[3]);
+  const profile=catalog.profiles.find(item=>item.model_profile_id===id)!;
+  const connection=catalog.connections.find(item=>item.connection_id===profile.connection_id)!;
+  return queryVision(connection,profile,refresh===true);
+});
+function unpackImages(entries:unknown):ChatImage[] {
+  if(entries===undefined)return [];
+  if(!Array.isArray(entries) || entries.length>MAX_IMAGES)throw new Error("每条消息最多添加四张图片");
+  let total=0;
+  return entries.map(entry=>{
+    if(typeof entry?.name!=="string" || entry.name.length>250 || !(entry.bytes instanceof Uint8Array) ||
+       entry.bytes.byteLength>MAX_SOURCE_BYTES)throw new Error("图片附件参数无效或超过 10 MiB");
+    const decoded=decodeImage(Buffer.from(entry.bytes),entry.name);
+    total+=decoded.bytes.length;
+    if(total>MAX_TURN_IMAGE_BYTES)throw new Error("同一条消息的处理后图片不得超过 6 MiB");
+    return decoded;
+  });
+}
+const rendererImage=(file:ChatImage)=>({name:file.meta.name,bytes:new Uint8Array(file.bytes),mime:file.meta.mime});
+ipcMain.handle("vision:validate",(_event,entries:unknown)=>unpackImages(entries).map(rendererImage));
+ipcMain.handle("vision:select",async ()=>{
+  const selection=await dialog.showOpenDialog({properties:["openFile","multiSelections"],filters:[{name:"PNG / JPEG",extensions:["png","jpg","jpeg"]}]});
+  if(selection.canceled)return [];
+  if(selection.filePaths.length>MAX_IMAGES)throw new Error("每条消息最多添加四张图片");
+  const files=[];
+  let total=0;
+  for(const selected of selection.filePaths){
+    const file=await readSelectedImage(selected);
+    total+=file.bytes.length;
+    if(total>MAX_TURN_IMAGE_BYTES)throw new Error("同一条消息的处理后图片不得超过 6 MiB");
+    files.push(rendererImage(file));
+  }
+  return files;
+});
+ipcMain.handle("vision:history",async (_event,threadId:string,id:string)=>{
+  if(typeof id!=="string" || !/^[a-f0-9]{32}$/.test(id))throw new Error("无效的图片引用");
+  const payload=(await sendRequest("vision.history","vision.history.loaded",{thread_id:threadId,id},{threadId})).payload;
+  const meta=payload?.attachment as ImageMeta|undefined;
+  if(!meta)throw new Error("图片不属于当前会话");
+  return readHistoryImage(imageDataDir(),meta);
+});
+async function startOpenCodeTurn(threadId: string, prompt: string, model?: string, task?:OpenCodeTask, resumePlanId?:string, scheduled?:ScheduledTurn, images:ChatImage[]=[]): Promise<AgentEnvelope> {
   if (openCodeRuntime.bundledVersion()) installedRuntimeUpdater();
   if (runtimeUpdater?.isUpgrading()) throw new Error("OpenCode 正在升级");
   if (shuttingDown || quitInProgress) throw new Error("应用正在关闭");
@@ -2100,6 +2190,9 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
   broadcastAgentEvent({ type: "turn.started", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: startedAt, payload: { engine: "opencode" } });
   const entry: OpenCodeTurn = { controller: new AbortController(), cancelled: false, outcome: "failed", threadId, goal:task?.goal ?? prompt, done: Promise.resolve(), appended: new Set(), taskId:task?.id };
   activeOpenCodeTurns.set(turnId, entry);
+  let acceptImages:()=>void=()=>{};
+  let failImages:(error:Error)=>void=()=>{};
+  const imageAdmission=images.length?new Promise<void>((resolve,reject)=>{acceptImages=resolve;failImages=reject;}):undefined;
   const cancelScheduled=()=>{entry.cancelled=true;entry.controller.abort();};
   scheduled?.signal.addEventListener("abort",cancelScheduled,{once:true});
   if(scheduled?.signal.aborted) cancelScheduled();
@@ -2159,6 +2252,21 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       const profile = catalog.profiles.find((item:any) => item.model_profile_id === selectedProfileId);
       const connection = catalog.connections.find((item:any) => item.connection_id === profile?.connection_id);
       if (!connection) throw new Error("当前模型缺少连接配置");
+      const history=(threadRes.payload?.messages as ImageHistoryMessage[]|undefined)?.filter(message=>message.attachments?.length)??[];
+      const visual=Boolean(history.length||images.length);
+      const visionBinding=visual ? visionIdentity(connection,profile) : undefined;
+      if(history.some(message=>message.vision_binding!==visionBinding) || (history.length && (task || resumePlanId)))
+        throw new Error("此会话包含绑定到原模型的图片。请恢复原模型，或新建纯文本会话。");
+      if(visual){
+        const ability=await queryVision(connection,profile);
+        if(ability!=="supported") throw new Error(ability==="unsupported"?"当前模型不支持图片输入，请移除图片或选择支持视觉的模型。":"尚未确认当前模型是否支持图片输入，请先检测模型能力。");
+        const endpoint=new URL(connection.base_url);
+        if(!["127.0.0.1","localhost","[::1]"].includes(endpoint.hostname)){
+          const answer=await dialog.showMessageBox({type:"warning",title:"发送图片给选定模型",message:"本轮会将新图片或该会话已有图片发送到所选模型。",detail:endpoint.origin,
+            buttons:["取消","允许本轮发送"],defaultId:0,cancelId:0});
+          if(answer.response!==1)throw new Error("已取消图片发送");
+        }
+      }
       if(scheduled && (path.relative(scheduled.projectRoot,registeredPath)!=="" ||
         connection.provider_type!=="ollama" || selectedProfileId!==scheduled.run.profile_id ||
         !(await schedulerRequest("active",{id:scheduled.run.run_id})).active)) throw new Error("调度授权已失效");
@@ -2195,7 +2303,8 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           await sendRequest("task.external.reserve", "task.loaded", {
             project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,
           }, {threadId});
-        }, scheduled ? [] : [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()]);
+        }, scheduled ? [] : [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()],undefined,
+        visual?{minImages:images.length+(history.length?1:0)}:undefined);
       await openCodeRuntime.ensureStarted(gateway.configContent, projectPath,Boolean(scheduled));
       entry.controller.signal.throwIfAborted();
       await openCodeRuntime.registerMcpServers(projectPath,nativeMcp.servers);
@@ -2229,13 +2338,14 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         }
       }
       if (!sessionId) {
+        if(history.length)throw new Error("原 OpenCode 视觉上下文不可用。历史图片仍可查看，请新建会话继续。");
         sessionId = await openCodeRuntime.createSession(prompt.slice(0, 80), projectPath, bindingKey, mode, mcpActions);
         newSession = true;
       }
       entry.sessionId = sessionId;
       await openCodeRuntime.selectModel(sessionId, gateway.model);
       entry.controller.signal.throwIfAborted();
-      if(!scheduled) await sendRequest("turn.record_external", "turn.recorded", { project_id:projectId, role: "user", content: prompt }, { threadId });
+      if(!scheduled && !images.length) await sendRequest("turn.record_external", "turn.recorded", { project_id:projectId, role: "user", content: prompt }, { threadId });
       let effectivePrompt = prompt;
       if (newSession && !task) {
         const msgs = Array.isArray((threadRes as any)?.payload?.messages) ? (threadRes as any).payload.messages : [];
@@ -2284,6 +2394,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           provider: "opencode",
           model: gateway?.model.id ?? modelLabel,
           execution_summary: {
+            image_requests: gateway?.usage().imageRequests ?? 0,
             model_steps: modelSteps,
             tool_calls: calls.length,
             tool_duration_ms: calls.reduce((sum,tool)=>sum+(tool.durationMs??0),0),
@@ -2503,7 +2614,21 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       if (bridgeFailed) throw new Error("OpenCode 事件流未连接");
       const messageId = "msg_"+turnId;
       admittedAt = Date.now();
-      await openCodeRuntime.prompt(sessionId, effectivePrompt,{id:messageId});
+      if(images.length){
+        for(const dependency of images)await persistImage(imageDataDir(),dependency.meta,dependency.bytes);
+        await sendRequest("turn.record_external","turn.recorded",{project_id:projectId,role:"user",content:prompt,
+          attachments:images.map(image=>image.meta),vision_binding:visionBinding},{threadId});
+      }
+      entry.controller.signal.throwIfAborted();
+      try {
+        await openCodeRuntime.prompt(sessionId, effectivePrompt,{id:messageId,files:images.map(({meta,bytes},index)=>({
+          uri:`data:${meta.mime};base64,${bytes.toString("base64")}`,name:`picture-${index+1}.${meta.mime==="image/png"?"png":"jpg"}`,
+        }))});
+      } catch(error) {
+        if(images.length && error instanceof SidecarHttpError)throw new Error(`OpenCode 图片附件提交失败（HTTP ${error.status}）`);
+        throw error;
+      }
+      acceptImages();
       const timeoutAt = Date.now() + gateway.durationMs;
       let nextReconcile = Date.now() + 3000;
       let reconnectDeadline = Infinity;
@@ -2605,6 +2730,9 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         const msg = interruptionMessage ?? timeoutMsg ?? bridgeMsg ?? failedMsg;
         end("turn.failed", msg);
         if(partial && !scheduled) await sendRequest("turn.record_external","turn.recorded",{project_id:projectId,role:"assistant",content:msg},{threadId});
+      } else if (visual && !gateway.usage().imageRequests) {
+        entry.outcome="failed";
+        end("turn.failed",gateway.usage().failure??"未确认选定模型实际收到图片，请检查视觉能力与图片格式");
       } else if (!task && !assistant.trim() && !toolCalls.size) {
         entry.outcome="failed";
         end("turn.failed","模型已结束，但未返回正式回复。请检查输出 Token 上限。");
@@ -2627,6 +2755,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      failImages(new Error(message));
       if (entry.cancelled) {
         end("turn.cancelled");
       } else {
@@ -2677,14 +2806,17 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
     }
   })();
   void entry.done.catch(() => {});
+  await imageAdmission;
   return { type: "turn.started", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: startedAt, payload: { engine: "opencode" } };
 }
 
-ipcMain.handle("agent:turn-start", (_event, threadId: string, prompt: string, model?: string, _unified?: boolean, resume?:{run_id:string;confirm_workspace:boolean}) => {
+ipcMain.handle("agent:turn-start", (_event, threadId: string, prompt: string, model?: string, _unified?: boolean, resume?:{run_id:string;confirm_workspace:boolean}, _routing?:unknown, imageInputs?:unknown) => {
   if (resume && (resume.confirm_workspace !== true || typeof resume.run_id !== "string" || !resume.run_id.trim())) {
     throw new Error("请确认已检查当前工作区，并选择要恢复的计划");
   }
-  return startOpenCodeTurn(threadId, prompt, model, undefined, resume?.run_id);
+  const images=unpackImages(imageInputs);
+  if(images.length && resume)throw new Error("恢复旧任务时不能追加图片");
+  return startOpenCodeTurn(threadId, images.length && prompt===""?DEFAULT_IMAGE_PROMPT:prompt, model, undefined, resume?.run_id,undefined,images);
 });
 async function appendOpenCodeTurn(threadId: string, turnId: string, prompt: string, messageId: string) {
   const turn = activeOpenCodeTurns.get(turnId);

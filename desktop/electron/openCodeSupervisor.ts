@@ -1,3 +1,4 @@
+import { imageDataUri, MAX_IMAGES, MAX_TURN_IMAGE_BYTES } from "./visionInput";
 import {buildLocalModelConfig, type LocalModelProfile} from "./openCodeModelConfig";
 import { spawn, ChildProcess } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
@@ -135,13 +136,25 @@ export class OpenCodeSupervisor {
       if (input?.decision !== "once" && input?.decision !== "reject") throw new Error("Invalid permission decision");
       body={decision:input.decision};
     } else if(method==="POST" && session?.[2]==="/prompt") {
-      const input=body as {text?:unknown;delivery?:unknown;id?:unknown;resume?:unknown}|undefined;
+      const input=body as {text?:unknown;delivery?:unknown;id?:unknown;resume?:unknown;files?:unknown}|undefined;
       if(typeof input?.text!=="string" || !input.text.trim() || Buffer.byteLength(input.text)>65536) throw new Error("Invalid prompt request");
       if (input.id !== undefined && (this.options.allowPrompt !== true || typeof input.id !== "string" || !/^msg_[a-zA-Z0-9_-]{1,128}$/.test(input.id))) throw new Error("Invalid message ID");
       if ((input.delivery !== undefined || input.resume !== undefined) && (input.delivery !== "steer" || !input.id || input.resume !== false)) {
         throw new Error("Invalid prompt delivery");
       }
-      body={text:input.text,...(input.id ? {id:input.id} : {}),...(input.delivery ? {delivery:input.delivery,resume:false} : {})};
+      let files;
+      if(input.files!==undefined){
+        if(!managed || input.delivery || !Array.isArray(input.files) || input.files.length<1 || input.files.length>MAX_IMAGES) throw new Error("无效的 OpenCode 图片附件");
+        let total=0;
+        files=input.files.map(file=>{
+          const image=imageDataUri(file?.uri);
+          if(!image || typeof file?.name!=="string" || !/^[a-z0-9-]+\.(?:png|jpg)$/.test(file.name)) throw new Error("无效的 OpenCode 图片附件");
+          total+=image.bytes;
+          return {uri:file.uri,name:file.name};
+        });
+        if(total>MAX_TURN_IMAGE_BYTES) throw new Error("同一条消息的处理后图片不得超过 6 MiB");
+      }
+      body={text:input.text,...(input.id ? {id:input.id} : {}),...(input.delivery ? {delivery:input.delivery,resume:false} : {}),...(files ? {files} : {})};
     } else if(mcpAdmin) {
       if(method==="PUT"){
         const config=(body as {config?:unknown}|undefined)?.config;
@@ -167,6 +180,10 @@ export class OpenCodeSupervisor {
         }
       } finally { await reader.cancel().catch(()=>{}); reader.releaseLock(); }
       return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    }
+    if(method==="POST" && session?.[2]==="/prompt"){
+      await response.body?.cancel();
+      return;
     }
     return response.status===204?undefined:response.json();
   }

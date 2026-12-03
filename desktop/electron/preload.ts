@@ -1,3 +1,4 @@
+import type { ImageMime } from "./visionInput";
 import { contextBridge, ipcRenderer } from "electron";
 
 type AgentEventHandler = (event: unknown) => void;
@@ -186,8 +187,12 @@ contextBridge.exposeInMainWorld("localAgent", {
     ipcRenderer.invoke("agent:plan-request", threadId, operation, payload),
   renameThread: (threadId: string, title: string, projectId?: string) => ipcRenderer.invoke("agent:thread-rename", threadId, title, projectId),
   getThread: (threadId: string) => ipcRenderer.invoke("agent:thread-get", threadId),
-  startTurn: (threadId: string, prompt: string, model?: string, unified?: boolean, resume?:{run_id:string;confirm_workspace:boolean},routing?:{allow_fallback:boolean}) =>
-    ipcRenderer.invoke("agent:turn-start", threadId, prompt, model, unified,resume,routing),
+  visionCapability:(model?:string, refresh=false)=>ipcRenderer.invoke("vision:capability",model,refresh),
+  selectChatImages:()=>ipcRenderer.invoke("vision:select"),
+  validateChatImages:(files:{name:string;bytes:Uint8Array;mime?:ImageMime}[])=>ipcRenderer.invoke("vision:validate",files),
+  chatHistoryImage:(thread:string,id:string)=>ipcRenderer.invoke("vision:history",thread,id),
+  startTurn: (threadId: string, prompt: string, model?: string, unified?: boolean, resume?:{run_id:string;confirm_workspace:boolean},routing?:{allow_fallback:boolean},images?:{name:string;bytes:Uint8Array}[]) =>
+    ipcRenderer.invoke("agent:turn-start", threadId, prompt, model, unified,resume,routing,images),
   appendTurn:(threadId:string,turnId:string,prompt:string,messageId:string)=>
     ipcRenderer.invoke('agent:turn-append',threadId,turnId,prompt,messageId),
   cancelTurn: (turnId: string) => ipcRenderer.invoke("agent:turn-cancel", turnId),

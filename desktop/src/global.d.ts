@@ -267,7 +267,11 @@ declare global {
       getThread: (threadId: string) => Promise<AgentEnvelope>;
       taskRequest: (threadId: string, operation: string, payload?: Record<string, unknown>) => Promise<AgentEnvelope>;
       planRequest: (threadId: string, operation: string, payload?: Record<string, unknown>) => Promise<AgentEnvelope>;
-      startTurn: (threadId: string, prompt: string, model?: string, unified?: boolean, resume?:{run_id:string;confirm_workspace:boolean},routing?:{allow_fallback:boolean}) => Promise<AgentEnvelope>;
+      visionCapability:(model?:string,refresh?:boolean)=>Promise<import("./components/ChatImages").VisionStatus>;
+      selectChatImages:()=>Promise<import("./components/ChatImages").DraftImage[]>;
+      validateChatImages:(files:{name:string;bytes:Uint8Array}[])=>Promise<import("./components/ChatImages").DraftImage[]>;
+      chatHistoryImage:(thread:string,id:string)=>Promise<string>;
+      startTurn: (threadId: string, prompt: string, model?: string, unified?: boolean, resume?:{run_id:string;confirm_workspace:boolean},routing?:{allow_fallback:boolean},images?:import("./components/ChatImages").DraftImage[]) => Promise<AgentEnvelope>;
       appendTurn:(threadId:string,turnId:string,prompt:string,messageId:string)=>Promise<AgentEnvelope>;
       cancelTurn: (turnId: string) => Promise<{ ok: boolean }>;
       onAgentEvent: (handler: (event: AgentEnvelope) => void) => () => void;

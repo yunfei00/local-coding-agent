@@ -7,7 +7,7 @@ type TaskConfig = { roles?: Record<string, { model_profile_id?: string | null }>
 export type OpenCodeProviderConfig = {
   package: string;
   settings: { baseURL: string; apiKey?: string };
-  models: Record<string, { name: string; capabilities?: { tools?: boolean }; limit?: { context?: number; output?: number } }>;
+  models: Record<string, { name: string; capabilities?: { tools?: boolean; input?: string[] }; limit?: { context?: number; output?: number } }>;
 };
 
 export type OpenCodeConfig = {
@@ -150,12 +150,13 @@ export function selectOpenCodeProfile(catalog: ModelCatalog, selection: string |
 export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConfig, credentials: Record<string, string>,
   profileId: string, globalUsage: {api_calls?:number; reserved_tokens?:number} = {},
   reserveOnline?: (inputBytes:number,maxOutput:number)=>Promise<void>,
-  skillDirectories?: readonly string[], mcp?: NativeMcpConfig) {
+  skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: {minImages:number}) {
   const spec = buildOpenCodeConfig({catalog, config, credentials, selectedProfileId:profileId,skillDirectories,mcp});
   const profile = catalog.profiles.find(item => item.model_profile_id === profileId)!;
   const connection = catalog.connections.find(item => item.connection_id === profile.connection_id)!;
   const providerID = sanitizeId(connection.connection_id);
   const provider = spec.providers![providerID];
+  if(vision) provider.models[profile.model_id].capabilities!.input=["text","image"];
   const limits = provider.models[profile.model_id].limit ?? {};
   const maxOutput = limits.output ?? 2048;
   const budget = config.budget ?? {};
@@ -174,7 +175,7 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   if (requests < 1 || (reserveTokens !== undefined && reserveTokens <= maxOutput)) throw new Error("BUDGET_EXHAUSTED：执行预算耗尽");
   const durationMs = Math.min((budget.task_seconds ?? 600) * 1000, 600_000);
   const gateway = await startCompatibleGateway(profile.model_id, {baseUrl:provider.settings.baseURL, apiKey:provider.settings.apiKey}, {
-    requests, reserveTokens, inputBytes:2_000_000, maxOutput, durationMs,
+    requests, reserveTokens, inputBytes:vision ? 18*1024*1024 : 2_000_000, maxOutput, durationMs, vision,
     requestMs:Math.min((budget.request_seconds ?? 120) * 1000,durationMs),
     temperature: profile.temperature ?? undefined, allowTools: profile.tool_mode !== "none",
     reasoningEffort: connection.provider_type === "ollama" && profile.model_id === "qwen3:4b" ? "none" : undefined,

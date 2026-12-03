@@ -1,3 +1,4 @@
+import {ChatImageTile, IMAGE_PROMPT, type DraftImage, type HistoryImage, type VisionStatus} from "./components/ChatImages";
 import {ProjectDiffDialog} from "./components/ProjectDiffDialog";
 import {ProjectSearchDialog} from "./components/ProjectSearchDialog";
 import {FirstRunCard} from './components/FirstRunCard';
@@ -124,11 +125,13 @@ type ChatItem = {
   text: string;
   tool?: ToolView;
   trace?: TurnTrace;
+  images?: (DraftImage|HistoryImage)[];
 };
 
 type StoredMessage = {
   role: "user" | "assistant";
   content: string;
+  attachments?:HistoryImage[];
 };
 
 type ProjectSessionPayload = {
@@ -207,7 +210,8 @@ function historyItems(
   return messages.map((message, index) => ({
     id: "history:" + projectId + ":" + threadId + ":" + index,
     role: message.role === "assistant" ? "agent" : "user",
-    text: message.content
+    text: message.content,
+    images: message.attachments
   }));
 }
 
@@ -289,14 +293,33 @@ function App() {
   const [items, setItems] = useState<ChatItem[]>([]);
   const [input, setInput] = useState("");
   const inputDrafts = useRef(new Map<string, string>());
+  const imageDrafts = useRef(new Map<string,DraftImage[]>());
+  const [draftImages,setDraftImages]=useState<DraftImage[]>([]);
+  const [visionState,setVisionState]=useState<VisionStatus>("unknown");
+  const visionSequence=useRef(0);
+  const activeInputOwner=useRef("");
+  const imageSend=useRef<{thread:string;owner:string;prompt:string;images:DraftImage[]} | null>(null);
   const inputOwner = workspace ? workspace.id + ":" + (activeThread?.id ?? "draft") : "";
-  useLayoutEffect(() => {setInput(inputDrafts.current.get(inputOwner) ?? "");}, [inputOwner]);
+  useLayoutEffect(() => {
+    activeInputOwner.current=inputOwner;
+    setInput(inputDrafts.current.get(inputOwner) ?? "");
+    setDraftImages(imageDrafts.current.get(inputOwner) ?? []);
+  }, [inputOwner]);
   const [runningTurnId, setRunningTurnId] = useState<string | null>(null);
   const [uiError, setUiError] = useState<string | null>(null);
   const [followupNotice,setFollowupNotice]=useState<string | null>(null);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const refreshVision=(force=false)=>{
+    const seq=++visionSequence.current;
+    setVisionState("unknown");
+    if(status.state!=="ready" || !selectedModel)return;
+    void window.localAgent.visionCapability(selectedModel,force).then(result=>{
+      if(seq===visionSequence.current)setVisionState(result);
+    }).catch(()=>{});
+  };
+  useEffect(()=>{refreshVision();},[selectedModel,status.state,settingsOpen]);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [gitOpen, setGitOpen] = useState(false);
@@ -469,6 +492,18 @@ function App() {
       }
       if (["thread.created", "thread.updated", "thread.deleted", "turn.started", "turn.completed", "turn.cancelled", "turn.failed"].includes(event.type)) {
         void window.localAgent.listProjects().then(list => setProjects(readProjectList(list))).catch(cause => setUiError(String(cause)));
+      }
+      const pendingImage=imageSend.current;
+      if(pendingImage && pendingImage.thread===event.thread_id && ["turn.completed","turn.cancelled","turn.failed"].includes(event.type)){
+        imageSend.current=null;
+        if(event.type!=="turn.completed" && !imageDrafts.current.get(pendingImage.owner)?.length){
+          imageDrafts.current.set(pendingImage.owner,pendingImage.images);
+          if(!inputDrafts.current.get(pendingImage.owner))inputDrafts.current.set(pendingImage.owner,pendingImage.prompt);
+          if(activeInputOwner.current===pendingImage.owner){
+            setDraftImages(pendingImage.images);
+            setInput(previous=>previous||pendingImage.prompt);
+          }
+        }
       }
       if (
         event.type === "project.opened" ||
@@ -1413,15 +1448,41 @@ function App() {
     }
   };
 
+  const replaceImages=(images:DraftImage[],owner=inputOwner)=>{
+    if(images.length)imageDrafts.current.set(owner,images);
+    else imageDrafts.current.delete(owner);
+    if(activeInputOwner.current===owner)setDraftImages(images);
+  };
+  const addImages=async(load:()=>Promise<DraftImage[]>)=>{
+    const owner=inputOwner;
+    if(!owner || sendingRef.current)return;
+    try{
+      const added=await load();
+      const images=[...(imageDrafts.current.get(owner)??[]),...added];
+      if(images.length>4 || images.reduce((bytes,image)=>bytes+image.bytes.length,0)>6*1024*1024)
+        throw new Error("每条消息最多四张图片，处理后合计不得超过 6 MiB");
+      replaceImages(images,owner);
+    }catch(error){setUiError(String(error));}
+  };
+  const addImageFiles=(files:File[])=>addImages(async()=>{
+    if(files.some(file=>file.size>10*1024*1024) || files.length>4 || files.reduce((bytes,file)=>bytes+file.size,0)>20*1024*1024)
+      throw new Error("最多四张，单张原图不得超过 10 MiB，合计不得超过 20 MiB");
+    return window.localAgent.validateChatImages(await Promise.all(files.map(async file=>({
+      name:file.name||"clipboard.png",bytes:new Uint8Array(await file.arrayBuffer()),
+    }))));
+  });
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const prompt = input.trim();
+    const attached=draftImages;
+    const original=input.trim();
+    const prompt = original || (attached.length ? IMAGE_PROMPT : "");
     if (
       !workspace ||
       !prompt ||
       historyBusy ||
       !providerReady
       || sendingRef.current
+      || Boolean(attached.length && (visionState!=="supported" || runningTurnId || conversationTasks.active))
     ) {
       return;
     }
@@ -1436,7 +1497,8 @@ function App() {
     let boundThread = activeThread;
     try {
       boundThread = await ensureConversation(prompt);
-      setItems(current => [...current, {id:userItemId, role:"user", text:prompt}]);
+      const owner=workspace.id+":"+boundThread.id;
+      setItems(current => [...current, {id:userItemId, role:"user", text:prompt,images:attached}]);
       if(appending){
         const retry=followupRetryRef.current;
         const id=retry?.owner===inputOwner && retry.prompt===prompt ? retry.id : crypto.randomUUID();
@@ -1446,12 +1508,18 @@ function App() {
         else await window.localAgent.appendTurn(boundThread.id,runningTurnId!,prompt,id);
         followupRetryRef.current=undefined;
       }else{
-        await window.localAgent.startTurn(boundThread.id,prompt,selectedModel,true);
+        if(attached.length){
+          imageSend.current={thread:boundThread.id,owner,prompt:original,images:attached};
+          replaceImages([],inputOwner);
+        }
+        await window.localAgent.startTurn(boundThread.id,prompt,selectedModel,true,undefined,undefined,attached.length?attached:undefined);
       }
-      setInput(current => current.trim() === prompt ? "" : current);
+      setInput(current => current.trim() === original ? "" : current);
     } catch (error) {
-      inputDrafts.current.set(workspace.id + ":" + (boundThread?.id ?? "draft"), prompt);
-      setInput(current => current || prompt);
+      const owner=workspace.id + ":" + (boundThread?.id ?? "draft");
+      inputDrafts.current.set(owner, original);
+      setInput(current => current || original);
+      if(attached.length){imageSend.current=null;replaceImages(attached,owner);}
       setUiError(String(error));
       if(appending)setFollowupNotice(null);
       else setRunningTurnId(null);
@@ -1699,6 +1767,8 @@ function App() {
                   <div key={item.id} className={"message " + item.role}>
                     <div className="message-role">{item.role}</div>
                     <MessageContent text={item.text} markdown={item.role === "agent"} />
+                    {item.images?.length?<div className="chat-image-list">{item.images.map((image,index)=>
+                      <ChatImageTile key={"id" in image?image.id:index} image={image} thread={activeThread?.id}/>)}</div>:null}
                   </div>
                 )
               )}
@@ -1803,7 +1873,9 @@ function App() {
           {diagnosticsOpen ? <DiagnosticsPanel threadId={activeThread?.id} onClose={() => setDiagnosticsOpen(false)} /> : null}
         </div>
 
-        <form className="composer" onSubmit={submit}>
+        <form className="composer" onSubmit={submit}
+          onDragOver={event=>{if(event.dataTransfer.types.includes("Files"))event.preventDefault();}}
+          onDrop={event=>{const files=Array.from(event.dataTransfer.files);if(files.length){event.preventDefault();void addImageFiles(files);}}}>
           {status.state === "error" || status.state === "stopped" ? <div className="error-banner" role="alert">
             <div>{status.failure ? status.failure.stage + "失败 · " + status.failure.code : "本地数据服务未就绪"}
               {status.failure?.exitCode != null ? " · 退出代码 " + status.failure.exitCode : ""}
@@ -1818,8 +1890,21 @@ function App() {
           </div> : null}
           {uiError ? <div className="error-banner">{uiError}</div> : null}
           {followupNotice?<div className="composer-hints" role="status">{followupNotice}</div>:null}
+          {draftImages.length>0?<section className="composer-images" aria-label="待发送图片">
+            <div className="chat-image-list">{draftImages.map((image,index)=><ChatImageTile key={index} image={image}
+              onRemove={()=>replaceImages(draftImages.filter((_item,itemIndex)=>itemIndex!==index))}/>)}</div>
+            <span>{draftImages.length} 张 · {(draftImages.reduce((size,image)=>size+image.bytes.length,0)/1024).toFixed(0)} KiB</span>
+            <button type="button" onClick={()=>replaceImages([])}>清除所有图片</button>
+            {visionState!=="supported"&&<p role="status">{visionState==="unsupported"?
+              "当前模型不支持图片输入，请移除图片或选择支持视觉的模型。":
+              "尚未确认当前模型是否支持图片输入，请先检测模型能力。"}</p>}
+          </section>:null}
           <textarea
             value={input}
+            onPaste={event=>{
+              const images=Array.from(event.clipboardData.files).filter(file=>file.type.startsWith("image/") || /\.(?:png|jpg|jpeg)$/i.test(file.name));
+              if(images.length){event.preventDefault();void addImageFiles(images);}
+            }}
             onChange={(event) => {setInput(event.target.value); inputDrafts.current.set(inputOwner, event.target.value);}}
             onKeyDown={(event) => {
               if (
@@ -1846,6 +1931,10 @@ function App() {
           />
           <div className="composer-row">
             <div className="model-controls">
+              <button type="button" disabled={!workspace||status.state!=="ready"} onClick={()=>void addImages(window.localAgent.selectChatImages)}>添加图片</button>
+              {visionState==="supported" ? <span className="composer-hints">支持图片识别</span> :
+                <button type="button" onClick={()=>{refreshVision(true); if(visionState==="unknown" && selectedModel) setSettingsOpen(true);}}
+                  disabled={!selectedModel || status.state!=="ready"}>检测图片能力</button>}
 
               <select
                 className={
@@ -1899,7 +1988,7 @@ function App() {
             </div>
             {runningTurnId || conversationTasks.active ? (
               <>
-              <button type="submit" className="followup-send-button" disabled={!input.trim() || status.state!=='ready' || !providerReady}>追加需求</button>
+              <button type="submit" className="followup-send-button" disabled={!input.trim() || !!draftImages.length || status.state!=='ready' || !providerReady}>追加需求</button>
               <button
                 type="button"
                 className="stop-button"
@@ -1914,7 +2003,8 @@ function App() {
                 className="send-button"
                 disabled={
                   !workspace ||
-                  !input.trim() ||
+                  (!input.trim() && !draftImages.length) ||
+                  (draftImages.length>0 && visionState!=="supported") ||
                   status.state !== "ready" ||
                   !providerReady
                 }

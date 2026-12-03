@@ -1684,6 +1684,29 @@ class AgentServer:
                                       request_id=request_id, thread_id=thread_id)
             return
 
+        if message_type == "vision.thread":
+            thread_id = str(payload.get("thread_id") or "")
+            project = self.projects.get(payload.get("project_id") or "")
+            thread = project.state.get_thread(thread_id) if project else None
+            if not self.data_service or not project or not thread:
+                await self.send_error(ws, "THREAD_NOT_FOUND", "Conversation does not belong to the selected project.", request_id=request_id)
+                return
+            has_images = any(message.get("attachments") for message in project.state.get_messages(thread_id))
+            await ws.send_json(envelope("vision.thread.loaded", {"has_images":has_images,"project_path":str(project.workspace.root)},request_id=request_id))
+            return
+
+        if message_type == "vision.history":
+            project = self.projects.active
+            thread_id = str(payload.get("thread_id") or "")
+            if not self.data_service or not project or project.active_thread_id != thread_id:
+                await self.send_error(ws, "THREAD_NOT_FOUND", "Image does not belong to the active conversation.", request_id=request_id)
+                return
+            identifier = payload.get("id")
+            attachment = next((item for message in project.state.get_messages(thread_id)
+                               for item in message.get("attachments", []) if item["id"] == identifier), None)
+            await ws.send_json(envelope("vision.history.loaded", {"attachment":attachment},request_id=request_id))
+            return
+
         if message_type == "thread.get":
             thread_id = str(payload.get("thread_id") or data.get("thread_id") or "")
             project = self.projects.active
@@ -1743,7 +1766,14 @@ class AgentServer:
             if role not in {"user", "assistant"} or not isinstance(content, str) or len(content) > 200000:
                 await self.send_error(ws, "INVALID_MESSAGE", "Invalid external message.", request_id=request_id, thread_id=thread_id)
                 return
-            project.state.append_message(thread_id, role=role, content=content)
+            attachments = payload.get("attachments")
+            binding = payload.get("vision_binding")
+            if attachments is not None:
+                from agent.persistence.message_images import valid_image_references
+                if role != "user" or not valid_image_references(attachments, binding):
+                    await self.send_error(ws, "INVALID_IMAGE_REFERENCE", "Invalid image references.", request_id=request_id, thread_id=thread_id)
+                    return
+            project.state.append_message(thread_id, role=role, content=content, attachments=attachments, vision_binding=binding)
             await ws.send_json(envelope("turn.recorded", {"role": role}, request_id=request_id, thread_id=thread_id))
             return
 
