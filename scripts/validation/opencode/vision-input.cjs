@@ -5,6 +5,7 @@ const path=require("node:path");
 const http=require("node:http");
 const {execFileSync}=require("node:child_process");
 const {_electron}=require("../../../desktop/node_modules/playwright-core");
+const {launchPortable}=require("./portable-electron.cjs");
 const root=path.resolve(__dirname,"../../..");
 const live=process.argv.includes("--live");
 const executable=process.argv.find(arg=>arg.startsWith("--exe="))?.slice(6);
@@ -30,6 +31,8 @@ fixture=import_module("vision-preflight").fixture
 result=[]
 for filename, color, shape in zip(sys.argv[1:],["blue","red"],["rectangle","ellipse"]):
     code, pixels=fixture(color,shape)
+    while code in result:
+        code, pixels=fixture(color,shape)
     result.append(code)
     if filename.endswith(".jpg"):
         Image.open(io.BytesIO(pixels)).save(filename,format="JPEG",quality=97)
@@ -109,9 +112,17 @@ async function until(fn,timeout=30000){
   throw Error("Timed out waiting for the vision acceptance condition");
 }
 async function launch(){
-  app=await _electron.launch(executable?{executablePath:path.resolve(executable),env,timeout:60000}:
+  app=executable && /-Portable\.exe$/i.test(executable)?await launchPortable(path.resolve(executable),env):
+    await _electron.launch(executable?{executablePath:path.resolve(executable),env,timeout:60000}:
     {executablePath:require("../../../desktop/node_modules/electron"),args:[path.join(root,"desktop")],env,timeout:60000});
   page=await app.firstWindow();
+  if(executable){
+    const info=await app.evaluate(({app})=>({version:app.getVersion(),packaged:app.isPackaged,portable:Boolean(process.env.PORTABLE_EXECUTABLE_DIR)}));
+    assert.equal(info.version,"2.3.0");
+    assert.equal(info.packaged,true);
+    if(/-Portable\.exe$/i.test(executable))assert.equal(info.portable,true);
+    report.evidence.package=info;
+  }
   await until(async()=> (await page.evaluate(()=>window.localAgent.getAgentStatus())).state==="ready");
   await page.evaluate(()=>{
     window.visionEvents=[];
@@ -206,6 +217,7 @@ async function main(){
     }else assert(reply.includes("模拟视觉响应"));
   });
   assert(first.some(item=>(item.stats?.image_requests??0)>0));
+  assert(first.some(item=>item.type==="turn.delta"),"No streamed product response");
   assert.equal(await page.locator(".message.user .chat-image-list img").count(),2);
   const second=await send("Repeat only the digits from the first image that I sent. Do not use tools.",reply=>{
     if(live)assert(reply.includes(codes[0]),reply);
@@ -216,6 +228,7 @@ async function main(){
     report.evidence.model="gemma4:31b";
     report.evidence.endpoint="http://127.0.0.1:11435";
     report.evidence.image_requests=[first,second].map(turn=>Math.max(...turn.map(item=>item.stats?.image_requests??0)));
+    report.evidence.stream_events=[first,second].map(turn=>turn.filter(item=>item.type==="turn.delta").length);
     report.evidence.V04=true;
   }else{
     assert.deepEqual(report.requests.slice(-2).map(request=>[request.model,request.images,request.validPixels,request.stream]),
