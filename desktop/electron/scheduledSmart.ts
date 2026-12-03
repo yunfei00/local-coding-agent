@@ -9,6 +9,7 @@ const MAX_READ_FILES=40;
 const MAX_FILE_BYTES=256_000;
 
 export async function scheduledFiles(root:string, entries:string[]) {
+  root=await realpath(root);
   const files=new Set<string>();
   const queue=[...entries];
   let examined=0;
@@ -40,6 +41,7 @@ export async function scheduledGitEvidence(root:string,signal:AbortSignal) {
 }
 
 export async function saveScheduledReport(root:string,dir:string,runId:string,body:string,signal:AbortSignal) {
+  root=await realpath(root);
   if (!/^[a-f0-9]{32}$/.test(runId) || !isScopedResource(root,dir)) throw new Error("报告目录不可用");
   const target=path.resolve(root,dir,`scheduled-${runId}.md`);
   if(!isScopedResource(root,target) || path.relative(path.dirname(target),await realpath(path.dirname(target))))
