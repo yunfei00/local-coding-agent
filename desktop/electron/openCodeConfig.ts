@@ -1,4 +1,5 @@
 import type {NativeMcpConfig} from "./openCodeMcpConfig";
+import {MAX_IMAGE_BYTES,MAX_SIDE} from "./visionInput";
 type Connection = { connection_id: string; display_name: string; provider_type: "ollama" | "openai_compatible"; base_url: string; credential_reference: string | null; enabled: boolean };
 type ModelProfile = { model_profile_id: string; connection_id: string; model_id: string; display_name: string; context_window?: number | null; max_output_tokens?: number | null; temperature?: number | null; tool_mode?: string; supports_vision?: boolean };
 type ModelCatalog = { connections: Connection[]; profiles: ModelProfile[] };
@@ -18,6 +19,7 @@ export type OpenCodeConfig = {
   model?: string;
   skills?: string[];
   mcp?: NativeMcpConfig;
+  media?:{image:{auto_resize:boolean;max_width:number;max_height:number;max_base64_bytes:number}};
 };
 
 export function buildOpenCodeConfig(options: {
@@ -156,7 +158,12 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   const connection = catalog.connections.find(item => item.connection_id === profile.connection_id)!;
   const providerID = sanitizeId(connection.connection_id);
   const provider = spec.providers![providerID];
-  if(vision) provider.models[profile.model_id].capabilities!.input=["text","image"];
+  if(vision) {
+    provider.models[profile.model_id].capabilities!.input=["text","image"];
+    // Electron already normalized the exact payload shown in the preview.
+    // Keep native size checks, while avoiding the pinned Windows Photon resize path.
+    spec.media={image:{auto_resize:false,max_width:MAX_SIDE,max_height:MAX_SIDE,max_base64_bytes:Math.ceil(MAX_IMAGE_BYTES/3)*4}};
+  }
   const limits = provider.models[profile.model_id].limit ?? {};
   const maxOutput = limits.output ?? 2048;
   const budget = config.budget ?? {};

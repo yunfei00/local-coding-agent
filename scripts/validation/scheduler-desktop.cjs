@@ -147,6 +147,7 @@ async function run() {
       if(v240){
         fs.mkdirSync(path.join(project,"reports"));
         fs.writeFileSync(path.join(project,"second.txt"),"SECOND_"+marker);
+        fs.copyFileSync(path.join(root,"manual-fixtures","v2.4.0-scheduler","receipt.py"),path.join(project,"receipt.py"));
         await page.getByLabel("Chat model",{exact:true}).selectOption("profile:"+profileId);
         await page.locator(".composer textarea").fill("每隔半小时重复运行这个脚本");
         await page.locator(".send-button").click();
@@ -158,10 +159,10 @@ async function run() {
         const modal=page.getByRole("dialog",{name:"任务中心"});
         assert.equal(await modal.locator('select:has(option[value="program"]):has(option[value="smart"]):not(:has(option[value="all"]))').inputValue(),"program");
         assert.equal(await modal.getByLabel("间隔（分钟）").inputValue(),"30");
-        await modal.getByLabel("启用",{exact:true}).uncheck();
-        await modal.getByLabel("程序或脚本").fill("missing.py");
-        await modal.getByRole("button",{name:"保存任务"}).click();
-        await until(async()=> (await call("list")).tasks.find(task=>task.kind==="program"&&!task.enabled&&task.source_thread_id));
+        await modal.getByLabel("程序或脚本").fill("receipt.py");
+        await modal.getByLabel("指定解释器").fill(python);
+        await modal.getByRole("button",{name:"授权并保存"}).click();
+        await until(async()=> (await call("list")).tasks.find(task=>task.kind==="program"&&task.enabled&&task.authorized&&task.source_thread_id));
         await modal.getByRole("button",{name:"Close dialog"}).click();
         report.evidence.T11=true;
         options=draft({...options,title:"真实 31B 多文件报告",body:"Read both approved files, then put both contents in the final report. Do not use tools besides read.",

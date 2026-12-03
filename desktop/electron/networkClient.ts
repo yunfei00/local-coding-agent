@@ -13,11 +13,11 @@ import {defaultNetworkSettings,loopback,privateHost,parseNetworkSettings,selectN
 const exec=promisify(execFile);
 const bodyStream=(stream:Readable)=>Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>;
 
-async function systemProxy() {
+export async function systemProxy(key="HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings") {
   if(process.platform!=="win32")return undefined;
   const registry=path.join(process.env.SystemRoot||"C:\\Windows","System32","reg.exe");
   try{
-    const {stdout}=await exec(registry,["query","HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
+    const {stdout}=await exec(registry,["query",key],
       {windowsHide:true,timeout:3000,maxBuffer:64_000});
     const value=(name:string)=>new RegExp("^\\s*"+name+"\\s+REG_\\w+\\s+(.*?)\\s*$","mi").exec(stdout)?.[1]??"";
     return {enabled:Number(value("ProxyEnable"))===1,server:value("ProxyServer"),bypass:value("ProxyOverride")};
@@ -57,7 +57,7 @@ export class NetworkClient {
   private saving?:Promise<unknown>;
   private windows?:Awaited<ReturnType<typeof systemProxy>>;
   private queried=0;
-  constructor(private readonly directory:string){}
+  constructor(private readonly directory:string,private readonly readSystemProxy:()=>ReturnType<typeof systemProxy>=systemProxy){}
 
   private async load(){
     const file=path.join(this.directory,"network-settings.json");
@@ -119,7 +119,7 @@ export class NetworkClient {
     }
     const settings=this.settings;
     if((settings.mode==="auto"||settings.mode==="system")&&Date.now()-this.queried>=3000){
-      this.windows=await systemProxy();
+      this.windows=await this.readSystemProxy();
       this.queried=Date.now();
     }
     return {route:selectNetworkRoute(url,scope,settings,process.env,this.windows,ollama),settings};
@@ -166,6 +166,7 @@ export class NetworkClient {
     if(proxy && (settings.auth==="ntlm" || settings.auth==="auto" && process.platform==="win32" && !proxy.username && !this.password)){
       if(process.platform!=="win32")throw new Error("NTLM 集成认证需要 Windows");
       if(customCa)throw new Error("NTLM 使用 Windows 系统 CA，请将获准 CA 安装到系统信任库");
+      if(url.hostname===proxy.hostname)throw new Error("NTLM 代理主机不能同时作为此请求的目标");
       return this.windowsRequest(url,init,headers,proxy,settings);
     }
     const timeout=settings.connectSeconds*1000;

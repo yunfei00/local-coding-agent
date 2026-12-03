@@ -18,6 +18,8 @@ let managedSkills: SkillLibrary | undefined;
 function skillLibrary(){ return managedSkills ??= new SkillLibrary(path.join(process.env.LCA_DATA_DIR || app.getPath("userData"),"managed-skills")); }
 import { EngineEventBridge } from "./engineEventBridge";
 import { OpenCodeAdapter } from "./engineAdapter";
+import { OpenCodeSupervisor } from "./openCodeSupervisor";
+import { OpenCodeChat } from "./openCodeChat";
 import { mkdtemp, readFile, realpath, stat, rm } from "node:fs/promises";
 import { SidecarHttpError } from "./openCodeSupervisor";
 import { OpenCodeRuntime } from "./openCodeRuntime";
@@ -1271,7 +1273,7 @@ async function showScheduledReminder(run:ScheduledRun,signal:AbortSignal):Promis
 
 const schedulerRunner = new SchedulerRunner({
   ready:()=>agentStatus.state==="ready",
-  smartAvailable:()=>!activeOpenCodeTurns.size && !preparingOpenCodeTask && !quitInProgress &&
+  smartAvailable:()=>!activeOpenCodeTurns.size && !preparingOpenCodeTask && !schedulerDraftController && !quitInProgress &&
     !existsSync(path.join(process.env.LCA_DATA_DIR||app.getPath("userData"),"engine-execution.lock")),
   busyProjects:()=>[...new Set([...activeOpenCodeTurns.values()].flatMap(turn=>turn.projectId?[turn.projectId]:[]))],
   proxyEnvironment:()=>network().scriptEnvironment(),
@@ -1287,6 +1289,61 @@ const schedulerRunner = new SchedulerRunner({
 
 type ScheduledTurn = {run:ScheduledRun; signal:AbortSignal; projectRoot:string; files:string[]; complete:(result:ScheduledResult)=>void};
 let schedulerDraftController: AbortController | undefined;
+
+async function runOnlineScheduleDraft(
+  catalog:Parameters<typeof startOpenCodeModel>[0],config:Parameters<typeof startOpenCodeModel>[1],
+  profileId:string,project:string,thread:string,temp:string,prompt:string,signal:AbortSignal,onText:(text:string)=>void,
+  usage:Parameters<typeof startOpenCodeModel>[4],
+){
+  if(!project||!thread)throw new Error("在线草稿需要关联聊天会话");
+  const selected=installedRuntimeUpdater().current();
+  const profile=catalog.profiles.find(item=>item.model_profile_id===profileId);
+  if(!profile)throw new Error("草稿模型不可用");
+  const turnId="turn_"+randomUUID().replace(/-/g,"");
+  const release=await acquireEngineLease(process.env.LCA_DATA_DIR||app.getPath("userData"));
+  const supervisor=new OpenCodeSupervisor();
+  let gateway:Awaited<ReturnType<typeof startOpenCodeModel>>|undefined;
+  try {
+    const choices={...catalog,profiles:catalog.profiles.map(item=>item===profile?
+      {...item,max_output_tokens:Math.min(item.max_output_tokens??1024,1024),tool_mode:"none"}:item)};
+    const limits={...config,budget:{...config.budget,api_calls:Math.min(config.budget?.api_calls??0,1),
+      task_seconds:Math.min(config.budget?.task_seconds??240,240)}};
+    const credentials={...readModelCredentials(),"legacy-openai":currentOpenAIKey()??""};
+    gateway=await startOpenCodeModel(choices,limits,credentials,profileId,usage,
+      async(input_bytes,max_output)=>{
+        signal.throwIfAborted();
+        await sendRequest("task.external.reserve","task.loaded",{project_id:project,turn_id:turnId,
+          profile_id:profileId,input_bytes,max_output},{threadId:thread});
+      },[],undefined,undefined,network().fetchFor("models"));
+    await supervisor.start(selected.binary,temp,{configContent:gateway.configContent,allowPrompt:true,cwd:temp,
+      binarySha256:selected.sha256,expectedVersion:[selected.version,selected.version.replace(/^v/,""),"opencode "+selected.version]});
+    const adapter=new OpenCodeAdapter((route,method,body)=>supervisor.request(route,method,body));
+    const id=await adapter.create(temp,"Schedule draft");
+    await supervisor.request("/api/session/"+encodeURIComponent(id)+"/model","POST",{model:gateway.model});
+    const result=await new OpenCodeChat(supervisor).run(id,prompt,onText,signal);
+    return {...result,usage:gateway.usage()};
+  } finally {
+    try {await gateway?.close();} finally {await supervisor.stop();}
+    await release();
+  }
+}
+
+async function buildScriptDraft(payload:Record<string,unknown>) {
+  const {projects}=await schedulerRequest("list");
+  const workspace=(projects as Array<{id:string;path:string}>).find(item=>item.id===payload.project_id);
+  const file=payload.file;
+  if(!workspace||typeof file!=="string"||!isScopedResource(workspace.path,file))throw new Error("脚本必须在当前工程内");
+  const absolute=path.resolve(workspace.path,file);
+  const info=await stat(absolute);
+  if(!info.isFile()||path.relative(absolute,await realpath(absolute)))throw new Error("脚本不可用");
+  const runtime:Record<string,string>={".py":"python",".ps1":"powershell",".cmd":"cmd",".bat":"cmd",
+    ".exe":"exe",".sh":"bash",".js":"node",".mjs":"node",".cjs":"node"};
+  const selected=runtime[path.extname(absolute).toLowerCase()];
+  if(!selected)throw new Error("不支持此脚本格式");
+  return {title:path.basename(absolute),body:"运行工程脚本 "+path.basename(absolute),kind:"program",
+    source_thread_id:payload.source_thread_id,project_id:workspace.id,
+    options:{runtime:selected,program:path.basename(absolute),cwd:path.relative(workspace.path,path.dirname(absolute))||"."}};
+}
 
 async function buildScheduledDraft(payload:Record<string,unknown>) {
   const text=typeof payload.text==="string"?payload.text.trim():"";
@@ -1310,20 +1367,23 @@ async function buildScheduledDraft(payload:Record<string,unknown>) {
     const catalogResult=(await sendRequest("task.catalog.get","task.loaded")).payload;
     const catalog=catalogResult?.catalog as Parameters<typeof selectOpenCodeProfile>[0];
     const profileId=selectOpenCodeProfile(catalog,payload.profile_id,catalogResult?.chat_default,catalogResult?.config as Parameters<typeof selectOpenCodeProfile>[3]);
-    const saved=await schedulerRequest("local_profile",{profile_id:profileId});
-    const profile=saved.profile as {model_id:string;context_window?:number;max_output_tokens?:number};
-    const base=new URL(String(saved.base_url));
     temp=await mkdtemp(path.join(parent,"lca-scheduler-draft-"));
     let answer="";
-    const result=await runLocalChat({binary,root:temp,dataDir:process.env.LCA_DATA_DIR||app.getPath("userData"),
+    const prompt=[
+      "Return only JSON with title, body, kind (reminder, program, smart), and rule.",
+      "rule.type must be daily, weekdays, weekly or interval. daily/weekdays/weekly use HH:mm time; weekly also needs days (Monday=0); interval has minutes.",
+      "Only propose a draft. Do not use tools or invent a program, working directory or authorization. Request: "+text,
+    ].join("\n");
+    const onText=(delta:string)=>{if(answer.length+delta.length<=8000)answer+=delta;};
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(240000)]);
+    const profile=catalog.profiles.find(item=>item.model_profile_id===profileId)!;
+    const connection=catalog.connections.find(item=>item.connection_id===profile.connection_id)!;
+    const base=new URL(connection.base_url);
+    const result=connection.provider_type==="ollama"?await runLocalChat({binary,root:temp,dataDir:process.env.LCA_DATA_DIR||app.getPath("userData"),
       profile:{model:profile.model_id,context:profile.context_window??8192,maxOutput:Math.min(profile.max_output_tokens??512,512)},
-      ollamaPort:Number(base.port|| (base.protocol==="https:"?443:80)),ollamaBaseUrl:base.toString(),
-      prompt:[
-        "Return only JSON with title, body, kind (reminder, program, smart), and rule.",
-        "rule.type must be daily, weekdays, weekly or interval. daily/weekdays/weekly use HH:mm time; weekly also needs days (Monday=0); interval has minutes.",
-        "Only propose a draft. Do not use tools or invent a program, working directory or authorization. Request: "+text,
-      ].join("\n"),
-    },delta=>{if(answer.length+delta.length<=8000)answer+=delta;},AbortSignal.any([controller.signal,AbortSignal.timeout(240000)]));
+      ollamaPort:Number(base.port||(base.protocol==="https:"?443:80)),ollamaBaseUrl:base.toString(),prompt,
+    },onText,signal):await runOnlineScheduleDraft(catalog,(catalogResult?.config??{}) as Parameters<typeof startOpenCodeModel>[1],
+      profileId,project??"",source??"",temp,prompt,signal,onText,catalogResult?.global_usage as Parameters<typeof startOpenCodeModel>[4]);
     if(result.outcome!=="succeeded") throw new Error("草稿模型未完成");
     const value=JSON.parse(answer.trim().replace(/^```(?:json)?\s*|\s*```$/g,""));
     if(!value||Object.keys(value).sort().join(",")!=="body,kind,rule,title"||
@@ -1336,7 +1396,14 @@ async function buildScheduledDraft(payload:Record<string,unknown>) {
     const task={title:value.title,body:value.body,kind:value.kind,zone,rule,source_thread_id:source,
       project_id:project,profile_id:value.kind==="smart"?profileId:undefined};
     const preview=await schedulerRequest("preview",{task});
-    return {task:{...task,next_run_at:preview.next_run_at},model_requests:result.usage.upstreamRequests};
+    let options:Awaited<ReturnType<typeof buildScriptDraft>>["options"]|undefined;
+    if(value.kind==="program"&&project&&Array.isArray(payload.script_candidates)){
+      const candidates=[...new Set(payload.script_candidates.filter(file=>typeof file==="string"&&file.length<1024))].slice(0,5);
+      const verified=(await Promise.allSettled(candidates.map(file=>buildScriptDraft({file,project_id:project,source_thread_id:source}))))
+        .flatMap(item=>item.status==="fulfilled"?[item.value.options]:[]);
+      if(verified.length===1)options=verified[0];
+    }
+    return {task:{...task,next_run_at:preview.next_run_at,options},model_requests:result.usage.upstreamRequests};
   }catch {throw new Error("未能生成已验证的草稿，仍可手工编辑任务");}
   finally {
     schedulerDraftController=undefined;
@@ -1396,22 +1463,7 @@ async function executeScheduledSmart(run:ScheduledRun,signal:AbortSignal):Promis
 
 ipcMain.handle("scheduler:action", async (_event, operation:string, payload:Record<string,unknown>={}) => {
   if(operation==="draft")return buildScheduledDraft(payload);
-  if(operation==="script_draft"){
-    const {projects}=await schedulerRequest("list");
-    const workspace=(projects as Array<{id:string;path:string}>).find(item=>item.id===payload.project_id);
-    const file=payload.file;
-    if(!workspace||typeof file!=="string"||!isScopedResource(workspace.path,file))throw new Error("脚本必须在当前工程内");
-    const absolute=path.resolve(workspace.path,file);
-    const info=await stat(absolute);
-    if(!info.isFile()||path.relative(absolute,await realpath(absolute)))throw new Error("脚本不可用");
-    const runtime:Record<string,string>={".py":"python",".ps1":"powershell",".cmd":"cmd",".bat":"cmd",
-      ".exe":"exe",".sh":"bash",".js":"node",".mjs":"node",".cjs":"node"};
-    const selected=runtime[path.extname(absolute).toLowerCase()];
-    if(!selected)throw new Error("不支持此脚本格式");
-    return {task:{title:path.basename(absolute),body:"运行工程脚本 "+path.basename(absolute),kind:"program",
-      source_thread_id:payload.source_thread_id,project_id:workspace.id,
-      options:{runtime:selected,program:path.basename(absolute),cwd:path.relative(workspace.path,path.dirname(absolute))||"."}}};
-  }
+  if(operation==="script_draft")return {task:await buildScriptDraft(payload)};
   if (operation === "login") {
     if(!schedulerLoginSupported()||typeof payload.value!=="boolean") throw new Error("登录自启仅供 Windows 安装版使用");
     app.setLoginItemSettings({...schedulerLogin,openAtLogin:payload.value,enabled:payload.value});
@@ -2459,7 +2511,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           }, {threadId});
         }, scheduled && !allowedSkillIds.size ? [] : [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()],undefined,
         visual?{minImages:expectedImages.length}:undefined,network().fetchFor("models",connection.provider_type==="ollama"));
-      await openCodeRuntime.ensureStarted(gateway.configContent, projectPath,Boolean(scheduled));
+      await openCodeRuntime.ensureStarted(gateway.configContent, projectPath,Boolean(scheduled),visual);
       entry.controller.signal.throwIfAborted();
       await openCodeRuntime.registerMcpServers(projectPath,nativeMcp.servers);
       const expected=new Set(Object.keys(nativeMcp.servers));
@@ -2518,7 +2570,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       if (lastMessage?.role === "assistant" && String(lastMessage.content).startsWith("部分完成（未验收）")) {
         effectivePrompt += "\n上一轮的部分操作已完成。先读取现有工程状态和差异，再继续未完成的步骤。保留已有文件，避免重放已成功的操作，按实际结果验证。";
       }
-      const bridge = openCodeRuntime.bridge(0);
+      const bridge = openCodeRuntime.bridge(0,visual);
       let streamReady!: () => void;
       const ready = new Promise<void>(resolve => { streamReady = resolve; });
       let finished = false;
@@ -2787,7 +2839,8 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       }
       acceptImages();
       const timeoutAt = Date.now() + gateway.durationMs;
-      let nextReconcile = Date.now() + 3000;
+      const reconcileInterval=visual?15000:5000;
+      let nextReconcile = Date.now() + (visual?reconcileInterval:3000);
       let reconnectDeadline = Infinity;
       let durableCompletion: ReturnType<typeof recoverCompletedExchange>;
       const recover = async () => {
@@ -2799,10 +2852,13 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         } catch { return undefined; }
       };
       while (!finished && Date.now() < timeoutAt && !entry.controller.signal.aborted) {
-        if (bridgeFailed && reconnectDeadline === Infinity) reconnectDeadline = Date.now() + 10000;
+        if (bridgeFailed && reconnectDeadline === Infinity) {
+          reconnectDeadline=Date.now()+10000;
+          nextReconcile=Date.now();
+        }
         if (Date.now() >= reconnectDeadline) break;
         if (Date.now() >= nextReconcile && timeoutAt - Date.now() > 1000) {
-          nextReconcile = Date.now() + 5000;
+          nextReconcile = Date.now() + (bridgeFailed?3000:reconcileInterval);
           // The durable prompt ID and its own following idle marker identify this
           // execution even when the session snapshot or event stream is delayed.
           const recovered = await recover();

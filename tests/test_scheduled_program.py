@@ -21,11 +21,11 @@ class ScheduledProgramTests(unittest.IsolatedAsyncioTestCase):
         self.clock=1_800_000_000_000
         self.scheduler=TaskSchedulerStore(self.store,lambda:self.clock,lambda:{})
 
-    def save(self, target, runtime="python", **options):
+    def save(self, target, runtime="python", *, deadline=15, **options):
         return self.scheduler.save({
             "kind":"program","title":"测试程序","body":"运行验证脚本","enabled":True,
             "zone":"UTC","rule":{"type":"interval","at":self.clock,"minutes":5},
-            "missed":"coalesce","retries":0,"timeout":5,
+            "missed":"coalesce","retries":0,"timeout":deadline,
             "options":{"runtime":runtime,"program":target,"cwd":str(self.root),**options},
         }, authorize=True)
 
@@ -75,7 +75,7 @@ class ScheduledProgramTests(unittest.IsolatedAsyncioTestCase):
         (self.root/"PowerShell 空格.ps1").write_text("param([string]$Label)\nif ($Label -ne 'two words') {exit 8}\nWrite-Output PS_MARKER\n",encoding="utf-8")
         expected={"cmd":"CMD_MARKER","powershell":"PS_MARKER"}
         for runtime,filename in [("cmd","批处理 空格.cmd"),("powershell","PowerShell 空格.ps1")]:
-            self.save(filename,runtime=runtime,args=["two words"],output_marker=expected[runtime])
+            self.save(filename,runtime=runtime,args=["two words"],output_marker=expected[runtime],deadline=40)
             run=self.scheduler.claim(smart_available=False)
             result=await run_program(run,lambda:self.scheduler.active(run["run_id"]))
             self.assertEqual(result["state"],"succeeded",result)
@@ -92,6 +92,39 @@ class ScheduledProgramTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(first["run_id"],second["run_id"])
         result=await run_program(second,lambda:self.scheduler.active(second["run_id"]))
         self.assertEqual(result["state"],"succeeded")
+
+    async def test_overlap_coalesces_at_most_one_pending_run(self):
+        (self.root/"coalesce.py").write_text("print('fixture')",encoding="utf-8")
+        self.save("coalesce.py",executable=sys.executable,overlap="coalesce")
+        first=self.scheduler.claim(smart_available=False)
+        self.clock+=300_000
+        self.assertIsNone(self.scheduler.claim(smart_available=False))
+        self.clock+=300_000
+        self.assertIsNone(self.scheduler.claim(smart_available=False))
+        rows=self.scheduler.list()["runs"]
+        self.assertEqual({state:sum(row["state"]==state for row in rows) for state in ("queued","running","skipped")},
+                         {"queued":1,"running":1,"skipped":1})
+        self.scheduler.finish(first["run_id"],"succeeded")
+        self.assertIsNotNone(self.scheduler.claim(smart_available=False))
+
+    async def test_active_smart_claim_does_not_block_an_independent_program_or_reminder(self):
+        (self.root/"receipt.py").write_text("print('fixture')",encoding="utf-8")
+        self.store.connection.execute("INSERT INTO projects(id,path,created_at,updated_at) VALUES(?,?,?,?)",
+            ("project",str(self.root),"now","now"))
+        self.store.connection.commit()
+        self.scheduler.catalog=lambda:{
+            "profiles":[{"model_profile_id":"profile","connection_id":"ollama"}],
+            "connections":[{"connection_id":"ollama","enabled":True,"provider_type":"ollama"}],
+        }
+        common=dict(title="fixture",body="verify",zone="UTC",enabled=True,rule={"type":"once","at":self.clock},
+            missed="coalesce",retries=0,timeout=5)
+        self.scheduler.save(dict(common,kind="smart",project_id="project",profile_id="profile",
+            target_file="receipt.py",expected="fixture"),authorize=True)
+        self.assertEqual(self.scheduler.claim(smart_available=True)["kind"],"smart")
+        self.scheduler.save(dict(common,kind="reminder"))
+        self.save("receipt.py",executable=sys.executable)
+        claimed={self.scheduler.claim(smart_available=False)["kind"] for _ in range(2)}
+        self.assertEqual(claimed,{"program","reminder"})
 
     @unittest.skipUnless(shutil.which("uv"),"uv is not installed")
     async def test_uv_and_project_venv_preserve_python_environment(self):
@@ -144,3 +177,11 @@ class ScheduledProgramTests(unittest.IsolatedAsyncioTestCase):
         else:
             status=Path(f"/proc/{pid}/stat")
             self.assertTrue(not status.exists() or status.read_text().rsplit(")",1)[1].split()[0]=="Z")
+
+    async def test_timeout_is_recorded_as_a_real_program_failure(self):
+        (self.root/"sleep.py").write_text("import time\ntime.sleep(90)\n",encoding="utf-8")
+        self.save("sleep.py",executable=sys.executable,deadline=5)
+        run=self.scheduler.claim(smart_available=False)
+        result=await asyncio.wait_for(run_program(run,lambda:self.scheduler.active(run["run_id"])),20)
+        self.assertEqual((result["state"],result["code"]),("failed","COMMAND_TIMEOUT"),result)
+        self.assertGreaterEqual(result["details"]["duration_ms"],4900)

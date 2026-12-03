@@ -7,6 +7,7 @@ export type ProgramOptions={
   script_policy:string;inherit_proxy:boolean;retry_seconds:number;output_file:string;output_marker:string;
   read_paths?:string[];report_dir?:string;include_git?:boolean;skills?:string[];mcp_actions?:string[];
   notify_success?:boolean;notify_failure?:boolean;
+  overlap?:"skip"|"coalesce";
 };
 export type Task = {
   id?:string; revision?:number; title:string; kind:string; body:string; project_id:string; profile_id:string;
@@ -141,6 +142,9 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
         <label>超时（秒）<input type="number" min="5" max="900" required value={draft.timeout} onChange={e=>set("timeout",e.target.valueAsNumber)}/></label>
         <label>安全重试次数<input type="number" min="0" max="3" required value={draft.retries} onChange={e=>set("retries",e.target.valueAsNumber)}/></label>
         {draft.kind!=="reminder"&&<>
+          <label>重叠执行<select value={program.overlap??"skip"} onChange={e=>setProgram("overlap",e.target.value as "skip"|"coalesce")}>
+            <option value="skip">跳过本次</option><option value="coalesce">合并等待一次</option>
+          </select></label>
           <label><input type="checkbox" checked={!!program.notify_success} onChange={e=>setProgram("notify_success",e.target.checked)}/>成功时通知</label>
           <label><input type="checkbox" checked={!!program.notify_failure} onChange={e=>setProgram("notify_failure",e.target.checked)}/>失败时通知</label>
         </>}

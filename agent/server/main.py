@@ -339,7 +339,8 @@ class AgentServer:
         from agent.tools.scheduled_program import run_program
         identifier = run["run_id"]
         try:
-            result = await run_program(run, lambda:self.scheduler.active(identifier), proxy)
+            result = await run_program(run, lambda:self.scheduler.active(identifier), proxy,
+                remain_active=lambda:self.scheduler.active(identifier,validate_scope=False))
         except asyncio.CancelledError:
             result = {"state":"interrupted","code":"APP_QUIT"}
         except Exception:

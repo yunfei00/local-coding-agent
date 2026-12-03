@@ -270,6 +270,11 @@ class TaskSchedulerStore:
                     if type(data["options"][name]) is not bool:
                         raise ValueError("无效的任务通知选项")
                     options[name]=data["options"][name]
+            overlap=data["options"].get("overlap","skip")
+            if overlap not in ("skip","coalesce"):
+                raise ValueError("无效的重叠执行策略")
+            if overlap=="coalesce":
+                options["overlap"]=overlap
         if kind == "smart" and not options.get("read_paths") and not re.fullmatch(r"[A-Za-z0-9_.:-]{6,80}", expected):
             raise ValueError("智能任务需要由用户指定的可验证结果标记（6–80 个 ASCII 字符）")
         if kind == "smart" and not options.get("read_paths") and not valid_relative(target):
@@ -385,10 +390,13 @@ class TaskSchedulerStore:
                     self.db.execute("UPDATE scheduled_tasks SET enabled=0,next_run_at=NULL WHERE id=?", (task["id"],))
                 elif now - stamp >= GRACE_MS and task["missed"] == "skip":
                     self._queue(task, now, stamp, "skipped", "MISSED")
-                elif not self.db.execute("SELECT 1 FROM scheduled_runs WHERE task_id=? AND state IN ('queued','running','retry_wait')", (task["id"],)).fetchone():
-                    self._queue(task, now, stamp)
                 else:
-                    self._queue(task, now, stamp, "skipped", "TASK_ALREADY_ACTIVE")
+                    occupied={row[0] for row in self.db.execute(
+                        "SELECT state FROM scheduled_runs WHERE task_id=? AND state IN ('queued','running','retry_wait')", (task["id"],))}
+                    if not occupied or (occupied=={"running"} and json.loads(task["options"]).get("overlap")=="coalesce"):
+                        self._queue(task, now, stamp)
+                    else:
+                        self._queue(task, now, stamp, "skipped", "TASK_ALREADY_ACTIVE")
             self.db.execute("""UPDATE scheduled_runs SET state='failed',code='RETRY_EXPIRED',finished_at=?,retry_at=NULL
                 WHERE state='retry_wait' AND queued_at+3600000<=?""", (now, now))
             rows = self.db.execute("""SELECT r.id AS run_id,r.attempt,r.revision AS run_revision,t.*
@@ -410,10 +418,15 @@ class TaskSchedulerStore:
                 return {**dict(row), "options":json.loads(row["options"]), "attempt": row["attempt"] + 1, "scope": self._scope(row)}
         return None
 
-    def active(self, run_id):
+    def active(self, run_id, *, validate_scope=True):
         row = self.db.execute("""SELECT t.*,r.revision AS run_revision FROM scheduled_runs r
             JOIN scheduled_tasks t ON t.id=r.task_id WHERE r.id=? AND r.state='running' AND t.deleted=0""", (run_id,)).fetchone()
-        return bool(row and row["revision"] == row["run_revision"] and self._authorized(row))
+        if not row or row["revision"] != row["run_revision"]:
+            return False
+        if validate_scope or row["kind"] != "program":
+            return self._authorized(row)
+        return self.db.execute("""SELECT 1 FROM scheduled_grants
+            WHERE task_id=? AND revision=? AND revoked_at IS NULL""",(row["id"],row["revision"])).fetchone() is not None
 
     def cancel(self, run_id):
         with self.transaction():

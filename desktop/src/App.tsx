@@ -120,6 +120,11 @@ type ChatLocation = {projectId:string; threadId:string | null};
 const sameChat = (a:ChatLocation | undefined, b:ChatLocation) => a?.projectId === b.projectId && a.threadId === b.threadId;
 const isScheduleIntent=(value:string)=>/^(?:请(?:帮我)?\s*)?(?:每(?:隔|天|周|个工作日)|工作日|以后每|从明天起每|(?:添加|创建|设置)(?:一个)?定时|.{1,60}完成后[，, ]*以后每)/.test(value)
   && /提醒|运行|执行|生成|重复|定时/.test(value);
+function completedScripts(tool?:ToolView){
+  if(tool?.status!=="completed"||!["write","edit","multiedit","write_file","apply_patch"].includes(tool.name))return [];
+  return Object.entries(tool.arguments).flatMap(([key,value])=>
+    ["filePath","file_path","path"].includes(key)&&typeof value==="string"&&/\.(py|ps1|bat|cmd|exe|mjs|cjs|js|sh)$/i.test(value)?[value]:[]);
+}
 
 type ChatItem = {
   id: string;
@@ -1490,7 +1495,7 @@ function App() {
       try{
         const thread=await ensureConversation(prompt);
         const result=await window.localAgent.scheduler("draft",{text:prompt,profile_id:selectedModel,
-          project_id:workspace.id,source_thread_id:thread.id});
+          project_id:workspace.id,source_thread_id:thread.id,script_candidates:items.slice(-40).flatMap(item=>completedScripts(item.tool))});
         setItems(previous=>[...previous,{id:crypto.randomUUID(),role:"user",text:prompt},
           {id:crypto.randomUUID(),role:"agent",text:"定时任务草稿待确认",schedule:result.task as Partial<ScheduledTask>,
             scheduleRequests:typeof result.model_requests==="number"?result.model_requests:undefined}]);
@@ -1799,10 +1804,8 @@ function App() {
                 ) : item.role === "tool" && item.tool ? (
                   <div key={item.id}>
                     <ToolCard tool={item.tool} />
-                    {item.tool.status==="completed"&&workspace&&["write","edit","multiedit","write_file","apply_patch"].includes(item.tool.name)&&
-                      Object.entries(item.tool.arguments).filter(([key,value])=>["filePath","file_path","path"].includes(key)&&
-                        typeof value==="string"&&/\.(py|ps1|bat|cmd|exe|mjs|cjs|js|sh)$/i.test(value)).slice(0,3).map(([key,file])=>
-                        <button key={key} type="button" onClick={()=>void window.localAgent.scheduler("script_draft",{
+                    {workspace&&[...new Set(completedScripts(item.tool))].slice(0,3).map(file=>
+                        <button key={file} type="button" onClick={()=>void window.localAgent.scheduler("script_draft",{
                           file,project_id:workspace.id,source_thread_id:activeThread?.id,
                         }).then(result=>{setScheduleEdit(result.task as Partial<ScheduledTask>);setTaskCenterOpen(true);}).catch(error=>setUiError(String(error)))}>
                           添加到任务中心

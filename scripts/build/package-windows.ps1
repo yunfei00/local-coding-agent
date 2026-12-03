@@ -261,6 +261,8 @@ if ($Version -in @('2.3.0','2.4.0')) {
 }
 if ($Version -eq '2.4.0') {
     Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock --processing "--exe=$Portable"
+    Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock --policy "--exe=$Portable"
+    Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock --large "--exe=$Portable"
     Invoke-Checked node scripts/validation/scheduler-desktop.cjs --v240 "--exe=$Portable"
     Invoke-Checked node scripts/validation/network-proxy.cjs "--exe=$Portable"
 }
@@ -291,6 +293,7 @@ if ($Version -in @('2.3.0','2.4.0')) {
 }
 if ($Version -eq '2.4.0') {
     Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock --processing "--exe=$InstalledExe"
+    Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock --policy "--exe=$InstalledExe"
     Invoke-Checked node scripts/validation/scheduler-desktop.cjs --v240 "--exe=$InstalledExe"
     Invoke-Checked node scripts/validation/network-proxy.cjs "--exe=$InstalledExe"
 }

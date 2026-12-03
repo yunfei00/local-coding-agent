@@ -19,13 +19,16 @@ const basic="Basic "+Buffer.from(username+":"+password).toString("base64");
 const report={status:"FAIL",basic:0,ntlm:{type1:0,type3:0},origins:[],checks:[]};
 const sockets=new Set();
 const track=socket=>{sockets.add(socket);socket.once("close",()=>sockets.delete(socket));};
-const hostNames=["api.github.com","github.com","release-assets.githubusercontent.com","proxy-test.lca.invalid"];
+const hostNames=["api.github.com","github.com","release-assets.githubusercontent.com","codeload.github.com","proxy-test.lca.invalid"];
 const digest=buffer=>createHash("sha256").update(buffer).digest("hex");
 const installBytes=Buffer.from("Isolated download verification bytes; never executed.\n".repeat(1000));
 const version="98.0.0";
 const exeName=`Local-Coding-Agent-${version}-x64-Setup.exe`;
 const portableName=exeName.replace("Setup","Portable");
 const base="https://github.com/yunfei00/local-coding-agent/releases/download/v"+version+"/";
+const runtimeVersion="v98.0.0";
+const runtimeAsset="opencode-windows-x64.zip";
+const runtimePath="/anomalyco/opencode/releases/download/"+runtimeVersion+"/"+runtimeAsset;
 const listen=server=>new Promise(resolve=>server.listen(0,"127.0.0.1",()=>resolve(server.address().port)));
 let app;
 let wrongSum=false,waitDownload=false,downloadStarted=false;
@@ -43,7 +46,7 @@ function createCertificates(){
   run("x509","-req","-in","site.csr","-CA","ca.pem","-CAkey","ca.key","-CAcreateserial","-out","site.pem","-days","1","-extfile","leaf.ext");
 }
 
-function serveOrigin(){
+function serveOrigin(skillArchive){
   return https.createServer({
     key:fs.readFileSync(path.join(temporary,"site.key")),cert:fs.readFileSync(path.join(temporary,"site.pem")),
   },(request,response)=>{
@@ -56,6 +59,17 @@ function serveOrigin(){
         {name:"SHA256SUMS.txt",browser_download_url:base+"SHA256SUMS.txt",size:150},
       ]}));
     }
+    if(request.url==="/repos/anomalyco/opencode/releases/latest"){
+      response.setHeader("content-type","application/json");
+      return response.end(JSON.stringify({tag_name:runtimeVersion,assets:[{name:runtimeAsset,
+        browser_download_url:"https://github.com"+runtimePath,size:installBytes.length,digest:"sha256:"+"0".repeat(64)}]}));
+    }
+    if(request.url===runtimePath){
+      response.writeHead(302,{location:"https://release-assets.githubusercontent.com/fixture/"+runtimeAsset});
+      return response.end();
+    }
+    if(request.url==="/fixture/"+runtimeAsset)return response.end(installBytes);
+    if(request.headers.host==="codeload.github.com")return response.end(skillArchive);
     if(request.url?.startsWith("/yunfei00/local-coding-agent/releases/download/")){
       response.writeHead(302,{location:"https://release-assets.githubusercontent.com/fixture/"+request.url.split("/").at(-1)});
       return response.end();
@@ -162,7 +176,9 @@ let origin,basicProxy,ntlmProxy;
 async function main(){
   if(process.platform!=="win32")throw Error("Windows Electron runner required");
   createCertificates();
-  origin=serveOrigin();
+  const skillArchive=execFileSync(path.join(root,".venv","Scripts","python.exe"),["-c",
+    "import io,sys,zipfile; o=io.BytesIO(); z=zipfile.ZipFile(o,'w'); z.writestr('fixture/SKILL.md','---\\nname: proxy-fixture\\ndescription: Isolated skill proxy test\\n---\\nVerification only.\\n'); z.close(); sys.stdout.buffer.write(o.getvalue())"]);
+  origin=serveOrigin(skillArchive);
   origin.on("connection",track);
   const targetPort=await listen(origin);
   basicProxy=connectProxy(targetPort,"basic");
@@ -213,6 +229,48 @@ async function main(){
   await transfer;
   assert.equal((await page.evaluate(()=>window.localAgent.getUpdateState())).state,"CANCELLED");
   report.checks.push("download_cancelled");
+  const runtime=await page.evaluate(()=>window.localAgent.checkOpenCodeUpdate());
+  assert.equal(runtime.latest,runtimeVersion);
+  await assert.rejects(()=>page.evaluate(()=>window.localAgent.installOpenCodeUpdate()),/SHA256/);
+  assert.equal((await page.evaluate(()=>window.localAgent.checkOpenCodeUpdate())).current,runtime.current);
+  await page.evaluate(()=>window.localAgent.installGitHubSkill("proxy-fixture","test/fixture","a".repeat(40),"global"));
+  assert(report.origins.some(([host,url])=>host==="codeload.github.com"&&url.includes("/test/fixture/zip/")));
+  report.checks.push("opencode_update_proxy_preserves_version_on_bad_hash","skills_archive_proxy");
+
+  await configure(page,{...config,mode:"env",auth:"none",username:""},"clear");
+  const envRoute=await app.evaluate(async ({app},proxy)=>{
+    const path=process.getBuiltinModule("path");
+    const entry=path.join(app.getAppPath(),"dist-electron","networkClient.js");
+    const {NetworkClient}=process.getBuiltinModule("module").createRequire(entry)(entry);
+    const previous=process.env.HTTPS_PROXY;
+    process.env.HTTPS_PROXY=proxy;
+    try{return await new NetworkClient(app.getPath("userData")).diagnose("models","https://proxy-test.lca.invalid/probe");}
+    finally{if(previous===undefined)delete process.env.HTTPS_PROXY;else process.env.HTTPS_PROXY=previous;}
+  },proxyUrl.replace("://","://"+encodeURIComponent(username)+":"+encodeURIComponent(password)+"@"));
+  assert.equal(envRoute.source,"env");
+  assert.equal(envRoute.status,200,JSON.stringify(envRoute));
+  report.checks.push("real_environment_proxy");
+
+  await configure(page,{...config,mode:"system"},"set",password);
+  const windows=await app.evaluate(async ({app},proxy)=>{
+    const path=process.getBuiltinModule("path");
+    const entry=path.join(app.getAppPath(),"dist-electron","networkClient.js");
+    const {NetworkClient,systemProxy}=process.getBuiltinModule("module").createRequire(entry)(entry);
+    const {execFileSync}=process.getBuiltinModule("child_process");
+    const random=process.getBuiltinModule("crypto").randomUUID();
+    const key="HKCU\\Software\\LocalCodingAgentValidation\\"+random;
+    const reg=path.join(process.env.SystemRoot,"System32","reg.exe");
+    const call=(...args)=>execFileSync(reg,args,{windowsHide:true,stdio:"ignore"});
+    try{
+      call("add",key,"/v","ProxyEnable","/t","REG_DWORD","/d","1","/f");
+      call("add",key,"/v","ProxyServer","/t","REG_SZ","/d",proxy,"/f");
+      call("add",key,"/v","ProxyOverride","/t","REG_SZ","/d","*.excluded.test","/f");
+      return await new NetworkClient(app.getPath("userData"),()=>systemProxy(key)).diagnose("updates","https://api.github.com/repos/yunfei00/local-coding-agent/releases/latest");
+    }finally{call("delete",key,"/f");}
+  },proxyUrl);
+  assert.equal(windows.source,"system",JSON.stringify(windows));
+  assert.equal(windows.status,200,JSON.stringify(windows));
+  report.checks.push("actual_registry_manual_proxy");
 
   const probe=()=>app.evaluate(async ({app})=>{
     const path=process.getBuiltinModule("path");

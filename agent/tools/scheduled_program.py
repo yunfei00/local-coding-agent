@@ -140,7 +140,7 @@ def _resolve_program(options, project):
     return ResolvedProgram(cwd,argv,cmd,target,fingerprint)
 
 
-async def run_program(run, active: Callable[[], bool], proxy_environment=None):
+async def run_program(run, active: Callable[[], bool], proxy_environment=None, *, remain_active=None):
     cfg=run["options"]
     try:
         command=resolve_program(cfg,run["scope"])
@@ -162,7 +162,7 @@ async def run_program(run, active: Callable[[], bool], proxy_environment=None):
                 owner=owner,argv=command.argv,owned_environment=env,
             )
             while not session.task.done():
-                if not active():
+                if not (remain_active or active)():
                     await manager.stop(session.id,owner=owner)
                     break
                 await asyncio.wait({session.task},timeout=0.5)
