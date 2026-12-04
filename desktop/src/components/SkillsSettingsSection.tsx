@@ -10,6 +10,7 @@ export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:
   initialDraft?:{name:string;manifest:string}}){
   const [skills,setSkills]=useState<Skill[]>([]);
   const [name,setName]=useState("");
+  const [copy,setCopy]=useState<{source:string;name:string}>();
   const [builtins,setBuiltins]=useState<string[]>([]);
   useEffect(()=>{void window.localAgent.listBuiltinSkills().then(setBuiltins).catch(e=>setError(String(e)));},[]);
   const [scope,setScope]=useState("global");
@@ -30,7 +31,7 @@ export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:
   return <div className="settings-section">
     <h2>Skills 技能管理</h2>
     <p>安装包含 SKILL.md 的本地目录。新技能默认禁用；请审查其内容后启用。启用技能供正式 OpenCode 任务使用，技能加载仍需权限审批。</p>
-    <label>范围 <select value={scope} disabled={locked} onChange={e=>{setSkills([]);setAudit("");if(editor?.edit)setEditor(null);setScope(e.target.value);}}><option value="global">全局</option><option value="project">当前工程</option></select></label>
+    <label>范围 <select value={scope} disabled={locked} onChange={e=>{setSkills([]);setAudit("");setCopy(undefined);if(editor?.edit)setEditor(null);setScope(e.target.value);}}><option value="global">全局</option><option value="project">当前工程</option></select></label>
     <button disabled={locked} onClick={()=>{setPreview(false);setEditor({name:"",manifest:"---\nname: \ndescription: \n---\n\n## 操作说明\n",edit:false});}}>创建技能</button>
     {editor&&<section aria-label="技能编辑器">
       <label>技能标识<input disabled={locked||editor.edit} placeholder="example-skill" value={editor.name}
@@ -74,6 +75,10 @@ export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:
     {builtins.map(item=><button key={item} disabled={locked||skills.some(s=>s.name===item)} onClick={()=>void act(()=>window.localAgent.installBuiltinSkill(item,scope))}>{item}</button>)}
     {audit&&<pre>{audit}</pre>}
     {error&&<p role="alert">{error}</p>}
+    {copy&&<div className="scheduler-row"><label>副本名称 <input value={copy.name} onChange={event=>setCopy({...copy,name:event.target.value})}/></label>
+      <button disabled={locked||!copy.name.trim()} onClick={()=>void act(async()=>{
+        await window.localAgent.copySkill(copy.source,copy.name.trim(),scope);setCopy(undefined);
+      })}>保存副本</button><button disabled={busy} onClick={()=>setCopy(undefined)}>取消复制</button></div>}
     {skills.length===0&&<p>暂无受管理技能。</p>}
     {skills.map(skill=><div key={skill.name+String(skill.enabled)}>
       <strong>{skill.name}</strong> — {skill.recoveryRequired?"待恢复":skill.enabled?"已启用":"已禁用"}
@@ -90,6 +95,8 @@ export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:
         onAddTask(skill.name,scope);
       })}>添加到任务中心</button>}
       <button disabled={busy} onClick={()=>void act(()=>window.localAgent.openSkillFolder(skill.name,scope))}>打开技能目录</button>
+      <button disabled={locked} onClick={()=>setCopy({source:skill.name,name:skill.name+"-copy"})}>复制技能</button>
+      <button disabled={locked} onClick={()=>void act(()=>window.localAgent.exportSkill(skill.name,scope))}>导出技能目录</button>
       <button disabled={locked||skill.enabled} onClick={()=>void act(()=>window.localAgent.updateSkill(skill.name,scope))}>更新</button>
       <button disabled={locked||skill.enabled} onClick={()=>void act(()=>window.localAgent.discardSkillBackup(skill.name,scope))}>清理备份</button>
       <button disabled={locked||skill.enabled} onClick={()=>void act(()=>window.localAgent.rollbackSkill(skill.name,scope))}>回滚</button>

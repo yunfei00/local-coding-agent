@@ -170,7 +170,7 @@ jobs:
 
       - name: Windows v2.5 isolated website authentication
         if: runner.os == 'Windows'
-        run: node scripts/validation/v250-website.cjs
+        run: node scripts/validation/v250-website.cjs --workflow
 
       - name: Native MCP stdio and Streamable HTTP integration
         if: runner.os == 'Windows'

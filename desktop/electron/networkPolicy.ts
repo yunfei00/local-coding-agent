@@ -1,17 +1,18 @@
 import {isIP} from "node:net";
 
-export type NetworkScope="updates"|"models"|"skills"|"mcp"|"scripts";
+export type NetworkScope="updates"|"models"|"skills"|"mcp"|"scripts"|"websites"|"projectTools";
 export type NetworkSettings={
   mode:"direct"|"auto"|"custom"|"system"|"env";
   proxyUrl:string; auth:"none"|"auto"|"basic"|"ntlm"; username:string; domain:string;
   bypass:string; directFallback:boolean; customCa:string; connectSeconds:number;
   idleSeconds:number; downloadSeconds:number; proxyLanModels:boolean;
+  toolProjects:string[];
   scopes:Record<NetworkScope,boolean>;
 };
 export const defaultNetworkSettings:NetworkSettings={
   mode:"direct",proxyUrl:"",auth:"none",username:"",domain:"",bypass:"",
   directFallback:false,customCa:"",connectSeconds:15,idleSeconds:60,downloadSeconds:900,
-  proxyLanModels:false,scopes:{updates:true,models:true,skills:true,mcp:false,scripts:false},
+  proxyLanModels:false,toolProjects:[],scopes:{updates:true,models:true,skills:true,mcp:false,scripts:false,websites:false,projectTools:false},
 };
 
 type WindowsProxy={enabled:boolean;server:string;bypass:string};
@@ -39,12 +40,14 @@ export function parseNetworkSettings(input:unknown):NetworkSettings {
   for(const [field,low,high] of [["connectSeconds",2,120],["idleSeconds",5,300],["downloadSeconds",30,3600]] as const)
     if(!Number.isInteger(data[field])||data[field]<low||data[field]>high) throw new Error("无效网络超时配置");
   if(typeof data.directFallback!=="boolean"||typeof data.proxyLanModels!=="boolean") throw new Error("无效代理开关");
+  if(!Array.isArray(data.toolProjects)||data.toolProjects.length>200||
+    data.toolProjects.some(id=>typeof id!=="string"||!/^[A-Za-z0-9_-]{1,120}$/.test(id))) throw new Error("无效工程代理授权");
   const scopes={...defaultNetworkSettings.scopes,...data.scopes};
   for(const key of Object.keys(defaultNetworkSettings.scopes) as NetworkScope[])
     if(typeof scopes[key]!=="boolean") throw new Error("无效代理作用范围");
   return {mode:data.mode,proxyUrl:data.proxyUrl,auth:data.auth,username:data.username,domain:data.domain,bypass:data.bypass,
     directFallback:data.directFallback,customCa:data.customCa,connectSeconds:data.connectSeconds,idleSeconds:data.idleSeconds,
-    downloadSeconds:data.downloadSeconds,proxyLanModels:data.proxyLanModels,scopes};
+    downloadSeconds:data.downloadSeconds,proxyLanModels:data.proxyLanModels,toolProjects:[...new Set(data.toolProjects)],scopes};
 }
 
 const host=(value:string)=>value.toLowerCase().replace(/^\[|\]$/g,"").replace(/\.$/,"");

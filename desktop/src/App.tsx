@@ -1832,12 +1832,19 @@ function App() {
                 ) : item.role === "tool" && item.tool ? (
                   <div key={item.id}>
                     <ToolCard tool={item.tool} />
-                    {workspace&&[...new Set(completedScripts(item.tool))].slice(0,3).map(file=>
-                        <button key={file} type="button" onClick={()=>void window.localAgent.scheduler("script_draft",{
+                    {workspace&&[...new Set(completedScripts(item.tool))].slice(0,3).map(file=><div key={file} className="scheduler-row">
+                        <button type="button" onClick={()=>void window.localAgent.scheduler("script_draft",{
                           file,project_id:workspace.id,source_thread_id:activeThread?.id,
                         }).then(result=>{setScheduleEdit(result.task as Partial<ScheduledTask>);setTaskCenterOpen(true);}).catch(error=>setUiError(String(error)))}>
                           添加到任务中心
-                        </button>)}
+                        </button>
+                        <button type="button" onClick={()=>void window.localAgent.scheduler("script_skill_draft",{
+                          file,project_id:workspace.id,source_thread_id:activeThread?.id,
+                        }).then(result=>{
+                          if(activeInputOwner.current!==workspace.id+":"+activeThread?.id)return;
+                          setSkillEditorDraft({name:String(result.name),manifest:String(result.manifest)});setSkillsCenterOpen(true);
+                        }).catch(error=>setUiError(String(error)))}>从已写入脚本创建技能草稿</button>
+                        </div>)}
                   </div>
                 ) : (
                   <div key={item.id} className={"message " + item.role}>

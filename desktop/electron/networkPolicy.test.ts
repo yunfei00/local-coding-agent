@@ -43,4 +43,13 @@ describe("application network routes",()=>{
     expect(()=>parseNetworkSettings({mode:"custom",proxyUrl:"http://secret@proxy.example:80"})).toThrow();
     expect(()=>selectNetworkRoute(target,"updates",{...defaults,mode:"system"}, {HTTPS_PROXY:"http://env.example:80"})).toThrow();
   });
+  test("browser and project tool settings require their own opt-ins and preserve loopback bypass",()=>{
+    const settings=parseNetworkSettings({mode:"custom",proxyUrl:"http://proxy.example:8080",
+      toolProjects:["proj_1","proj_1"],scopes:{websites:true}});
+    expect(settings.toolProjects).toEqual(["proj_1"]);
+    expect(selectNetworkRoute(target,"projectTools",settings,{}).source).toBe("direct");
+    expect(selectNetworkRoute(target,"websites",settings,{}).source).toBe("custom");
+    expect(selectNetworkRoute(new URL("http://127.0.0.1:11435"),"websites",settings,{}).source).toBe("bypass");
+    expect(()=>parseNetworkSettings({toolProjects:["../another-project"]})).toThrow();
+  });
 });

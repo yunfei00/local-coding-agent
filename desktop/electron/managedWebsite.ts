@@ -1,4 +1,4 @@
-import {BrowserWindow,session,type DownloadItem,type Session} from "electron";
+import {BrowserWindow,session,type DownloadItem,type Session,type WebContents} from "electron";
 import {randomUUID} from "node:crypto";
 import {setTimeout as wait} from "node:timers/promises";
 import {websiteOrigin,type WebsiteCredentialVault} from "./websiteCredentials";
@@ -19,6 +19,7 @@ function selector(value:unknown){
 export type LoginForm={
   page:string;username:string;password:string;submit:string;success:string;
 };
+export type ConfigureWebsite=(origin:string,storage:Session,contents:WebContents)=>Promise<void>;
 
 /** Chromium runs the website in an isolated, non-persistent session. */
 export class ManagedWebsite {
@@ -27,7 +28,8 @@ export class ManagedWebsite {
   private readonly redactions=new Set<string>();
   private authorizeDownload?: (item:DownloadItem)=>boolean;
   private closed=false;
-  constructor(readonly origin:string,visible:boolean,private readonly signal:AbortSignal,allowTestLoopback=false){
+  constructor(readonly origin:string,visible:boolean,private readonly signal:AbortSignal,allowTestLoopback=false,
+    private readonly configure?:ConfigureWebsite){
     websiteOrigin(origin,allowTestLoopback);
     signal.throwIfAborted();
     this.storage=session.fromPartition("lca-website-"+randomUUID(),{cache:false});
@@ -67,6 +69,9 @@ export class ManagedWebsite {
   }
 
   async open(url:string){
+    this.signal.throwIfAborted();
+    if(this.configure)await this.configure(this.origin,this.storage,this.browser.webContents);
+    else await this.storage.setProxy({mode:"direct"});
     this.signal.throwIfAborted();
     await this.browser.loadURL(checkedURL(url,this.origin));
     this.currentOrigin();

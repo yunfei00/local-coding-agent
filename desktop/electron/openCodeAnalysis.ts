@@ -11,6 +11,7 @@ export async function readOnlyOpenCodeAnalysis(input:{
   credentials:Parameters<typeof startOpenCodeModel>[2];profileId:string;
   globalUsage:Parameters<typeof startOpenCodeModel>[4];reserveOnline?:Parameters<typeof startOpenCodeModel>[5];
   request:typeof fetch;reserve:(inputBytes:number,maxOutput:number)=>Promise<void>;
+  onUsage?:(usage:ReturnType<Awaited<ReturnType<typeof startOpenCodeModel>>["usage"]>)=>void;
   engine:{binary:string;version:string;sha256:string};temp:string;dataDir:string;prompt:string;signal:AbortSignal;
 }){
   if(!input.prompt||Buffer.byteLength(input.prompt)>131072)throw new Error("分析输入超过限制");
@@ -46,7 +47,11 @@ export async function readOnlyOpenCodeAnalysis(input:{
     return {failure:"no_response" as const};
   }finally{
     try{
-      try{await gateway?.close();}finally{await supervisor.stop();}
+      try{
+        if(gateway)input.onUsage?.(gateway.usage());
+      }finally{
+        try{await gateway?.close();}finally{await supervisor.stop();}
+      }
     }finally{
       try{await release();}finally{
         if(folder&&/^lca-analysis-[a-z0-9]+$/i.test(path.relative(input.temp,folder)))

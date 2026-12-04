@@ -2,12 +2,12 @@ import {useEffect,useState,type FormEvent} from "react";
 import type {NetworkScope,NetworkSettings as Settings} from "../../electron/networkPolicy";
 
 const modes={direct:"直接连接",auto:"自动检测",custom:"自定义代理",system:"Windows 系统手动代理",env:"环境变量代理"};
-const scopes:Record<NetworkScope,string>={updates:"应用与 OpenCode 更新",models:"模型请求",skills:"GitHub Skills",mcp:"应用发起的 MCP 发现",scripts:"已授权的脚本"};
+const scopes:Record<NetworkScope,string>={updates:"应用与 OpenCode 更新",models:"模型请求",skills:"GitHub Skills",mcp:"应用发起的 MCP 发现",scripts:"已授权的脚本",websites:"受管网站浏览器",projectTools:"已授权工程的 OpenCode 外部工具"};
 const sources:Record<string,string>={direct:"直连",bypass:"排除规则直连",custom:"自定义",system:"Windows 系统",env:"环境变量"};
 type Saved=Awaited<ReturnType<Window["localAgent"]["getNetworkSettings"]>>;
 type Result=Awaited<ReturnType<Window["localAgent"]["testNetworkSettings"]>>;
 
-export function NetworkSettings(){
+export function NetworkSettings({projectId}:{projectId?:string}){
   const [value,setValue]=useState<Saved|null>(null);
   const [secret,setSecret]=useState("");
   const [action,setAction]=useState<"keep"|"set"|"clear">("keep");
@@ -60,7 +60,10 @@ export function NetworkSettings(){
         {Object.entries(scopes).map(([scope,label])=><label key={scope}><input type="checkbox" checked={value.scopes[scope as NetworkScope]}
           onChange={e=>set("scopes",{...value.scopes,[scope]:e.target.checked})}/>{label}</label>)}
       </fieldset>
-      <p className="scheduler-wide settings-hint">NTLM 使用 Windows 系统证书库。Git、Shell 和 OpenCode 外部工具自行管理代理，脚本仅可继承无认证代理地址。</p>
+      {projectId&&<label><input type="checkbox" checked={value.toolProjects.includes(projectId)}
+        onChange={e=>set("toolProjects",e.target.checked?[...value.toolProjects,projectId]:value.toolProjects.filter(id=>id!==projectId))}/>
+        授权当前工程的 OpenCode 外部命令继承无认证代理地址</label>}
+      <p className="scheduler-wide settings-hint">定时脚本和工程外部工具仅继承无认证代理地址。受管浏览器使用 Windows 信任证书库。</p>
       <button type="submit" disabled={busy}>保存网络设置</button>
     </form>}
     <button type="button" disabled={busy} onClick={()=>void perform(()=>saved(true))}>恢复网络默认设置</button>

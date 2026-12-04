@@ -14,6 +14,7 @@ export type OpenCodeSupervisorOptions = {
   cwd?: string;
   compatibilityProbe?: boolean;
   maxContextBytes?: number;
+  toolProxyEnvironment?: Record<string,string>;
 };
 export class OpenCodeSupervisor {
   private child?: ChildProcess;
@@ -45,6 +46,10 @@ export class OpenCodeSupervisor {
       this.password = password;
       const env: NodeJS.ProcessEnv = {};
       for (const key of ["SystemRoot","WINDIR","PATH","TEMP","TMP","COMSPEC","PATHEXT","USERPROFILE","LOCALAPPDATA","APPDATA","ProgramFiles","ProgramFiles(x86)"]) if (process.env[key]) env[key] = process.env[key];
+      for(const key of ["HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","NO_PROXY"]){
+        const value=options.toolProxyEnvironment?.[key];
+        if(value)env[key]=value;
+      }
       const configContent = JSON.stringify(config);
       Object.assign(env, {OPENCODE_TEST_HOME:isolatedRoot, OPENCODE_CONFIG_DIR:path.join(isolatedRoot,"config"),
         XDG_CONFIG_HOME:path.join(isolatedRoot,"config"), XDG_DATA_HOME:path.join(isolatedRoot,"data"),

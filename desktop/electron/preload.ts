@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld("localAgent", {
   cancelSkillDraft:()=>ipcRenderer.invoke("agent:skills-draft-cancel"),
   editSkill:(input:{name:string;manifest:string;edit:boolean},scope?:string)=>ipcRenderer.invoke("agent:skills-edit",input,scope),
   openSkillFolder:(name:string,scope?:string)=>ipcRenderer.invoke("agent:skills-open-folder",name,scope),
+  copySkill:(name:string,newName:string,scope?:string)=>ipcRenderer.invoke("agent:skills-copy",name,newName,scope),
+  exportSkill:(name:string,scope?:string)=>ipcRenderer.invoke("agent:skills-export",name,scope),
   installSkill:(name:string,scope?:string)=>ipcRenderer.invoke("agent:skills-install",name,scope),
   enableSkill:(name:string,enabled:boolean,scope?:string)=>ipcRenderer.invoke("agent:skills-enable",name,enabled,scope),
   uninstallSkill:(name:string,scope?:string)=>ipcRenderer.invoke("agent:skills-uninstall",name,scope),

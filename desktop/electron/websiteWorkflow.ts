@@ -1,7 +1,7 @@
 import path from "node:path";
 import {createHash,randomUUID} from "node:crypto";
 import {link,lstat,mkdtemp,open,realpath,rm,writeFile} from "node:fs/promises";
-import {ManagedWebsite,type LoginForm} from "./managedWebsite";
+import {ManagedWebsite,type ConfigureWebsite,type LoginForm} from "./managedWebsite";
 import {websiteOrigin,type WebsiteCredentialVault} from "./websiteCredentials";
 import {isScopedResource} from "./openCodePermissions";
 
@@ -65,6 +65,7 @@ async function existingFile(file:string){
 export async function runWebsiteWorkflow(input:{
   plan:WebsiteWorkflow;root:string;reportDirectory:string;credential:{id:string;revision:number};
   vault:WebsiteCredentialVault;allowTestLoopback:boolean;visible:boolean;signal:AbortSignal;
+  configureWebsite?:ConfigureWebsite;
   readCheckpoint:()=>Promise<WebsiteCheckpoint|undefined>;
   checkpoint:(state:WebsiteCheckpoint)=>Promise<void>;
   analyze:(text:string)=>Promise<string>;
@@ -86,7 +87,7 @@ export async function runWebsiteWorkflow(input:{
     await input.checkpoint(state);
   }
   if(!state||state.phase==="reported"){
-    const browser=new ManagedWebsite(plan.origin,input.visible,signal,input.allowTestLoopback);
+    const browser=new ManagedWebsite(plan.origin,input.visible,signal,input.allowTestLoopback,input.configureWebsite);
     try{
       await browser.login(input.vault,input.credential.id,input.credential.revision,plan.login);
       const version=(await browser.text(plan.version)).trim();

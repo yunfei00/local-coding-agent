@@ -6,7 +6,7 @@ export type ScheduledRun = {
     notify_success?:boolean;notify_failure?:boolean;workflow?:unknown};
 };
 export type ScheduledResult = {state:"succeeded"|"failed"|"partial"|"waiting_approval"|"interrupted"; code?:string; result?:string; model?:string; retryable?:boolean;
-  details?:{model_requests:number;attempts?:unknown[];output_file?:string;cwd?:string}};
+  details?:{model_requests:number;reserved_requests?:number;attempts?:unknown[];output_file?:string;cwd?:string}};
 
 /** The data-service lock owns a profile; only it can atomically claim from SQLite. */
 export class SchedulerRunner {

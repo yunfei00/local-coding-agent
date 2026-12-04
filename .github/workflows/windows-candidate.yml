@@ -18,6 +18,8 @@ on:
       - scripts/validation/packaged_default_startup.ps1
       - scripts/validation/scheduler-desktop.cjs
       - scripts/validation/network-proxy.cjs
+      - scripts/validation/v250-website.cjs
+      - manual-fixtures/v2.5.0-automation/**
       - pyproject.toml
       - uv.lock
       - package.json
@@ -119,3 +121,4 @@ jobs:
             validation-reports/scheduler-*/report.json
             validation-reports/v230-vision-*/report.json
             validation-reports/v240-*.json
+            validation-reports/v250-website-*/report.json

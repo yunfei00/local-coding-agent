@@ -1,23 +1,137 @@
 /* Real Settings, Chromium, credentials and loopback HTTP. No model calls. */
 const assert=require("node:assert/strict");
+const {createHash}=require("node:crypto");
+const {createServer}=require("node:http");
+const {execFileSync}=require("node:child_process");
+const {setTimeout:wait}=require("node:timers/promises");
 const fs=require("node:fs");
 const path=require("node:path");
 const {_electron}=require("../../desktop/node_modules/playwright-core");
 const {startSite}=require("../../manual-fixtures/v2.5.0-automation/site.cjs");
 const {closeOwnedApplication}=require("./live_gui_guard.cjs");
+const {launchPortable}=require("./opencode/portable-electron.cjs");
 const root=path.resolve(__dirname,"../..");
 const directory=path.join(root,"validation-reports");
 fs.mkdirSync(directory,{recursive:true});
 const data=fs.mkdtempSync(path.join(directory,"v250-website-"));
-const report={status:"FAIL",modelRequests:0,checks:[]};
-let app,site;
+const live=process.argv.includes("--live");
+const executable=process.argv.find(arg=>arg.startsWith("--exe="))?.slice(6);
+const report={status:"FAIL",live,modelRequests:0,checks:[]};
+let app,site,provider;
+
+function seedLiveProfile(env){
+  const python=path.join(root,".venv","Scripts","python.exe");
+  const existing=path.join(process.env.APPDATA,"local-coding-agent-desktop","local-coding-agent.sqlite3");
+  return execFileSync(python,["-c",`
+from contextlib import closing
+from pathlib import Path
+import json, sqlite3, sys
+from agent.persistence.store import SQLiteStore
+with closing(sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True)) as source:
+    row=source.execute("select value from settings where key='models.catalog.v1'").fetchone()
+    assert row, "No saved model catalog"
+catalog=json.loads(row[0])
+allowed={item["connection_id"]:item for item in catalog["connections"] if item["enabled"] and item["provider_type"]=="ollama" and item["base_url"].rstrip("/") in ("http://127.0.0.1:11434","http://127.0.0.1:11435")}
+profile=next((item for item in catalog["profiles"] if item["model_id"]=="gemma4:31b" and item["connection_id"] in allowed),None)
+assert profile, "No saved gemma4:31b profile for the authorized forward"
+connection={**allowed[profile["connection_id"]], "base_url":"http://127.0.0.1:11435"}
+with closing(SQLiteStore()) as store:
+    store.set_setting("models.catalog.v1",json.dumps({"connections":[connection],"profiles":[profile]}))
+print(profile["model_profile_id"])
+`,existing],{env,cwd:root,encoding:"utf8"}).trim();
+}
+
+async function verifyWorkflow(page,credential,liveProfile){
+  const project=path.join(data,"fixture project");
+  const output=path.join(project,"reports");
+  fs.mkdirSync(output,{recursive:true});
+  const seen=[];
+  if(!live)provider=createServer(async(req,res)=>{
+    if(req.method!=="POST"||req.url!=="/v1/chat/completions"){res.writeHead(404).end();return;}
+    const chunks=[];
+    for await(const chunk of req)chunks.push(chunk);
+    const body=Buffer.concat(chunks).toString("utf8"),value=JSON.parse(body);
+    seen.push({model:value.model,containsArtifact:body.includes(site.marker),
+      hasCredentials:body.includes(site.password)||body.includes(site.username),tools:value.tools?.length??0});
+    if(seen.length===1){res.writeHead(400,{"Content-Type":"application/json"}).end('{"error":{"message":"controlled fixture rejection"}}');return;}
+    const event=(delta,finish_reason)=>"data: "+JSON.stringify({id:"workflow-fixture",object:"chat.completion.chunk",
+      created:1,model:value.model,choices:[{index:0,delta,finish_reason}]})+"\n\n";
+    res.writeHead(200,{"Content-Type":"text/event-stream"}).end(event({role:"assistant",content:"核验标记 "+site.marker},null)+
+      event({},"stop")+"data: [DONE]\n\n");
+  });
+  if(provider)await new Promise(resolve=>provider.listen(0,"127.0.0.1",resolve));
+  await app.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},project);
+  assert.equal((await page.evaluate(()=>window.localAgent.openProject())).canceled,false);
+  const scheduler=(op,payload={})=>page.evaluate(({op,payload})=>window.localAgent.scheduler(op,payload),{op,payload});
+  const modelCatalog=(op,payload={})=>page.evaluate(({op,payload})=>window.localAgent.taskRequest("",op,payload),{op,payload});
+  const projectId=(await scheduler("list")).projects.find(item=>path.normalize(item.path)===path.normalize(project))?.id;
+  assert(projectId);
+  const base=(await modelCatalog("task.catalog.get")).payload.catalog;
+  const profile=liveProfile??"workflow-test-profile",connection="workflow-test-connection",model="synthetic-workflow-model";
+  if(live)assert.deepEqual(base.profiles.map(item=>item.model_id),["gemma4:31b"]);
+  else await modelCatalog("task.catalog.update",{catalog:{connections:[...base.connections,{
+    connection_id:connection,display_name:"Workflow model fixture",provider_type:"ollama",enabled:true,
+    base_url:"http://127.0.0.1:"+provider.address().port,credential_reference:null,
+  }],profiles:[...base.profiles,{model_profile_id:profile,connection_id:connection,model_id:model,
+    display_name:"Workflow model fixture",max_output_tokens:256}]}});
+  const skill="fixture-release-review";
+  await page.evaluate(async({skill,origin})=>{
+    await window.localAgent.editSkill({name:skill,manifest:"---\nname: "+skill+"\ndescription: Fixture release review\n---\n\nRead release data.",edit:false,
+      workflow:{schema_version:1,origin,login:{page:"/login",username:"#user",password:"#pass",submit:"#sign-in",success:"#ready"},
+        version:"#version",checksum:"#sha",download:"#download"}},"project");
+    await window.localAgent.enableSkill(skill,true,"project");
+  },{skill,origin:site.origin});
+  assert((await scheduler("workflow_choices",{project_id:projectId})).skills.some(item=>item.name===skill&&item.scope==="project"));
+  const {task}=await scheduler("save",{task:{kind:"smart",title:"测试网站报告",body:"Analyze approved data",project_id:projectId,
+    zone:"UTC",rule:{type:"once",at:Date.now()+86400000},enabled:true,timeout:live?420:85,retries:0,missed:"skip",options:{report_dir:"reports",
+      workflow:{skill,scope:"project",credential_id:credential.id,policy:{mode:"fixed",profiles:[profile],requests:2,tokens:50000,seconds:live?360:60,
+        allowOnline:false,allowCharges:false}}}}});
+  async function runNow(){
+    const {run_id:id}=await scheduler("run",{id:task.id});
+    for(let attempt=0;attempt<(live?870:200);attempt++){
+      const run=(await scheduler("list")).runs.find(item=>item.id===id);
+      if(run&&!['queued','running','retry_wait'].includes(run.state))return run;
+      await wait(500);
+    }
+    throw new Error("工作流验收超时");
+  }
+  if(!live){
+    const failure=await runNow();
+    assert.equal(failure.state,"failed",JSON.stringify(failure));
+    assert.equal(failure.code,"ANALYSIS_FAILED");
+  }
+  const success=live?await runNow():undefined;
+  if(success){
+    report.modelRequests=success.details?.model_requests??0;
+    report.model="gemma4:31b";
+    assert.equal(success.state,"succeeded",JSON.stringify(success));
+    assert(report.modelRequests>=1&&report.modelRequests<=2);
+  }
+  assert.equal(site.hits.download,1);
+  const artifact=fs.readFileSync(path.join(output,"artifact-"+site.sha256+".txt"));
+  assert.equal(createHash("sha256").update(artifact).digest("hex"),site.sha256);
+  if(!live)assert.equal((await runNow()).state,"succeeded");
+  const reportPath=path.join(output,"report-"+site.sha256+".md");
+  assert(fs.readFileSync(reportPath,"utf8").includes(site.marker));
+  assert.equal(site.hits.download,1);
+  assert.match((await runNow()).result,/无新增文件/);
+  assert.equal(site.hits.download,1);
+  if(!live){
+    assert.deepEqual(seen,Array.from({length:2},()=>({model,containsArtifact:true,hasCredentials:false,tools:0})));
+    report.mockModelRequests=seen.length;
+    report.checks.push("analysis_resumes_without_download");
+  }
+  report.checks.push("website_workflow_real_download","hash_verified","unchanged_skips_analysis");
+}
 
 async function run(){
   site=await startSite();
   const env=Object.fromEntries(Object.entries(process.env).filter(([name])=>!name.startsWith("LCA_")&&name!=="ELECTRON_RUN_AS_NODE"));
   Object.assign(env,{LCA_DATA_DIR:path.join(data,"agent"),LCA_DESKTOP_DATA_DIR:path.join(data,"desktop"),
     LCA_PROVIDER:"ollama",LCA_OLLAMA_URL:"http://127.0.0.1:1",LCA_TEST_LOOPBACK_SITE:"1"});
-  app=await _electron.launch({executablePath:require("../../desktop/node_modules/electron"),args:[path.join(root,"desktop"),"--disable-gpu"],env});
+  const liveProfile=live?seedLiveProfile(env):undefined;
+  app=executable?await launchPortable(executable,env,["--disable-gpu"]):
+    await _electron.launch({executablePath:require("../../desktop/node_modules/electron"),args:[path.join(root,"desktop"),"--disable-gpu"],env});
   const page=await app.firstWindow();
   page.setDefaultTimeout(20000);
   await page.getByRole("button",{name:"Settings",exact:true}).click();
@@ -48,16 +162,20 @@ async function run(){
   assert.equal(site.hits.lookups,1);
   assert.equal(site.hits.download,0);
   report.checks.push("encrypted_at_rest","redacted_renderer","actual_chromium_post","authenticated_page");
+  if(live||process.argv.includes("--workflow"))await verifyWorkflow(page,result.entries[0],liveProfile);
   report.hits=site.hits;
   report.status="PASS";
 }
 
 run().catch(error=>{report.error=String(error.stack||error).slice(0,1600);process.exitCode=1;}).finally(async()=>{
   if(app){
-    const closed=await closeOwnedApplication(app,app.process());
-    if(closed.forced){report.status="FAIL";process.exitCode=1;}
+    try{
+      if(executable)await app.close();
+      else assert(!(await closeOwnedApplication(app,app.process())).forced);
+    }catch{report.status="FAIL";process.exitCode=1;}
   }
   if(site)await site.close();
+  if(provider){provider.closeAllConnections();await new Promise(resolve=>provider.close(resolve));}
   fs.writeFileSync(path.join(data,"report.json"),JSON.stringify(report,null,2));
   console.log(JSON.stringify({...report,dir:data}));
 });

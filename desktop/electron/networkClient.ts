@@ -1,4 +1,4 @@
-import {net,session,safeStorage} from "electron";
+import {net,session,safeStorage,type Session,type WebContents} from "electron";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {createHash,randomUUID,X509Certificate} from "node:crypto";
@@ -149,14 +149,37 @@ export class NetworkClient {
     return {route:selectNetworkRoute(url,scope,settings,process.env,this.windows,ollama),settings};
   }
 
-  async scriptEnvironment():Promise<Record<string,string>>{
+  async scriptEnvironment(project?:string):Promise<Record<string,string>>{
     try{
       const url=new URL("https://example.invalid");
-      const {route,settings}=await this.route(url,"scripts");
+      const {route,settings}=await this.route(url,project?"projectTools":"scripts");
+      if(project&&!settings.toolProjects.includes(project))return {};
       if(!route.proxy || route.proxy.username || route.proxy.password || settings.auth!=="none")return {};
       return {HTTP_PROXY:route.proxy.origin,HTTPS_PROXY:route.proxy.origin,
-        NO_PROXY:["localhost","127.0.0.1","[::1]",settings.bypass].filter(Boolean).join(",")};
+        NO_PROXY:["localhost","127.0.0.1","::1",settings.bypass].filter(Boolean).join(",")};
     }catch{return {};}
+  }
+
+  async configureWebsite(origin:string,isolated:Session,contents:WebContents){
+    const {route,settings}=await this.route(new URL(origin),"websites");
+    const proxy=route.proxy;
+    if(!proxy){await isolated.setProxy({mode:"direct"});return;}
+    const configured=proxy.origin===settings.proxyUrl;
+    const username=decodeURIComponent(proxy.username)||(configured?settings.username:"");
+    const secret=proxy.username?decodeURIComponent(proxy.password):configured?this.password:"";
+    const port=Number(proxy.port||(proxy.protocol==="https:"?443:80));
+    if(settings.auth==="ntlm"&&!username)isolated.allowNTLMCredentialsForDomains(proxy.hostname);
+    let attempted=false;
+    contents.on("login",(event,_details,challenge,callback)=>{
+      event.preventDefault();
+      const scheme=challenge.scheme.toLowerCase();
+      if(attempted||!challenge.isProxy||challenge.host.toLowerCase()!==proxy.hostname.toLowerCase()||challenge.port!==port||
+        !username||!secret||!(scheme==="basic"||scheme==="ntlm")||
+        (settings.auth!=="auto"&&settings.auth!==scheme&&!(scheme==="basic"&&proxy.username))) {callback();return;}
+      attempted=true;
+      callback(scheme==="ntlm"&&configured&&settings.domain?settings.domain+"\\"+username:username,secret);
+    });
+    await isolated.setProxy({mode:"fixed_servers",proxyRules:proxy.origin});
   }
 
   fetchFor(scope:NetworkScope,ollama=false):typeof fetch {
