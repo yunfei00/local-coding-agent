@@ -25,9 +25,16 @@ def resume(job, pid):
     return result
 
 
-def probe(command, cwd, *, inherited):
-    env = None if inherited else {key: value for key, value in os.environ.items()
-                                   if key.upper() in scheduled_program.ENV_ALLOW}
+def probe(command, cwd, *, environment):
+    env = None if environment == "inherited" else {
+        key: value for key, value in os.environ.items() if key.upper() in scheduled_program.ENV_ALLOW
+    }
+    if environment == "module_path":
+        env.update({key: value for key, value in os.environ.items() if key.upper() == "PSMODULEPATH"})
+    elif environment == "native_paths":
+        native_keys = {"PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA", "ALLUSERSPROFILE",
+                       "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432"}
+        env.update({key: value for key, value in os.environ.items() if key.upper() in native_keys})
     marker = Path(cwd) / "diagnostic-stage"
     marker.unlink(missing_ok=True)
     started = time.perf_counter()
@@ -35,12 +42,12 @@ def probe(command, cwd, *, inherited):
         proc = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=40, creationflags=subprocess.CREATE_NO_WINDOW)
     except subprocess.TimeoutExpired as exc:
-        emit(stage="direct", shell=Path(command[0]).name, inherited=inherited,
+        emit(stage="direct", shell=Path(command[0]).name, environment=environment,
              timed_out=True, checkpoint=marker.read_text() if marker.exists() else None,
              duration_ms=round((time.perf_counter() - started) * 1000),
              stdout_bytes=len(exc.stdout or b""), stderr_bytes=len(exc.stderr or b""))
     else:
-        emit(stage="direct", shell=Path(command[0]).name, inherited=inherited,
+        emit(stage="direct", shell=Path(command[0]).name, environment=environment,
              exit_code=proc.returncode, checkpoint=marker.read_text() if marker.exists() else None,
              duration_ms=round((time.perf_counter() - started) * 1000),
              stdout_bytes=len(proc.stdout), stderr_bytes=len(proc.stderr))
@@ -66,10 +73,10 @@ async def observe_launch(manager, arguments, **kwargs):
          duration_ms=session.result().duration_ms,
          checkpoint=stage_file.read_text() if stage_file.exists() else None)
     cwd = script.parent
-    probe(argv, cwd, inherited=False)
-    probe(argv, cwd, inherited=True)
+    for environment in ("module_path", "native_paths", "isolated", "inherited"):
+        probe(argv, cwd, environment=environment)
     if (pwsh := shutil.which("pwsh.exe")) and Path(pwsh) != Path(argv[0]):
-        probe([pwsh, *argv[1:]], cwd, inherited=False)
+        probe([pwsh, *argv[1:]], cwd, environment="isolated")
     return session
 
 
