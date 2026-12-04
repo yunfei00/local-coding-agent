@@ -89,15 +89,26 @@ export function mergeModelPackage(current:ModelCatalog,input:ModelPackage,secret
   const result={connections:[...current.connections],profiles:[...current.profiles]};
   const updates:Secrets=Object.create(null);
   const mapping=new Map<string,string>();
+  const matches=(source:ModelCatalog["connections"][number],item:ModelCatalog["connections"][number])=>{
+    const secret=secrets[source.connection_id];
+    return item.provider_type===source.provider_type&&item.base_url===source.base_url&&
+      (!secret||secret===existing[item.credential_reference??""]);
+  };
+  // Reserve exact identities first. Multiple accounts can use the same API URL.
+  const originals=new Map<string,ModelCatalog["connections"][number]>();
+  const usedConnections=new Set<string>();
+  if(mode!=="copy")for(const source of input.catalog.connections){
+    const exact=current.connections.find(item=>item.connection_id===source.connection_id&&matches(source,item));
+    if(exact){originals.set(source.connection_id,exact);usedConnections.add(exact.connection_id);}
+  }
   for(const source of input.catalog.connections){
     const secret=secrets[source.connection_id];
-    const matching=(item:ModelCatalog["connections"][number])=>item.provider_type===source.provider_type &&
-      item.base_url===source.base_url && (!secret || secret===existing[item.credential_reference??""]);
-    const original=mode==="copy"?undefined:current.connections.find(item=>item.connection_id===source.connection_id && matching(item))
-      ?? current.connections.find(matching);
+    const original=mode==="copy"?undefined:originals.get(source.connection_id)??current.connections.find(item=>
+      !usedConnections.has(item.connection_id)&&item.display_name===source.display_name&&matches(source,item));
     const id=original?.connection_id??randomUUID();
     mapping.set(source.connection_id,id);
     if(original){
+      usedConnections.add(original.connection_id);
       if(mode==="update")result.connections[result.connections.indexOf(original)]={...original,display_name:source.display_name};
     }else{
       const credential_reference=secret?"connection-"+id:null;

@@ -46,4 +46,20 @@ describe("model transfer",()=>{
     expect(result.catalog.profiles.find(item=>item.model_profile_id===result.chat_default)?.connection_id).toBe(added.connection_id);
     expect(current).toEqual(catalog);
   });
+
+  it("keeps accounts sharing the same endpoint distinct when importing without keys",()=>{
+    const source={...catalog.connections[0],connection_id:"partner",display_name:"Partner account",credential_reference:null};
+    const target={...catalog.connections[0],connection_id:"partner-target",display_name:"Partner account",credential_reference:"partner-key"};
+    const imported:ModelCatalog={connections:[source,catalog.connections[0]],profiles:[
+      {model_profile_id:"other-model",connection_id:"partner",display_name:"Partner model",model_id:"coding"},catalog.profiles[0],
+    ]};
+    const {header}=selectTransferModels(imported,{kind:"all"},"coder","");
+    const updated=mergeModelPackage({connections:[...catalog.connections,target],profiles:catalog.profiles},header,{},"update",{});
+    expect(updated.catalog.connections).toHaveLength(3);
+    expect(updated.catalog.profiles.find(profile=>profile.display_name==="Partner model")?.connection_id).toBe("partner-target");
+    expect(updated.catalog.profiles.find(profile=>profile.model_profile_id==="coder")?.connection_id).toBe("one");
+    expect(updated.catalog.connections.find(connection=>connection.connection_id==="partner-target")?.credential_reference).toBe("partner-key");
+    const clean=mergeModelPackage(catalog,header,{},"merge",{});
+    expect(clean.catalog.connections.find(connection=>connection.display_name==="Partner account")?.credential_reference).toBeNull();
+  });
 });
