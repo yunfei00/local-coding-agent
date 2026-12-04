@@ -198,6 +198,13 @@ async def run_program(run, active: Callable[[], bool], proxy_environment=None, *
     if cfg["inherit_proxy"]:
         env.update(proxy_environment or {})
     env.update(workflow_environment or {})
+    if os.name == "nt" and cfg["runtime"] == "powershell":
+        executable = Path(command.argv[0])
+        modules = executable.with_name("Modules")
+        # Seed native module discovery without copying PowerShell 7 module paths.
+        if (executable.name.lower() == "powershell.exe" and modules.is_dir()
+                and not any(key.upper() == "PSMODULEPATH" for key in env)):
+            env["PSModulePath"] = str(modules)
     owner=run["run_id"]
     def snapshot(session):
         result = session.result()

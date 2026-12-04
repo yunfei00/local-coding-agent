@@ -72,13 +72,9 @@ class ScheduledProgramTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(os.name=="nt","Windows cmd/PowerShell")
     async def test_windows_real_cmd_and_powershell(self):
         (self.root/"批处理 空格.cmd").write_text("@echo off\nif not \"%~1\"==\"two words\" exit /b 7\necho CMD_MARKER\n",encoding="ascii")
-        stages = ["", ""]
-        if os.environ.get("LCA_TEST_SCHEDULED_CHECKPOINT") == "1":
-            stages = [f"[IO.File]::WriteAllText([IO.Path]::Combine($PSScriptRoot, 'diagnostic-stage'), '{stage}')\n"
-                      for stage in ("entered", "stdin_eof")]
         (self.root/"PowerShell 空格.ps1").write_text(
-            "param([string]$Label)\n" + stages[0] + "if ($Label -ne 'two words') {exit 8}\n"
-            "if ([Console]::In.ReadLine() -ne $null) {exit 9}\n" + stages[1] + "Write-Output PS_MARKER\n", encoding="utf-8"
+            "param([string]$Label)\nif ($Label -ne 'two words') {exit 8}\n"
+            "if ([Console]::In.ReadLine() -ne $null) {exit 9}\nWrite-Output PS_MARKER\n", encoding="utf-8"
         )
         expected={"cmd":"CMD_MARKER","powershell":"PS_MARKER"}
         for runtime,filename in [("cmd","批处理 空格.cmd"),("powershell","PowerShell 空格.ps1")]:

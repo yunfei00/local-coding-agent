@@ -1,4 +1,5 @@
 import {describe,it,expect} from "vitest";
+import {randomUUID} from "node:crypto";
 import {createServer} from "node:http";
 import {startCompatibleGateway,startLocalModelGateway} from "./localModelGateway";
 describe("local model gateway",()=>{
@@ -29,6 +30,40 @@ describe("local model gateway",()=>{
       expect(gateway.usage().interruption).toMatchObject({source:"gateway",category:"budget",status:429});
       expect(forwarded).toBe(1);
     }finally{
+      await gateway.close();
+      await new Promise<void>(resolve=>{upstream.close(()=>resolve());upstream.closeAllConnections();});
+    }
+  });
+
+  it("forwards complete source evidence from tool results to the configured Ollama endpoint", async () => {
+    const marker = randomUUID();
+    const messages = [
+      {role:"user",content:"请读取源码并核对调用关系。"},
+      {role:"assistant",content:null,tool_calls:[{id:"call_read",type:"function",
+        function:{name:"read",arguments:JSON.stringify({filePath:"src/pricing.py"})}}]},
+      {role:"tool",tool_call_id:"call_read",content:"def calculate_total(): pass\n".repeat(3000) + "# " + marker},
+    ];
+    let forwarded: unknown;
+    const upstream = createServer(async (request,response) => {
+      let body = "";
+      for await (const chunk of request) body += String(chunk);
+      forwarded = JSON.parse(body);
+      response.end("{}");
+    });
+    await new Promise<void>(resolve => upstream.listen(0,"127.0.0.1",resolve));
+    const port = (upstream.address() as {port:number}).port;
+    const gateway = await startLocalModelGateway("gemma4:31b",port,{
+      requests:1,inputBytes:262144,maxOutput:1024,durationMs:5000,allowTools:true,
+    });
+    try {
+      const response = await fetch(`http://127.0.0.1:${gateway.port}/v1/chat/completions`,{
+        method:"POST",headers:{authorization:"Bearer "+gateway.token},
+        body:JSON.stringify({model:"gemma4:31b",messages}),
+      });
+      expect(response.status).toBe(200);
+      await response.text();
+      expect(forwarded).toMatchObject({model:"gemma4:31b",messages});
+    } finally {
       await gateway.close();
       await new Promise<void>(resolve=>{upstream.close(()=>resolve());upstream.closeAllConnections();});
     }
