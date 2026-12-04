@@ -176,6 +176,10 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/validation/v250-website.cjs --skill-mock
 
+      - name: Windows v2.5 project proxy inheritance and revocation
+        if: runner.os == 'Windows'
+        run: node scripts/validation/opencode/desktop-live.cjs --mock --proxy-scope
+
       - name: Native MCP stdio and Streamable HTTP integration
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/p2-mcp-native.cjs
@@ -241,6 +245,9 @@ jobs:
             validation-reports/v2-opencode-desktop-mock.json
             validation-reports/v2-opencode-desktop-recovery.json
             validation-reports/v2-opencode-desktop-text-recovery.json
+            validation-reports/v250-opencode-proxy-scope.json
+            validation-reports/v250-website-*/report.json
+            validation-reports/v250-model-transfer-*/report.json
           if-no-files-found: ignore
 
       - name: Retain native MCP integration evidence

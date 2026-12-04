@@ -203,6 +203,25 @@ async function verifyWorkflow(page,credential,liveProfile,env){
     assert.equal(site.hits.download,2);
     report.trial={mockModelRequests:seen.length-report.mockModelRequests,downloads:1};
     report.checks.push("one_shot_trial_uses_own_output_and_leaves_schedule_unchanged");
+    const analysisStart=seen.length;
+    for(const mode of ["available","all"]){
+      const folder=path.join(output,mode);
+      fs.mkdirSync(folder);
+      const filename="artifact-"+site.sha256+".txt";
+      fs.linkSync(path.join(output,filename),path.join(folder,filename));
+      const saved=await scheduler("save",{task:{...draft,title:"策略验收 "+mode,options:{...draft.options,report_dir:"reports/"+mode,
+        workflow:{...draft.options.workflow,policy:{...draft.options.workflow.policy,mode,requests:2}},
+      }}});
+      const check=await terminal((await scheduler("run",{id:saved.task.id})).run_id);
+      assert.equal(check.state,mode==="all"?"partial":"succeeded",JSON.stringify(check));
+      assert.deepEqual(check.details.attempts.map(item=>[item.id,item.status]),[[primary,"failed"],[fallback,"succeeded"]]);
+      const combined=fs.readFileSync(check.details.output_file,"utf8");
+      assert(combined.includes(site.marker)&&combined.includes(primary)&&combined.includes(fallback));
+    }
+    assert.equal(site.hits.download,2);
+    report.strategies={available:"succeeded",all:"partial",mockModelRequests:seen.length-analysisStart};
+    assert.equal(report.strategies.mockModelRequests,4);
+    report.checks.push("available_and_all_use_same_verified_artifact");
     site.holdNextRelease();
     const cancelled=(await scheduler("run",{id:task.id})).run_id;
     for(let attempt=0;site.hits.download<3;attempt++){
@@ -216,7 +235,7 @@ async function verifyWorkflow(page,credential,liveProfile,env){
     assert.equal(uncertain.state,"waiting_approval",JSON.stringify(uncertain));
     assert.equal(uncertain.code,"WORKFLOW_REVIEW_REQUIRED");
     assert.equal(site.hits.download,3);
-    assert.equal(seen.length,5);
+    assert.equal(seen.length,9);
     report.checks.push("active_download_cancelled","uncertain_download_needs_review_without_replay");
   }
   report.checks.push("website_workflow_real_download","hash_verified","unchanged_skips_analysis");
