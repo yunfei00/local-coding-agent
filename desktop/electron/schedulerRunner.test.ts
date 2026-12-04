@@ -47,7 +47,7 @@ test("timeout aborts the operation and retries only the final database write on 
   const finishes:unknown[]=[];
   const execute=vi.fn(async (_run:ScheduledRun, signal:AbortSignal)=>{
     await new Promise<void>(resolve=>signal.addEventListener("abort",()=>resolve(),{once:true}));
-    return {state:"succeeded" as const};
+    return {state:"succeeded" as const,details:{model_requests:2,attempts:[{id:"primary",status:"failed",reason:"connection"}]}};
   });
   let claimed=false;
   const runner=new SchedulerRunner({
@@ -69,6 +69,7 @@ test("timeout aborts the operation and retries only the final database write on 
     await vi.advanceTimersByTimeAsync(5_000);
     await runner.tick();
     expect(execute).toHaveBeenCalledTimes(1);
-    expect(finishes).toEqual(Array(2).fill({id:job.run_id,state:"failed",code:"TIMEOUT"}));
+    expect(finishes).toEqual(Array(2).fill({id:job.run_id,state:"failed",code:"TIMEOUT",
+      details:{model_requests:2,attempts:[{id:"primary",status:"failed",reason:"connection"}]}}));
   } finally {await runner.stop();}
 });

@@ -23,6 +23,7 @@ const skillOnly=process.argv.includes("--skill-live");
 const skillMock=process.argv.includes("--skill-mock");
 const parameters=process.argv.includes("--parameters");
 const steps=process.argv.includes("--steps");
+const slowLogin=process.argv.includes("--slow-login");
 const sessionReuse=process.argv.includes("--session-reuse");
 const executable=process.argv.find(arg=>arg.startsWith("--exe="))?.slice(6);
 const report={status:"FAIL",live:live||skillOnly,modelRequests:0,checks:[]};
@@ -262,7 +263,9 @@ async function verifyWorkflow(page,credential,liveProfile,env){
     }
   }else if(live)success=await runNow();
   if(success){
-    report.modelRequests=(success.details?.model_requests??0)-seen.length;
+    const total=success.details?.model_requests;
+    report.modelRequests=Number.isSafeInteger(total)&&total>=seen.length?total-seen.length:null;
+    report.mockModelRequests=seen.length;
     report.model="gemma4:31b";
     assert.equal(success.state,"succeeded",JSON.stringify(success));
     assert(report.modelRequests>=1&&report.modelRequests<=2);
@@ -415,7 +418,7 @@ with closing(SQLiteStore()) as store:
 }
 
 async function run(){
-  site=await startSite();
+  site=await startSite(slowLogin?{firstPageDelayMs:13_000}:{});
   const env=Object.fromEntries(Object.entries(process.env).filter(([name])=>!name.startsWith("LCA_")&&name!=="ELECTRON_RUN_AS_NODE"));
   Object.assign(env,{LCA_DATA_DIR:path.join(data,"agent"),LCA_DESKTOP_DATA_DIR:path.join(data,"desktop"),
     LCA_PROVIDER:"ollama",LCA_OLLAMA_URL:"http://127.0.0.1:1",LCA_TEST_LOOPBACK_SITE:"1"});
@@ -451,6 +454,7 @@ async function run(){
   assert.equal(site.hits.lookups,1);
   assert.equal(site.hits.download,0);
   report.checks.push("encrypted_at_rest","redacted_renderer","actual_chromium_post","authenticated_page");
+  if(slowLogin)report.checks.push("login_marker_returned_after_legacy_12_second_cutoff");
   if(live||process.argv.includes("--workflow"))await verifyWorkflow(page,result.entries[0],liveProfile,env);
   if(sessionReuse){
     assert.equal(site.hits.login,1);

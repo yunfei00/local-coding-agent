@@ -182,12 +182,17 @@ class SchedulerQueueTests(unittest.TestCase):
         query = {"kind":"mcp","server":server.id,"fingerprint":fingerprint,
                  "tool":"echo","arguments":{"message":"WORKFLOW_MCP_VERIFIED_MARKER"}}
 
-        async def invoke(step):
-            return await execute_step(active, runtime, "test", {"step":step,"project_id":"proj"}, "", ())
+        async def invoke(step, previous=None):
+            return await execute_step(active, runtime, "test", {"step":step,"project_id":"proj","previous":previous}, "", ())
 
         result = asyncio.run(invoke(query))
         self.assertEqual(result["state"], "succeeded")
         self.assertIn("WORKFLOW_MCP_VERIFIED_MARKER", result["output"])
+        reference = {**query,"arguments":{},"usePreviousOutput":"message","ifPreviousContains":"PROGRAM_OUTPUT"}
+        skipped = asyncio.run(invoke(reference, "different result"))
+        self.assertIn("已跳过", skipped["output"])
+        matched = asyncio.run(invoke(reference, "PROGRAM_OUTPUT verified"))
+        self.assertIn("PROGRAM_OUTPUT verified", matched["output"])
         with self.assertRaises(ValidationError):
             asyncio.run(invoke({**query,"arguments":{"message":123}}))
         with self.assertRaisesRegex(ValueError, "未声明只读"):

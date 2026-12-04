@@ -33,7 +33,7 @@ function ParameterEditor({schema,onChange}:{schema?:SkillParameterSchema;onChang
     <button type="button" disabled={fields.length>=32} onClick={()=>onChange({schema_version:1,fields:[...fields,{id:"",label:"",type:"string",required:true}]})}>添加参数定义</button>
   </fieldset>;
 }
-export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:boolean;onAddTask?:(name:string,scope:string)=>void;
+export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:boolean;onAddTask?:(name:string,scope:string,website:boolean)=>void;
   initialDraft?:{name:string;manifest:string}}){
   const [skills,setSkills]=useState<Skill[]>([]);
   const [name,setName]=useState("");
@@ -125,8 +125,7 @@ export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:
       })}>编辑 SKILL.md</button>
       {onAddTask&&skill.enabled&&<button disabled={locked} onClick={()=>void act(async()=>{
         const saved=await window.localAgent.readSkill(skill.name,scope);
-        if(!saved.workflow)throw new Error("请先配置可定时执行的工作流");
-        onAddTask(skill.name,scope);
+        onAddTask(skill.name,scope,Boolean(saved.workflow));
       })}>添加到任务中心</button>}
       <button disabled={busy} onClick={()=>void act(()=>window.localAgent.openSkillFolder(skill.name,scope))}>打开技能目录</button>
       <button disabled={locked} onClick={()=>setCopy({source:skill.name,name:skill.name+"-copy"})}>复制技能</button>

@@ -97,9 +97,10 @@ export class OpenCodeSupervisor {
     return {authorization:"Basic "+Buffer.from("opencode:"+this.password).toString("base64")};
   }
   async request(route:string,method="GET",body?:unknown):Promise<unknown>{
-    const session = /^\/api\/session\/([A-Za-z0-9_-]+)(\/interrupt|\/prompt|\/model|\/context)?$/.exec(route);
+    const session = /^\/api\/session\/([A-Za-z0-9_-]+)(\/interrupt|\/prompt|\/model|\/context|\/compact)?$/.exec(route);
     const approval = /^\/api\/session\/[A-Za-z0-9_-]+\/permission\/per[A-Za-z0-9_-]+\/reply$/.test(route);
     const probePermission = this.options.compatibilityProbe === true && /^\/api\/session\/[A-Za-z0-9_-]+\/permission$/.test(route);
+    const probeCompaction = this.options.compatibilityProbe === true && session?.[2] === "/compact";
     const promptAllowed = this.localChat || this.options.allowPrompt === true;
     const privateContext = method === "GET" && session?.[2] === "/context" && this.options.allowPrompt === true;
     // Managed-inventory routes are bound to this runtime's own project directory. They
@@ -116,7 +117,7 @@ export class OpenCodeSupervisor {
       privateContext || (method==="POST" && (route==="/api/session" || (session && (session[2]==="/interrupt" || (promptAllowed && session[2]==="/prompt"))))) ||
       (this.options.allowPrompt === true && (
         ((method==="DELETE" || method==="PATCH") && !!session && !session[2]) ||
-        (method==="POST" && (approval || probePermission || session?.[2]==="/model"))));
+        (method==="POST" && (approval || probePermission || probeCompaction || session?.[2]==="/model"))));
     if(!allowed) throw new Error("Route not allowed");
     if(method==="POST" && route==="/api/session"){
       const input=body as {title?:unknown;permissions?:unknown;location?:{directory?:unknown}}|undefined;
@@ -165,6 +166,9 @@ export class OpenCodeSupervisor {
         if(total>MAX_TURN_IMAGE_BYTES) throw new Error("同一条消息的处理后图片不得超过 6 MiB");
       }
       body={text:input.text,...(input.id ? {id:input.id} : {}),...(input.delivery ? {delivery:input.delivery,resume:false} : {}),...(files ? {files} : {})};
+    } else if(probeCompaction) {
+      if(body!==undefined) throw new Error("Unexpected request body");
+      body={};
     } else if(mcpAdmin) {
       if(method==="PUT"){
         const config=(body as {config?:unknown}|undefined)?.config;

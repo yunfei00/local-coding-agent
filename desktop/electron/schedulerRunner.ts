@@ -73,7 +73,8 @@ export class SchedulerRunner {
     finally {clearTimeout(deadline);}
     if (controller.signal.aborted) {
       const reason=controller.signal.reason;
-      result={state:reason==="TIMEOUT"?"failed":"interrupted",code:typeof reason==="string"?reason:"INTERRUPTED"};
+      result={state:reason==="TIMEOUT"?"failed":"interrupted",code:typeof reason==="string"?reason:"INTERRUPTED",
+        ...(result.details?{details:result.details}:{})};
     }
     try {
       // A reconnect may permit a pending final write, but never re-executes its effect.

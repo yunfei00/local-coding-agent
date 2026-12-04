@@ -227,14 +227,26 @@ def smart_options(raw):
                 not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", step["id"]) or step.get("kind") not in ("program", "mcp") for step in steps) or
             len({step["id"] for step in steps}) != len(steps)):
             raise ValueError("无效的工作流步骤")
-        for step in steps:
+        for index, step in enumerate(steps):
+            rules = {"ifPreviousContains", "usePreviousOutput"} & step.keys()
+            if rules and index == 0:
+                raise ValueError("第一个步骤没有前序输出")
+            match = step.get("ifPreviousContains")
+            if "ifPreviousContains" in rules and (not isinstance(match, str) or not 1 <= len(match) <= 256):
+                raise ValueError("前序输出的匹配条件无效")
+            output = step.get("usePreviousOutput")
+            if "usePreviousOutput" in rules and (
+                (step["kind"] == "program" and output is not True) or
+                (step["kind"] == "mcp" and (not isinstance(output, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]{0,63}", output)))
+            ):
+                raise ValueError("前序输出传递目标无效")
             if step["kind"] == "program":
-                if (set(step) != {"id", "kind", "task", "revision"} or not isinstance(step["task"], str) or
+                if (set(step) - rules != {"id", "kind", "task", "revision"} or not isinstance(step["task"], str) or
                         type(step["revision"]) is not int or step["revision"] < 1):
                     raise ValueError("工作流程序必须引用已授权任务")
-            elif (set(step) != {"id", "kind", "server", "tool", "arguments", "fingerprint"} or
+            elif (set(step) - rules != {"id", "kind", "server", "tool", "arguments", "fingerprint"} or
                   any(not isinstance(step[key], str) or not 1 <= len(step[key]) <= 128 for key in ("server", "tool", "fingerprint")) or
-                  not isinstance(step["arguments"], dict)):
+                  not isinstance(step["arguments"], dict) or output in step["arguments"]):
                 raise ValueError("无效的只读 MCP 步骤")
         result["workflow"] = workflow
     return result
@@ -583,12 +595,21 @@ class TaskSchedulerStore:
                 raise ValueError("工作流步骤授权已撤销")
             checkpoint = json.loads(row["value"])
             workflow = json.loads(row["options"]).get("workflow", {})
-            step = next((item for item in workflow.get("steps", []) if item["id"] == step_id), None)
+            steps = workflow.get("steps", [])
+            index = next((i for i, item in enumerate(steps) if item["id"] == step_id), None)
+            step = steps[index] if index is not None else None
             if not step or checkpoint["phase"] != "downloaded":
                 raise ValueError("当前步骤或下载证据未获授权")
             identity = (row["id"], row["revision"], checkpoint["sha256"], step_id)
             existing = self.db.execute("""SELECT owner,state,evidence FROM scheduled_workflow_steps
                 WHERE task_id=? AND revision=? AND sha256=? AND step_id=?""", identity).fetchone()
+            previous = None
+            if index:
+                previous = self.db.execute("""SELECT evidence FROM scheduled_workflow_steps
+                    WHERE task_id=? AND revision=? AND sha256=? AND step_id=? AND state='completed'""",
+                    (*identity[:3], steps[index-1]["id"])).fetchone()
+                if not previous:
+                    raise ValueError("前序工作流步骤尚未完成")
             if operation == "begin":
                 if existing:
                     raise ValueError("步骤已经执行或状态不确定，需要人工检查")
@@ -602,7 +623,7 @@ class TaskSchedulerStore:
                 return {}
             return {"step":step,"record":dict(existing) if existing else None,"root": self._scope(row),
                     "artifact":checkpoint["sha256"],"timeout":row["timeout"],
-                    "project_id":row["project_id"]}
+                    "project_id":row["project_id"],"previous":previous["evidence"] if previous else None}
 
     def workflow_program(self, project_id, task_id, revision=None):
         task = self._task(task_id)

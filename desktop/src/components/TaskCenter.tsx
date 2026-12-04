@@ -3,8 +3,9 @@ import {Modal} from "./Modal";
 import type {ParameterValue,SkillParameterSchema} from "../../electron/skillParameters";
 
 type Rule = {type:string; time?:string; at?:number; minutes?:number; days?:number[]; exclude?:string[]};
-type WorkflowStep={kind:"program";task:string;key?:string;id?:string}|{kind:"mcp";server:string;tool:string;
-  arguments:Record<string,unknown>|null;argumentText?:string;key?:string;id?:string};
+type WorkflowStep=({kind:"program";task:string;usePreviousOutput?:true}|{kind:"mcp";server:string;tool:string;
+  arguments:Record<string,unknown>|null;argumentText?:string;usePreviousOutput?:string})&
+  {ifPreviousContains?:string;key?:string;id?:string};
 type WorkflowDraft={skill:string;scope:string;credential_id:string;policy:{
   mode:string;profiles:string[];requests:number;tokens:number;seconds:number;allowOnline:boolean;allowCharges:boolean
 };parameters?:Record<string,ParameterValue>;steps?:WorkflowStep[]};
@@ -251,7 +252,20 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
                       change({...step,argumentText,arguments:args});
                     }}/></label>
                 </>}
-                <button type="button" onClick={()=>setProgram("workflow",{...workflow,steps:workflow.steps?.filter((_,at)=>at!==index)})}>移除此步骤</button>
+                {index>0&&<>
+                  <label>仅当前序结果包含文字时执行<input maxLength={256} value={step.ifPreviousContains??""}
+                    onChange={event=>change({...step,ifPreviousContains:event.target.value||undefined})}/></label>
+                  {step.kind==="program"?<label><input type="checkbox" checked={step.usePreviousOutput===true}
+                    onChange={event=>change({...step,usePreviousOutput:event.target.checked?true:undefined})}/>
+                    提供脱敏前序结果环境变量 LCA_WORKFLOW_PREVIOUS_OUTPUT</label>:
+                    <label>接收脱敏前序结果的 MCP 参数名（可选）<input maxLength={64} value={step.usePreviousOutput??""}
+                    onChange={event=>change({...step,usePreviousOutput:event.target.value||undefined})}/></label>}
+                </>}
+                <button type="button" onClick={()=>{
+                  const remaining=workflow.steps?.filter((_,at)=>at!==index);
+                  if(index===0&&remaining?.length)remaining[0]={...remaining[0],ifPreviousContains:undefined,usePreviousOutput:undefined};
+                  setProgram("workflow",{...workflow,steps:remaining});
+                }}>移除此步骤</button>
               </fieldset>;
             })}
             <button type="button" disabled={(workflow.steps?.length??0)>=16||!choices.programs?.length}

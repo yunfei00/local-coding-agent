@@ -14,7 +14,7 @@ const forwardedFields = ["top_p","stop","seed","presence_penalty","frequency_pen
 const parameterNames = new Set(["model","temperature","top_p","n","presence_penalty","frequency_penalty","max_tokens",
   "max_completion_tokens","reasoning_effort","thinking","reasoning_content","tool_choice","tools","messages","stream_options"]);
 
-function providerError(payload: unknown, status: number): string {
+function providerError(payload: unknown, status: number) {
   const value = payload && typeof payload === "object" && "error" in payload ? payload.error : undefined;
   const error = value && typeof value === "object" ? value as Record<string, unknown> : {};
   const message = String(error.message ?? (typeof value === "string" ? value : "")).slice(0,8192);
@@ -28,7 +28,8 @@ function providerError(payload: unknown, status: number): string {
     /fixed|only .* supported|must (?:be|equal) /i.test(message) ? "供应商要求固定参数值或指定格式" :
     status === 401 || status === 403 ? "供应商拒绝凭据或模型权限" :
     status === 404 || code === "model_not_found" ? "供应商未找到模型或端点" : "供应商拒绝请求";
-  return [describe, code && `code=${code}`, param && `param=${param}`].filter(Boolean).join(" / ");
+  return {message:[describe, code && `code=${code}`, param && `param=${param}`].filter(Boolean).join(" / "),
+    ...(code?{code}:{}),...(param?{param}:{})};
 }
 
 async function readError(response: Response): Promise<unknown> {
@@ -84,10 +85,10 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   let failure:string|undefined;
   const active=new Set<AbortController>();
   const server=createServer(async(req,res)=>{
-    const reject=(status:number,reason?:string)=>{
+    const reject=(status:number,reason?:string,metadata?:{code?:unknown;param?:unknown})=>{
       lastStatus=status;failure=reason;
       if(!res.headersSent)res.writeHead(status,{"content-type":"application/json"});
-      res.end(JSON.stringify({error:{message:reason ?? "Request rejected"}}));
+      res.end(JSON.stringify({error:{message:reason ?? "Request rejected",code:metadata?.code,param:metadata?.param}}));
     };
     const actual=Buffer.from(req.headers.authorization??"");
     const expected=Buffer.from("Bearer "+token);
@@ -223,7 +224,8 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         const limit=classifyProviderLimit(response.status,payload);
         if(!limit){
           if(response.status<500)failedBody=undefined;
-          return reject(response.status,providerError(payload,response.status));
+          const failure=providerError(payload,response.status);
+          return reject(response.status,failure.message,failure);
         }
         const wait=retryAfterMs(response.headers.get("retry-after"),Date.now()) ??
           (response.headers.has("retry-after") ? Infinity : 1000);

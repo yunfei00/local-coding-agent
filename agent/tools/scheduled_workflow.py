@@ -28,6 +28,13 @@ async def execute_step(scheduler, runtime, run_id, context, artifact, exact_secr
     step = context["step"]
     project_id = context["project_id"]
     active = lambda: scheduler.active(run_id)
+    previous = context.get("previous")
+    condition = step.get("ifPreviousContains")
+    if condition and (not previous or condition not in previous):
+        return {"state": "succeeded", "output": "已跳过，前序输出未匹配授权条件"}
+    output_reference = step.get("usePreviousOutput")
+    if output_reference and not previous:
+        raise ValueError("缺少已核验的前序输出")
     if step["kind"] == "program":
         run = scheduler.workflow_program(project_id, step["task"], step["revision"])
         root = Path(context["root"]).resolve(strict=True)
@@ -38,9 +45,12 @@ async def execute_step(scheduler, runtime, run_id, context, artifact, exact_secr
         run["run_id"] = run_id
         timeouts = [value for value in (context["timeout"], run["timeout"]) if value > 0]
         run["timeout"] = min(timeouts) if timeouts else 0
-        result = await run_program(run, active, workflow_environment={
+        environment = {
             "LCA_WORKFLOW_ARTIFACT": str(file), "LCA_WORKFLOW_SHA256": context["artifact"],
-        })
+        }
+        if output_reference:
+            environment["LCA_WORKFLOW_PREVIOUS_OUTPUT"] = previous[:4096]
+        result = await run_program(run, active, workflow_environment=environment)
         result["command"] = command.cmd or command.argv
         result.pop("retryable", None)
         exact_secrets = (*exact_secrets, *run["options"]["env"].values())
@@ -48,7 +58,10 @@ async def execute_step(scheduler, runtime, run_id, context, artifact, exact_secr
         server, _ = mcp_target(runtime, project_id, step["server"], step["fingerprint"])
         config = server.to_client_config(secret_env=runtime.secret_env.get(server.id))
         exact_secrets = (*exact_secrets, *config.env.values())
-        arguments = json.dumps(step["arguments"], ensure_ascii=False)
+        args = dict(step["arguments"])
+        if output_reference:
+            args[output_reference] = previous[:4096]
+        arguments = json.dumps(args, ensure_ascii=False)
         if redact_text(arguments, exact_secrets=exact_secrets, max_chars=16384) != arguments:
             raise ValueError("只读 MCP 参数含受保护信息")
         client = MCPClientManager([config], max_output_chars=8_192)
@@ -59,11 +72,11 @@ async def execute_step(scheduler, runtime, run_id, context, artifact, exact_secr
             adapter = MCPToolAdapter(client, descriptor, trusted=True) if descriptor else None
             if not adapter or adapter.permission_metadata()["risk"] != "mcp_read_only":
                 raise ValueError("该 MCP 工具未声明只读能力")
-            validate(instance=step["arguments"], schema=descriptor.input_schema)
+            validate(instance=args, schema=descriptor.input_schema)
             if not active():
                 raise ValueError("工作流授权已撤销")
             mcp_target(runtime, project_id, step["server"], step["fingerprint"])
-            data = await client.call_tool(server.name, descriptor.name, step["arguments"])
+            data = await client.call_tool(server.name, descriptor.name, args)
             result = {"state": "failed" if data["is_error"] else "succeeded", "details": data}
         finally:
             await client.disconnect_all()
