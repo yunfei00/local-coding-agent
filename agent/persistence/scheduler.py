@@ -207,6 +207,15 @@ def smart_options(raw):
         raise ValueError("报告目录必须在工程内")
     result = {"read_paths":list(dict.fromkeys(reads)),"report_dir":output,"include_git":git,"skills":list(dict.fromkeys(skills)),
               "mcp_actions":list(dict.fromkeys(mcp))}
+    native = raw.get("native_skill")
+    if native is not None:
+        if (not isinstance(native, dict) or set(native) != {"name","scope","digest","parameters"} or
+                not isinstance(native["name"], str) or native["name"] not in skills or native["scope"] not in ("global","project") or
+                not isinstance(native["digest"], str) or not re.fullmatch(r"[a-f0-9]{64}", native["digest"]) or
+                not isinstance(native["parameters"], dict) or len(json.dumps(native["parameters"], ensure_ascii=False)) > 32768 or
+                any(type(value) not in (str, int, float, bool) for value in native["parameters"].values()) or not reads):
+            raise ValueError("无效的原生技能绑定")
+        result["native_skill"] = native
     workflow = raw.get("workflow")
     if workflow is not None:
         if (not isinstance(workflow, dict) or (set(workflow) - {"parameters", "steps"}) != {
@@ -333,7 +342,8 @@ class TaskSchedulerStore:
             options = validate_program(data.get("options"))
         if kind == "smart" and data.get("options"):
             options=smart_options(data["options"])
-        if trial and (not authorize or not (kind == "program" and program_fingerprint or kind == "smart" and options.get("workflow"))):
+        if trial and (not authorize or not (kind == "program" and program_fingerprint or kind == "smart" and
+                                            (options.get("workflow") or options.get("native_skill")))):
             raise ValueError("试运行需要确认程序或工作流授权")
         if kind != "reminder" and isinstance(data.get("options"),dict):
             for name in ("notify_success","notify_failure"):

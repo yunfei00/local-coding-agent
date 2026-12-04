@@ -1616,7 +1616,7 @@ function App() {
         <SkillsSettingsSection running={runningTurnId!==null} initialDraft={skillEditorDraft} onAddTask={(name,scope,website)=>{
           setScheduleEdit({title:name,kind:"smart",body:website?"执行已授权的网站工作流":"使用技能 "+name+" 分析所选范围并生成报告",
             timeout:0,project_id:workspace?.id,source_thread_id:activeThread?.id,
-            options:{...blankProgram(),...(website?{workflow:blankWorkflow(name,scope)}:{skills:[name]})}});
+            options:{...blankProgram(),...(website?{workflow:blankWorkflow(name,scope)}:{skills:[name],native_skill:{name,scope}})}});
           setSkillsCenterOpen(false);setSkillEditorDraft(undefined);setTaskCenterOpen(true);
         }} />
       </Modal>}

@@ -25,10 +25,12 @@ declare global {
       rollbackSkill:(name:string,scope:string)=>Promise<void>;
       listSkills:(scope?:string)=>Promise<{name:string;enabled:boolean}[]>;
       websiteCredential:(operation:string,payload?:Record<string,unknown>)=>Promise<Record<string,unknown>>;
-      readSkill:(name:string,scope?:string)=>Promise<{manifest:string;enabled:boolean;workflow?:unknown}>;
+      readSkill:(name:string,scope?:string)=>Promise<{manifest:string;enabled:boolean;workflow?:unknown;
+        parameters?:import("../electron/skillParameters").SkillParameterSchema}>;
       draftSkill:(payload:Record<string,unknown>)=>Promise<{name:string;manifest:string;model_requests:number}>;
       cancelSkillDraft:()=>Promise<void>;
-      editSkill:(input:{name:string;manifest:string;edit:boolean},scope?:string)=>Promise<void>;
+      editSkill:(input:{name:string;manifest:string;edit:boolean;workflow?:unknown;
+        parameters?:import("../electron/skillParameters").SkillParameterSchema},scope?:string)=>Promise<void>;
       openSkillFolder:(name:string,scope?:string)=>Promise<void>;
       getExecutionSettings:()=>Promise<import("../electron/executionSettings").ExecutionSettings>;
       saveExecutionSettings:(value:unknown)=>Promise<import("../electron/executionSettings").ExecutionSettings>;

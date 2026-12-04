@@ -5,15 +5,16 @@ type Skill={name:string;enabled:boolean;recoveryRequired?:boolean};
 type WorkflowForm={schema_version:1;origin:string;login:{page:string;username:string;password:string;submit:string;success:string;
   pageSeconds?:number;confirmationSeconds?:number;authOrigin?:string;redirectOrigins?:string[]};
   version:string;checksum:string;download:string;parameters?:SkillParameterSchema};
-type Editor={name:string;manifest:string;edit:boolean;workflow?:WorkflowForm};
+type Editor={name:string;manifest:string;edit:boolean;workflow?:WorkflowForm;parameters?:SkillParameterSchema};
 const emptyWebsite=():WorkflowForm=>({schema_version:1,origin:"",login:{page:"/login",username:"",password:"",submit:"",success:""},
   version:"",checksum:"",download:""});
 
-function ParameterEditor({schema,onChange}:{schema?:SkillParameterSchema;onChange:(value:SkillParameterSchema)=>void}){
+function ParameterEditor({schema,onChange,website=false}:{schema?:SkillParameterSchema;onChange:(value:SkillParameterSchema)=>void;website?:boolean}){
   const fields=schema?.fields??[];
   const edit=(index:number,patch:Partial<SkillParameter>)=>onChange({schema_version:1,fields:fields.map((field,i)=>i===index?{...field,...patch}:field)});
   return <fieldset><legend>运行参数</legend>
-    <p>网页查询和下载定位可通过双花括号引用参数，例如 <code>{"#release-{{channel}}"}</code>。</p>
+    {website?<p>网页查询和下载定位可通过双花括号引用参数，例如 <code>{"#release-{{channel}}"}</code>。</p>:
+      <p>任务运行时向本地模型提供填写的参数，凭据引用由应用保留。</p>}
     {fields.map((field,index)=><div className="scheduler-row" key={index}>
       <label>参数标识<input value={field.id} onChange={event=>edit(index,{id:event.target.value})}/></label>
       <label>显示名称<input value={field.label} onChange={event=>edit(index,{label:event.target.value})}/></label>
@@ -69,6 +70,7 @@ export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:
         }}/></label>
       <label>SKILL.md<textarea rows={12} disabled={locked} value={editor.manifest}
         onChange={event=>setEditor({...editor,manifest:event.target.value})}/></label>
+      {!editor.workflow&&<ParameterEditor schema={editor.parameters} onChange={parameters=>setEditor({...editor,parameters})}/>}
       <details><summary>网站工作流</summary>
         {!editor.workflow?<button onClick={()=>setEditor({...editor,workflow:emptyWebsite()})}>配置网站工作流</button>:<>
           <div className="scheduler-form">
@@ -92,7 +94,7 @@ export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:
                   [key]:event.target.value!==""?event.target.valueAsNumber:undefined}}})}/>
             </label>)}
           </div>
-          <ParameterEditor schema={editor.workflow.parameters} onChange={parameters=>setEditor({...editor,workflow:{...editor.workflow!,parameters}})}/>
+          <ParameterEditor website schema={editor.workflow.parameters} onChange={parameters=>setEditor({...editor,workflow:{...editor.workflow!,parameters}})}/>
         </>}
       </details>
       <div className="scheduler-row">
@@ -129,7 +131,8 @@ export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:
       <button disabled={locked} onClick={()=>void act(()=>window.localAgent.enableSkill(skill.name,!skill.enabled,scope))}>{skill.enabled?"禁用":"启用"}</button>
       <button disabled={locked||skill.enabled} onClick={()=>void act(async()=>{
         const saved=await window.localAgent.readSkill(skill.name,scope);
-        setPreview(false);setEditor({name:skill.name,manifest:saved.manifest,edit:true,workflow:saved.workflow as WorkflowForm|undefined});
+        setPreview(false);setEditor({name:skill.name,manifest:saved.manifest,edit:true,
+          workflow:saved.workflow as WorkflowForm|undefined,parameters:saved.parameters});
       })}>编辑 SKILL.md</button>
       {onAddTask&&skill.enabled&&<button disabled={locked} onClick={()=>void act(async()=>{
         const saved=await window.localAgent.readSkill(skill.name,scope);

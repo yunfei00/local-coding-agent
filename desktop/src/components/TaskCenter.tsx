@@ -19,6 +19,7 @@ export type ProgramOptions={
   notify_success?:boolean;notify_failure?:boolean;
   overlap?:"skip"|"coalesce";
   workflow?:WorkflowDraft;
+  native_skill?:{name:string;scope:string;digest?:string;parameters?:Record<string,ParameterValue>};
 };
 export type Task = {
   id?:string; revision?:number; title:string; kind:string; body:string; project_id:string; profile_id:string;
@@ -33,7 +34,7 @@ type Run = {id:string; task_id:string; title:string; state:string; attempt:numbe
 type Data = {tasks:Task[]; runs:Run[]; projects:{id:string;path:string}[]; profiles:{id:string;label:string}[];
   automationProfiles?:{id:string;label:string;online:boolean}[];paused:boolean; background:boolean; history_days:number; autoStart?:boolean; supportsAutoStart?:boolean};
 type WorkflowChoices={skills:{name:string;scope:string;origin:string;credentialOrigin:string;parameters?:SkillParameterSchema}[];credentials:{id:string;name:string;origin:string;kind:string}[];
-  programs?:{id:string;title:string}[];servers?:{id:string;name:string}[]};
+  native?:{name:string;scope:string;parameters?:SkillParameterSchema}[];programs?:{id:string;title:string}[];servers?:{id:string;name:string}[]};
 const labels = {once:"单次", interval:"固定间隔", daily:"每日", weekly:"每周", weekdays:"工作日"};
 const states:Record<string,string> = {queued:"排队中",running:"运行中",retry_wait:"等待重试",waiting_approval:"需要授权",succeeded:"成功",partial:"部分完成",failed:"失败",cancelled:"已取消",interrupted:"已中断",skipped:"已跳过"};
 const active = new Set(["queued","running","retry_wait"]);
@@ -49,6 +50,31 @@ function DownloadProgress({download}:{download:NonNullable<NonNullable<Run["deta
   const remaining=known&&download.bytesPerSecond>0?Math.ceil(Math.max(0,download.total-download.received)/download.bytesPerSecond):undefined;
   return <p role="status">已下载 {mib(download.received)} MiB{known?` / ${mib(download.total)} MiB`:""} · {mib(download.bytesPerSecond)} MiB/s
     {remaining!==undefined?` · 预计还需 ${remaining} 秒`:""}</p>;
+}
+
+function SkillInputs({schema,values,credentials,onChange,onPick}:{
+  schema?:SkillParameterSchema;values?:Record<string,ParameterValue>;credentials:WorkflowChoices["credentials"];
+  onChange:(field:string,value:ParameterValue)=>void;onPick:(kind:string,change:(value:string)=>void)=>void;
+}){
+  if(!schema?.fields.length)return null;
+  return <fieldset className="scheduler-wide"><legend>Skill 参数</legend>
+    {schema.fields.map(field=>{
+      const value=values?.[field.id]??field.default??"";
+      const setValue=(next:ParameterValue)=>onChange(field.id,next);
+      return <div className="scheduler-row" key={field.id}>
+        <label>{field.label}{field.type==="boolean"||field.type==="enum"||field.type==="credential"?
+          <select aria-label={field.label} required={field.required} value={String(value)} onChange={event=>setValue(field.type==="boolean"&&event.target.value!==""?
+            event.target.value==="true":event.target.value)}><option value="">请选择</option>
+            {field.type==="boolean"?<><option value="true">是</option><option value="false">否</option></>:
+             field.type==="credential"?credentials.map(item=><option key={item.id} value={item.id}>{item.name}</option>):
+             field.choices?.map(item=><option key={item} value={item}>{item}</option>)}
+          </select>:<input aria-label={field.label} required={field.required} type={["number","date","time","url"].includes(field.type)?field.type:"text"}
+            value={String(value)} onChange={event=>setValue(field.type==="number"&&event.target.value!==""?event.target.valueAsNumber:event.target.value)}/>}
+        </label>
+        {(field.type==="file"||field.type==="directory")&&<button type="button" onClick={()=>onPick(field.type,setValue)}>浏览</button>}
+      </div>;
+    })}
+  </fieldset>;
 }
 function localTimeInput(stamp?:number) {
   if(!Number.isFinite(stamp))return "";
@@ -99,7 +125,7 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
         setRecommendation(found.warning??"已识别可用运行环境，保存前可检查或修改。");
       }
       if(op==="pick_working_directory"&&typeof result.cwd==="string")setProgram("cwd",result.cwd);
-      if((op==="test_program"||op==="test_workflow")&&typeof result.run_id==="string")setTrialId(result.run_id);
+      if((op==="test_program"||op==="test_workflow"||op==="test_native_skill")&&typeof result.run_id==="string")setTrialId(result.run_id);
       setData(await window.localAgent.scheduler("list") as Data);
       if(saved) edit(null);
     } catch(cause){setError(cause instanceof Error?cause.message:"任务中心操作失败");}
@@ -116,8 +142,9 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
   const recent=data?.runs.filter(run=>run.finished_at && new Date(run.finished_at).toDateString()===today)??[];
   const program=draft?.options??blankProgram();
   const workflow=program.workflow;
+  const native=draft?.kind==="smart"?program.native_skill:undefined;
   const trial=data?.runs.find(run=>run.id===trialId);
-  const workflowProject=workflow?draft?.project_id:undefined;
+  const workflowProject=workflow||native?draft?.project_id:undefined;
   useEffect(()=>{
     let active=true;
     setChoices({skills:[],credentials:[]});
@@ -127,6 +154,9 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
     return ()=>{active=false;};
   },[workflowProject]);
   const chosenSkill=choices.skills.find(item=>item.name===workflow?.skill&&item.scope===workflow?.scope);
+  const chosenNative=choices.native?.find(item=>item.name===native?.name&&item.scope===native?.scope);
+  const pickParameter=(kind:string,change:(value:string)=>void)=>void window.localAgent.scheduler("pick_skill_parameter",
+    {project_id:draft?.project_id,kind}).then(result=>{if(typeof result.value==="string")change(result.value);}).catch(error=>setError(String(error)));
   return <Modal title="任务中心" onClose={onClose} className="task-center" busy={busy}>
     {error&&<p role="alert">{error}</p>}
     {data&&<>
@@ -203,26 +233,9 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
             <option value="">选择该站点的密码凭据</option>{choices.credentials.filter(item=>item.origin===chosenSkill?.credentialOrigin&&item.kind!=="token").map(item=>
               <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
           <label>报告目录（工程相对路径）<input required value={program.report_dir??""} onChange={event=>setProgram("report_dir",event.target.value)}/></label>
-          {!!chosenSkill?.parameters?.fields.length&&<fieldset className="scheduler-wide"><legend>Skill 参数</legend>
-            {chosenSkill.parameters.fields.map(field=>{
-              const value=workflow.parameters?.[field.id]??field.default??"";
-              const setValue=(next:ParameterValue)=>setProgram("workflow",{...workflow,parameters:{...workflow.parameters,[field.id]:next}});
-              const credentials=choices.credentials.filter(item=>item.origin===chosenSkill.credentialOrigin);
-              return <div className="scheduler-row" key={field.id}>
-                <label>{field.label}{field.type==="boolean"||field.type==="enum"||field.type==="credential"?
-                  <select aria-label={field.label} required={field.required} value={String(value)} onChange={event=>setValue(field.type==="boolean"&&event.target.value!==""?
-                    event.target.value==="true":event.target.value)}><option value="">请选择</option>
-                    {field.type==="boolean"?<><option value="true">是</option><option value="false">否</option></>:
-                     field.type==="credential"?credentials.map(item=><option key={item.id} value={item.id}>{item.name}</option>):
-                     field.choices?.map(item=><option key={item} value={item}>{item}</option>)}
-                  </select>:<input aria-label={field.label} required={field.required} type={["number","date","time","url"].includes(field.type)?field.type:"text"}
-                    value={String(value)} onChange={event=>setValue(field.type==="number"&&event.target.value!==""?event.target.valueAsNumber:event.target.value)}/>}
-                </label>
-                {(field.type==="file"||field.type==="directory")&&<button type="button" onClick={()=>void window.localAgent.scheduler("pick_skill_parameter",
-                  {project_id:draft.project_id,kind:field.type}).then(result=>{if(typeof result.value==="string")setValue(result.value);}).catch(error=>setError(String(error)))}>浏览</button>}
-              </div>;
-            })}
-          </fieldset>}
+          <SkillInputs schema={chosenSkill?.parameters} values={workflow.parameters}
+            credentials={choices.credentials.filter(item=>item.origin===chosenSkill?.credentialOrigin)} onPick={pickParameter}
+            onChange={(field,next)=>setProgram("workflow",{...workflow,parameters:{...workflow.parameters,[field]:next}})}/>
           <details className="scheduler-wide">
             <summary>模型分析前的程序与只读 MCP 步骤</summary>
             <p>步骤依次执行。本地程序可读取 LCA_WORKFLOW_ARTIFACT 和 LCA_WORKFLOW_SHA256。</p>
@@ -306,15 +319,18 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
           </div></details>
         </>}
         {draft.kind==="smart"&&!workflow&&<>
-          <label>工程<select required value={draft.project_id||""} onChange={e=>set("project_id",e.target.value)}><option value="">选择工程</option>{data.projects.map(p=><option key={p.id} value={p.id}>{p.path}</option>)}</select></label>
-          <label>已保存的本地模型<select required value={draft.profile_id||""} onChange={e=>set("profile_id",e.target.value)}><option value="">选择模型</option>{data.profiles.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}</select></label>
+          <label>工程<select aria-label="工程" required value={draft.project_id||""} onChange={e=>set("project_id",e.target.value)}><option value="">选择工程</option>{data.projects.map(p=><option key={p.id} value={p.id}>{p.path}</option>)}</select></label>
+          <label>已保存的本地模型<select aria-label="已保存的本地模型" required value={draft.profile_id||""} onChange={e=>set("profile_id",e.target.value)}><option value="">选择模型</option>{data.profiles.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}</select></label>
           <label className="scheduler-wide">授权文件或目录（相对路径，每行一个）<textarea
             defaultValue={program.read_paths?.join("\n")||draft.target_file} required
             onChange={e=>{set("target_file","");setProgram("read_paths",e.target.value.split("\n").map(s=>s.trim()).filter(Boolean));}}/></label>
           <label>报告目录（可选）<input value={program.report_dir??""} onChange={e=>setProgram("report_dir",e.target.value)} /></label>
           <label>实际结果校验标记（可选）<input value={draft.expected} onChange={e=>set("expected",e.target.value)} /></label>
-          <label>已授权 Skills（逗号分隔，仅填写已启用名称）<input
-            defaultValue={program.skills?.join(", ")??""} onChange={e=>setProgram("skills",e.target.value.split(",").map(s=>s.trim()).filter(Boolean))}/></label>
+          {native?<><p>原生技能 {native.name}</p><SkillInputs schema={chosenNative?.parameters} values={native.parameters}
+            credentials={choices.credentials} onPick={pickParameter}
+            onChange={(field,next)=>setProgram("native_skill",{...native,parameters:{...native.parameters,[field]:next}})}/></>:
+            <label>已授权 Skills（逗号分隔，仅填写已启用名称）<input
+              defaultValue={program.skills?.join(", ")??""} onChange={e=>setProgram("skills",e.target.value.split(",").map(s=>s.trim()).filter(Boolean))}/></label>}
           <label>已授权只读 MCP 动作（逗号分隔）<input
             defaultValue={program.mcp_actions?.join(", ")??""} onChange={e=>setProgram("mcp_actions",e.target.value.split(",").map(s=>s.trim()).filter(Boolean))}/></label>
           <label><input type="checkbox" checked={!!program.include_git} onChange={e=>setProgram("include_git",e.target.checked)}/>读取近期提交与 Git 状态</label>
@@ -347,10 +363,12 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
           {workflow&&<button disabled={busy||!draft.title.trim()||!chosenSkill||!workflow.credential_id||!workflow.policy.profiles.length||
             !program.report_dir||Boolean(trial&&active.has(trial.state))} type="button"
             onClick={()=>void act("test_workflow",{task:draft})}>测试 Skill 一次</button>}
+          {native&&<button disabled={busy||!chosenNative||!draft.profile_id||!program.read_paths?.length||Boolean(trial&&active.has(trial.state))}
+            type="button" onClick={()=>void act("test_native_skill",{task:draft})}>测试原生技能一次</button>}
           <button type="button" onClick={()=>void act("preview",{task:draft})}>预览下次时间</button><button type="button" onClick={()=>edit(null)}>取消编辑</button>
           {preview!==null&&<output>{format(preview)}</output>}
         </div>
-        {(draft.kind==="program"||workflow)&&trial&&<div className="scheduler-wide" aria-label="测试运行结果">
+        {(draft.kind==="program"||workflow||native)&&trial&&<div className="scheduler-wide" aria-label="测试运行结果">
           <p role="status">{states[trial.state]??trial.state} · {trial.code||trial.result||"等待执行结果"}</p>
           {trial.details?.download&&<DownloadProgress download={trial.details.download}/>}
           {trial.details&&<>

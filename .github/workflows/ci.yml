@@ -172,9 +172,9 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/validation/v250-website.cjs --workflow
 
-      - name: Windows v2.5 conversation to native skill
+      - name: Windows conversation to native Skill with parameter trial
         if: runner.os == 'Windows'
-        run: node scripts/validation/v250-website.cjs --skill-mock
+        run: node scripts/validation/v250-website.cjs --skill-mock --native-parameters
 
       - name: Windows v2.5.1 real Chromium download button and streaming verification
         if: runner.os == 'Windows'
@@ -190,7 +190,7 @@ jobs:
 
       - name: Windows native OpenCode context compaction and continuation
         if: runner.os == 'Windows'
-        run: node scripts/validation/v251-compaction.cjs
+        run: node scripts/validation/v251-compaction.cjs --overflow
 
       - name: Windows online unlimited settings consent and revocation
         if: runner.os == 'Windows'

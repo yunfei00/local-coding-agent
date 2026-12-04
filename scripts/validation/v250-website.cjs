@@ -21,6 +21,8 @@ const tray=process.argv.includes("--tray");
 assert(!tray||liveFallback,"--tray requires the bounded live fallback scenario");
 const skillOnly=process.argv.includes("--skill-live");
 const skillMock=process.argv.includes("--skill-mock");
+const nativeParameters=process.argv.includes("--native-parameters");
+assert(!nativeParameters||skillMock,"Native parameters regression requires the isolated mock model");
 const parameters=process.argv.includes("--parameters");
 const steps=process.argv.includes("--steps");
 const slowLogin=process.argv.includes("--slow-login");
@@ -359,7 +361,7 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   report.checks.push("website_workflow_real_download","hash_verified","unchanged_skips_analysis");
 }
 
-async function verifyLiveSkillDraft(page,profile){
+async function verifyLiveSkillDraft(page,profile,env){
   const project=path.join(data,"skill fixture");
   fs.mkdirSync(project);
   fs.writeFileSync(path.join(project,"receipt.txt"),"VALID_FIXTURE_RECEIPT\n");
@@ -388,24 +390,97 @@ async function verifyLiveSkillDraft(page,profile){
   const manifest=await editor.locator("textarea").inputValue();
   assert(manifest.includes("receipt.txt"));
   assert(manifest.includes("VALID_FIXTURE_RECEIPT"));
+  if(nativeParameters){
+    await editor.getByRole("button",{name:"添加参数定义"}).click();
+    await editor.getByLabel("参数标识",{exact:true}).fill("review_marker");
+    await editor.getByLabel("显示名称",{exact:true}).fill("审阅标记");
+    await editor.getByLabel("默认值",{exact:true}).fill("NATIVE_PARAMETER_VERIFIED");
+  }
   await editor.getByRole("button",{name:"保存技能",exact:true}).click();
   await editor.waitFor({state:"hidden"});
   const skill=await page.evaluate(name=>window.localAgent.readSkill(name,"global"),name);
   assert.equal(skill.enabled,false);
   assert.equal(skill.manifest,manifest);
   report.checks.push("confirmed_native_manifest","saved_disabled");
+  if(nativeParameters){
+    assert.equal(skill.parameters.fields[0].default,"NATIVE_PARAMETER_VERIFIED");
+    await page.getByRole("button",{name:"启用",exact:true}).click();
+    await page.getByRole("button",{name:"添加到任务中心",exact:true}).click();
+    const center=page.getByRole("dialog",{name:"任务中心"});
+    assert.equal(await center.getByLabel("审阅标记",{exact:true}).inputValue(),"NATIVE_PARAMETER_VERIFIED");
+    await center.getByLabel("已保存的本地模型",{exact:true}).selectOption(profile);
+    await center.getByLabel("授权文件或目录（相对路径，每行一个）",{exact:true}).fill("receipt.txt");
+    await center.getByLabel("实际结果校验标记（可选）",{exact:true}).fill("VALID_FIXTURE_RECEIPT");
+    await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1});});
+    await center.getByRole("button",{name:"测试原生技能一次",exact:true}).click();
+    await center.getByLabel("测试运行结果",{exact:true}).getByRole("status").filter({hasText:/^成功 ·/}).waitFor({timeout:60_000});
+    assert.equal(nativeRequests,3);
+    const data=await page.evaluate(()=>window.localAgent.scheduler("list"));
+    assert.equal(data.tasks.length,0);
+    await center.getByRole("button",{name:"授权并保存",exact:true}).click();
+    await center.getByText("receipt-review",{exact:true}).waitFor();
+    const persisted=(await page.evaluate(()=>window.localAgent.scheduler("list"))).tasks.find(item=>item.title==="receipt-review");
+    assert.equal(persisted.options.native_skill.parameters.review_marker,"NATIVE_PARAMETER_VERIFIED");
+    await closeApp();
+    page=await launch(env);
+    const scheduler=(op,payload={})=>page.evaluate(({op,payload})=>window.localAgent.scheduler(op,payload),{op,payload});
+    for(let attempt=0;;attempt++){
+      try{await scheduler("list");break;}
+      catch(error){if(attempt>=100)throw error;await wait(200);}
+    }
+    const restored=(await scheduler("list")).tasks.find(item=>item.id===persisted.id);
+    assert.deepEqual(restored.options.native_skill,persisted.options.native_skill);
+    await page.evaluate(async({name,manifest,parameters})=>{
+      await window.localAgent.enableSkill(name,false,"global");
+      await window.localAgent.editSkill({name,manifest:manifest+"\nEdited after authorization.\n",edit:true,parameters},"global");
+      await window.localAgent.enableSkill(name,true,"global");
+    },{name,manifest,parameters:skill.parameters});
+    const {run_id}=await scheduler("run",{id:persisted.id});
+    let blocked;
+    for(let attempt=0;attempt<50;attempt++){
+      blocked=(await scheduler("list")).runs.find(item=>item.id===run_id);
+      if(blocked?.state==="waiting_approval")break;
+      await wait(200);
+    }
+    assert.equal(blocked?.code,"SKILL_AUTHORIZATION_CHANGED");
+    assert.equal(nativeRequests,3);
+    report.checks.push("native_schema_edit","native_skill_real_load_and_file_read","trial_keeps_schedule_unchanged","native_parameters_persisted");
+    report.checks.push("native_parameters_restored_after_restart","edited_skill_denied_without_reapproval");
+  }
 }
 
+let nativeRequests=0;
 async function seedMockSkill(env){
   provider=createServer(async(req,res)=>{
+    if(nativeParameters&&req.url==="/api/tags"){
+      res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({models:[{name:"skill-draft-fixture"}]}));return;
+    }
     if(req.url!=="/v1/chat/completions"){res.writeHead(404).end();return;}
     const chunks=[];
     for await(const chunk of req)chunks.push(chunk);
-    const {model}=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const body=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const {model}=body;
     if(model!=="skill-draft-fixture"){res.writeHead(400).end();return;}
     const content=JSON.stringify({name:"receipt-review",description:"Review the fixture receipt",instructions:"Read `receipt.txt` and check `VALID_FIXTURE_RECEIPT`."});
     const event=(delta,finish_reason)=>"data: "+JSON.stringify({id:"skill-draft-fixture",object:"chat.completion.chunk",created:1,
       model,choices:[{index:0,delta,finish_reason}]})+"\n\n";
+    if(nativeParameters&&JSON.stringify(body.messages).includes("Declared Skill inputs")){
+      const results=body.messages.filter(message=>message.role==="tool");
+      const next=results.length===0?"skill":results.length===1?"read":undefined;
+      if(!JSON.stringify(body.messages).includes("NATIVE_PARAMETER_VERIFIED"))return res.writeHead(400).end();
+      nativeRequests++;
+      res.writeHead(200,{"Content-Type":"text/event-stream"});
+      if(next){
+        const definition=body.tools.find(tool=>tool.function.name===next).function;
+        const arguments_=next==="skill"?{id:"receipt-review"}:{
+          [Object.keys(definition.parameters.properties).find(key=>/^(filePath|path|file_path)$/.test(key))]:"receipt.txt",
+        };
+        return res.end(event({role:"assistant",tool_calls:[{index:0,id:"call_"+next,type:"function",
+          function:{name:next,arguments:JSON.stringify(arguments_)}}]},"tool_calls")+"data: [DONE]\n\n");
+      }
+      if(!JSON.stringify(results.at(-1)).includes("VALID_FIXTURE_RECEIPT"))return res.destroy();
+      return res.end(event({role:"assistant",content:"VALID_FIXTURE_RECEIPT"},null)+event({},"stop")+"data: [DONE]\n\n");
+    }
     res.writeHead(200,{"Content-Type":"text/event-stream"}).end(event({role:"assistant",content},null)+event({},"stop")+"data: [DONE]\n\n");
   });
   await new Promise(resolve=>provider.listen(0,"127.0.0.1",resolve));
@@ -431,7 +506,7 @@ async function run(){
   const liveProfile=live||skillOnly?seedLiveProfile(env):skillMock?await seedMockSkill(env):undefined;
   const page=await launch(env);
   await page.getByRole("button",{name:"Settings",exact:true}).click();
-  if(skillOnly||skillMock){await verifyLiveSkillDraft(page,liveProfile);report.status="PASS";return;}
+  if(skillOnly||skillMock){await verifyLiveSkillDraft(page,liveProfile,env);report.status="PASS";return;}
   await page.getByRole("button",{name:"凭据管理",exact:true}).click().catch(async error=>{
     report.settingsPanel=await page.locator(".settings-panel").innerText({timeout:1000}).catch(()=>"panel not mounted");
     throw error;
