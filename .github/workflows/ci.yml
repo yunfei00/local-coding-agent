@@ -176,6 +176,14 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/validation/v250-website.cjs --skill-mock
 
+      - name: Windows v2.5.1 real Chromium download button and streaming verification
+        if: runner.os == 'Windows'
+        run: node scripts/validation/v251-download.cjs
+
+      - name: Windows v2.5.1 typed Skill parameters and protected website sessions
+        if: runner.os == 'Windows'
+        run: node scripts/validation/v250-website.cjs --workflow --parameters --session-reuse
+
       - name: Windows v2.5 project proxy inheritance and revocation
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/desktop-live.cjs --mock --proxy-scope
@@ -248,6 +256,7 @@ jobs:
             validation-reports/v250-opencode-proxy-scope.json
             validation-reports/v250-website-*/report.json
             validation-reports/v250-model-transfer-*/report.json
+            validation-reports/v251-download-*/report.json
           if-no-files-found: ignore
 
       - name: Retain native MCP integration evidence

@@ -382,6 +382,14 @@ class AgentServer:
                     program_fingerprint=payload.get("program_fingerprint"), trial=True)
             elif kind == "workflow_checkpoint":
                 result = {"checkpoint": scheduler.workflow_checkpoint(identifier, payload.get("checkpoint"))}
+            elif kind == "workflow_progress":
+                download = payload.get("download")
+                if (not isinstance(download, dict) or set(download) != {"received", "total", "bytesPerSecond"} or
+                    any(type(value) is not int or not 0 <= value <= 2**53-1 for value in download.values()) or
+                    not scheduler.active(identifier)):
+                    raise ValueError("下载进度无效或任务已结束")
+                scheduler.program_progress(identifier, {"download": download})
+                result = {}
             elif kind == "workflow_reserve":
                 profile_id = payload.get("profile_id")
                 catalog = self._scheduler_catalog()

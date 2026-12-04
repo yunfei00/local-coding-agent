@@ -21,6 +21,8 @@ const tray=process.argv.includes("--tray");
 assert(!tray||liveFallback,"--tray requires the bounded live fallback scenario");
 const skillOnly=process.argv.includes("--skill-live");
 const skillMock=process.argv.includes("--skill-mock");
+const parameters=process.argv.includes("--parameters");
+const sessionReuse=process.argv.includes("--session-reuse");
 const executable=process.argv.find(arg=>arg.startsWith("--exe="))?.slice(6);
 const report={status:"FAIL",live:live||skillOnly,modelRequests:0,checks:[]};
 let app,site,provider;
@@ -85,6 +87,8 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   const project=path.join(data,"fixture project");
   const output=path.join(project,"reports");
   fs.mkdirSync(output,{recursive:true});
+  const fixtureFile=path.join(project,"reference.txt");
+  if(parameters)fs.writeFileSync(fixtureFile,"isolated file parameter");
   const seen=[];
   const primary="workflow-primary-profile",fallback="workflow-fallback-profile",connection="workflow-test-connection";
   const primaryModel="synthetic-workflow-primary",fallbackModel="synthetic-workflow-fallback";
@@ -121,16 +125,22 @@ async function verifyWorkflow(page,credential,liveProfile,env){
     display_name:model_id,max_output_tokens:256,
   }))]}});
   const skill="fixture-release-review";
-  await page.evaluate(async({skill,origin})=>{
+  const schema=parameters?{schema_version:1,fields:[
+    {id:"link",label:"下载元素参数",type:"enum",required:true,choices:["download","missing"],default:"download"},
+    {id:"reference",label:"工程参考文件",type:"file",required:true},
+    {id:"account",label:"额外授权引用",type:"credential",required:true},
+  ]}:undefined;
+  const inputs=parameters?{link:"download",reference:"reference.txt",account:credential.id}:undefined;
+  await page.evaluate(async({skill,origin,schema})=>{
     await window.localAgent.editSkill({name:skill,manifest:"---\nname: "+skill+"\ndescription: Fixture release review\n---\n\nRead release data.",edit:false,
       workflow:{schema_version:1,origin,login:{page:"/login",username:"#user",password:"#pass",submit:"#sign-in",success:"#ready"},
-        version:"#version",checksum:"#sha",download:"#download"}},"project");
+        version:"#version",checksum:"#sha",download:schema?"#{{link}}":"#download",...(schema?{parameters:schema}:{})}},"project");
     await window.localAgent.enableSkill(skill,true,"project");
-  },{skill,origin:site.origin});
+  },{skill,origin:site.origin,schema});
   assert((await scheduler("workflow_choices",{project_id:projectId})).skills.some(item=>item.name===skill&&item.scope==="project"));
   const draft={kind:"smart",title:"测试网站报告",body:"Analyze approved data",project_id:projectId,
     zone:"UTC",rule:{type:"once",at:Date.now()+(tray?90000:86400000)},enabled:true,timeout:live?420:85,retries:0,missed:"skip",options:{report_dir:"reports",
-      workflow:{skill,scope:"project",credential_id:credential.id,policy:{mode:live&&!liveFallback?"fixed":"priority",profiles,requests:live?(liveFallback?3:2):4,tokens:50000,seconds:live?360:60,
+      workflow:{skill,scope:"project",credential_id:credential.id,parameters:inputs,policy:{mode:live&&!liveFallback?"fixed":"priority",profiles,requests:live?(liveFallback?3:2):4,tokens:50000,seconds:live?360:60,
         allowOnline:false,allowCharges:false}}}};
   await page.getByRole("button",{name:"Close",exact:true}).click();
   await page.getByRole("button",{name:"任务中心",exact:true}).click();
@@ -140,6 +150,13 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   await center.getByLabel("工作流工程",{exact:true}).selectOption(projectId);
   await center.getByLabel("工作流技能",{exact:true}).selectOption("project:"+skill);
   await center.getByLabel("工作流凭据",{exact:true}).selectOption(credential.id);
+  if(parameters){
+    assert.equal(await center.getByLabel("下载元素参数",{exact:true}).inputValue(),"download");
+    await app.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},fixtureFile);
+    await center.getByRole("group",{name:"Skill 参数"}).getByRole("button",{name:"浏览",exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('input[aria-label="工程参考文件"]')?.value==="reference.txt");
+    await center.getByLabel("额外授权引用",{exact:true}).selectOption(credential.id);
+  }
   await center.getByLabel("报告目录（工程相对路径）",{exact:true}).fill(draft.options.report_dir);
   await center.getByLabel("模型策略",{exact:true}).selectOption(draft.options.workflow.policy.mode);
   const available=(await scheduler("list")).automationProfiles;
@@ -163,6 +180,7 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   const task=(await scheduler("list")).tasks.find(item=>item.title===draft.title);
   assert(task?.authorized);
   assert.deepEqual(task.options.workflow.policy.profiles,profiles);
+  if(parameters)assert.deepEqual(task.options.workflow.parameters,inputs);
   report.checks.push("workflow_task_saved_via_desktop_form");
   async function terminal(id){
     for(let attempt=0;attempt<(live?870:200);attempt++){
@@ -182,6 +200,10 @@ async function verifyWorkflow(page,credential,liveProfile,env){
     for(let attempt=0;;attempt++){
       try{await scheduler("list");break;}
       catch(error){if(attempt>=100)throw error;await wait(200);}
+    }
+    if(parameters){
+      assert.deepEqual((await scheduler("list")).tasks.find(value=>value.id===task.id).options.workflow.parameters,inputs);
+      report.checks.push("typed_parameters_picker_and_restart");
     }
   }
   let success;
@@ -362,6 +384,7 @@ async function run(){
   await page.getByLabel("站点 Origin",{exact:true}).fill(site.origin);
   await page.getByLabel("网站用户名",{exact:true}).fill(site.username);
   await page.getByLabel("网站密码",{exact:true}).fill(site.password);
+  if(sessionReuse)await page.getByLabel("复用受保护登录会话",{exact:true}).check();
   await page.getByRole("button",{name:"保存凭据",exact:true}).click();
   await page.getByText("凭据已保存",{exact:true}).waitFor();
   const stored=fs.readFileSync(path.join(data,"desktop","website-credentials.json"),"utf8");
@@ -382,6 +405,12 @@ async function run(){
   assert.equal(site.hits.download,0);
   report.checks.push("encrypted_at_rest","redacted_renderer","actual_chromium_post","authenticated_page");
   if(live||process.argv.includes("--workflow"))await verifyWorkflow(page,result.entries[0],liveProfile,env);
+  if(sessionReuse){
+    assert.equal(site.hits.login,1);
+    const stored=fs.readFileSync(path.join(data,"desktop","website-credentials.json"),"utf8");
+    assert(!stored.includes(site.session));
+    report.checks.push("protected_cookie_reuse_without_repeated_login");
+  }
   report.hits=site.hits;
   report.status="PASS";
 }

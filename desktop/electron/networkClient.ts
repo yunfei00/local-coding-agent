@@ -187,7 +187,7 @@ export class NetworkClient {
       if(input instanceof Request)throw new Error("网络客户端需要显式 URL");
       const url=new URL(input);
       const {route,settings}=await this.route(url,scope,ollama);
-      return this.transport(url,init??{},route.proxy,settings);
+      return this.transport(url,init??{},route.proxy,settings,scope==="models"&&init?.method==="POST"&&url.pathname.endsWith("/chat/completions"));
     };
   }
 
@@ -205,7 +205,7 @@ export class NetworkClient {
     }catch(error){return {source:route.source,auth:settings.auth,status:0,tls:false,elapsed_ms:Date.now()-start,error:statusMessage(error)};}
   }
 
-  private async transport(url:URL,init:RequestInit,proxy:URL|undefined,settings:NetworkSettings):Promise<Response> {
+  private async transport(url:URL,init:RequestInit,proxy:URL|undefined,settings:NetworkSettings,modelStream=false):Promise<Response> {
     const headers=new Headers(init.headers);
     headers.delete("Proxy-Authorization");
     headers.set("Accept-Encoding","identity");
@@ -234,7 +234,7 @@ export class NetworkClient {
         throw new Error("不支持的请求体类型");
       const reply=await request(url,{dispatcher,method:(init.method??"GET") as "GET",
         headers:Object.fromEntries(headers.entries()),body:init.body,signal:init.signal??undefined,
-        headersTimeout:timeout,bodyTimeout:settings.idleSeconds*1000});
+        headersTimeout:modelStream?0:timeout,bodyTimeout:modelStream?0:settings.idleSeconds*1000});
       const outputHeaders=new Headers();
       for(const [key,value] of Object.entries(reply.headers)){
         if(Array.isArray(value))for(const item of value)outputHeaders.append(key,item);

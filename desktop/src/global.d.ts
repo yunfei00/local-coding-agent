@@ -30,6 +30,8 @@ declare global {
       cancelSkillDraft:()=>Promise<void>;
       editSkill:(input:{name:string;manifest:string;edit:boolean},scope?:string)=>Promise<void>;
       openSkillFolder:(name:string,scope?:string)=>Promise<void>;
+      getExecutionSettings:()=>Promise<import("../electron/executionSettings").ExecutionSettings>;
+      saveExecutionSettings:(value:unknown)=>Promise<import("../electron/executionSettings").ExecutionSettings>;
       copySkill:(name:string,newName:string,scope?:string)=>Promise<void>;
       exportSkill:(name:string,scope?:string)=>Promise<void>;
       installSkill:(name:string,scope?:string)=>Promise<{canceled:boolean}>;

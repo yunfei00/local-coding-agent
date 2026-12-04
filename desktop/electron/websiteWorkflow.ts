@@ -1,23 +1,25 @@
 import path from "node:path";
 import {createHash,randomUUID} from "node:crypto";
 import {link,lstat,mkdtemp,open,realpath,rm,writeFile} from "node:fs/promises";
+import type {FileHandle} from "node:fs/promises";
 import {ManagedWebsite,type ConfigureWebsite,type LoginForm} from "./managedWebsite";
 import {websiteOrigin,type WebsiteCredentialVault} from "./websiteCredentials";
 import {isScopedResource} from "./openCodePermissions";
+import {parseSkillParameterSchema,type SkillParameterSchema,type ParameterValue} from "./skillParameters";
 
 export type WebsiteWorkflow={
   schema_version:1;origin:string;login:LoginForm;
   version:string;checksum:string;download:string;
+  parameters?:SkillParameterSchema;
 };
 export type WebsiteCheckpoint={
   version:string;sha256:string;phase:"downloading"|"downloaded"|"reported";
 };
 const sha=/^[a-f0-9]{64}$/;
-const maxArtifact=16*1024*1024;
 
 export function parseWebsiteWorkflow(value:unknown,allowTestLoopback=false):WebsiteWorkflow{
   const raw=value as Partial<WebsiteWorkflow>|null;
-  if(!raw||raw.schema_version!==1||Object.keys(raw).length!==6||!raw.login||
+  if(!raw||raw.schema_version!==1||Object.keys(raw).length!==(raw.parameters===undefined?6:7)||!raw.login||
     Object.keys(raw.login).length!==5)throw new Error("网站工作流格式无效");
   const origin=websiteOrigin(raw.origin,allowTestLoopback);
   const {page,username,password,submit,success}=raw.login;
@@ -27,34 +29,99 @@ export function parseWebsiteWorkflow(value:unknown,allowTestLoopback=false):Webs
     fields.some(item=>typeof item!=="string"||!item.trim()||item.length>512||/[\u0000-\u001f]/.test(item)))
     throw new Error("网站工作流的路径或元素定位无效");
   return {schema_version:1,origin,login:{page,username,password,submit,success},
-    version:raw.version!,checksum:raw.checksum!,download:raw.download!};
+    version:raw.version!,checksum:raw.checksum!,download:raw.download!,
+    ...(raw.parameters!==undefined?{parameters:parseSkillParameterSchema(raw.parameters)}:{})};
+}
+
+export function bindWebsiteSelectors(plan:WebsiteWorkflow,values:Record<string,ParameterValue>,allowTestLoopback:boolean){
+  const resolve=(source:string)=>source.replace(/\{\{([a-z][a-z0-9_]{0,39})\}\}/g,(_match,id:string)=>{
+    const field=plan.parameters?.fields.find(item=>item.id===id);
+    if(!field||!Object.hasOwn(values,id)||["credential","file","directory"].includes(field.type))throw new Error(`网页定位缺少有效参数 ${id}`);
+    return String(values[id]);
+  });
+  const {parameters:_,...template}=plan;
+  return parseWebsiteWorkflow({...template,version:resolve(plan.version),checksum:resolve(plan.checksum),download:resolve(plan.download),
+    login:{...plan.login,page:resolve(plan.login.page)}},allowTestLoopback);
 }
 
 export function websiteWorkflowDigest(value:WebsiteWorkflow){
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-async function verifyArtifact(file:string,digest:string){
+export async function verifyArtifact(file:string,digest:string,signal:AbortSignal,analyze?:(handle:FileHandle,size:number)=>Promise<string>){
   const info=await lstat(file);
-  if(info.isSymbolicLink()||!info.isFile()||info.size<1||info.size>maxArtifact||await realpath(file)!==file)
+  if(info.isSymbolicLink()||!info.isFile()||info.size<1||await realpath(file)!==file)
     throw new Error("工作流文件不可用或不在授权目录");
   const handle=await open(file,"r");
   try{
     const opened=await handle.stat();
     if(!opened.isFile()||opened.dev!==info.dev||opened.ino!==info.ino||opened.size!==info.size)
       throw new Error("工作流文件在校验前发生变化");
-    const buffer=Buffer.alloc(info.size+1);
+    const hash=createHash("sha256");
     let length=0;
-    while(length<buffer.length){
-      const {bytesRead}=await handle.read(buffer,length,buffer.length-length,length);
-      if(!bytesRead)break;
-      length+=bytesRead;
+    for await(const chunk of handle.createReadStream({start:0,autoClose:false,highWaterMark:256*1024,signal})){
+      length+=chunk.length;
+      if(length>info.size)throw new Error("工作流文件在校验期间发生变化");
+      hash.update(chunk);
     }
-    const bytes=buffer.subarray(0,length);
-    if(length!==info.size||createHash("sha256").update(bytes).digest("hex")!==digest)
+    const after=await handle.stat();
+    if(length!==info.size||after.mtimeMs!==opened.mtimeMs||after.ctimeMs!==opened.ctimeMs||hash.digest("hex")!==digest)
       throw new Error("下载文件 SHA256 校验失败");
-    return bytes;
+    const result=await analyze?.(handle,info.size);
+    const final=await handle.stat();
+    if(final.size!==info.size||final.mtimeMs!==opened.mtimeMs||final.ctimeMs!==opened.ctimeMs)
+      throw new Error("工作流文件在分析期间发生变化");
+    return result;
   }finally{await handle.close();}
+}
+
+async function analyzeArtifact(handle:FileHandle,size:number,metadata:string,signal:AbortSignal,
+  containsSecret:(text:string)=>boolean,analyze:(text:string)=>Promise<string>){
+  const prefix=Buffer.alloc(4);
+  await handle.read(prefix,0,prefix.length,0);
+  const binary=prefix.subarray(0,2).equals(Buffer.from("MZ"))?"Windows 可执行文件或安装包":
+    prefix.equals(Buffer.from([0x50,0x4b,0x03,0x04]))?"ZIP 容器":undefined;
+  if(binary)return analyze(`${metadata}\n格式特征：${binary}\n仅根据已经验证的元数据报告。文件正文未提供。`);
+  const encoding=prefix[0]===0xff&&prefix[1]===0xfe?"utf-16le":prefix[0]===0xfe&&prefix[1]===0xff?"utf-16be":"utf-8";
+  const source=()=>handle.createReadStream({start:0,end:size-1,autoClose:false,highWaterMark:8192,signal});
+  const preflight=new TextDecoder(encoding,{fatal:true});
+  let tail="";
+  for await(const buffer of source()){
+    const text=tail+preflight.decode(buffer,{stream:true});
+    if(text.includes("\0")||containsSecret(text))throw new Error("文件含有不受支持的二进制数据或受保护的凭据");
+    tail=text.slice(-8192);
+  }
+  if(containsSecret(tail+preflight.decode()))throw new Error("文件含有受保护的凭据");
+  const decoder=new TextDecoder(encoding,{fatal:true});
+  const chunks:string[]=[];
+  let outputLength=0;
+  const send=async(value:string)=>{
+    signal.throwIfAborted();
+    if(value.includes("\0")||containsSecret(value))throw new Error("文件含有不受支持的二进制数据或受保护的凭据");
+    const result=await analyze(size<=8192?value:`${metadata}\n文本片段 ${chunks.length+1}\n${value}`);
+    if(!result.trim()||containsSecret(result))throw new Error("模型返回空片段或受保护的认证信息");
+    outputLength+=result.length;
+    if(outputLength>2*1024*1024)throw new Error("分块报告超过内存保护边界，原始下载已保留");
+    chunks.push(result);
+  };
+  let pending="";
+  for await(const buffer of source()){
+    const next=decoder.decode(buffer,{stream:true});
+    pending+=next;
+    if(pending.includes("\0")||containsSecret(pending))throw new Error("文件含有不受支持的二进制数据或受保护的凭据");
+    if(pending.length>=16_384){
+      let split=pending.length-8192;
+      if(/[\ud800-\udbff]/.test(pending[split-1]))split--;
+      await send(pending.slice(0,split));
+      pending=pending.slice(split);
+    }
+  }
+  pending+=decoder.decode();
+  if(pending)await send(pending);
+  if(chunks.length<=1)return chunks[0]??"";
+  const joined=chunks.join("\n\n");
+  if(Buffer.byteLength(joined)>44_000)return chunks.map((value,index)=>`## 片段 ${index+1}\n\n${value}`).join("\n\n");
+  return analyze(`${metadata}\n请汇总以下各片段的分析，保留已核对的事实。\n${joined}`);
 }
 
 async function existingFile(file:string){
@@ -66,6 +133,8 @@ export async function runWebsiteWorkflow(input:{
   plan:WebsiteWorkflow;root:string;reportDirectory:string;credential:{id:string;revision:number};
   vault:WebsiteCredentialVault;allowTestLoopback:boolean;visible:boolean;signal:AbortSignal;
   configureWebsite?:ConfigureWebsite;
+  containsSecret?:(text:string)=>boolean;
+  progress?:(value:{received:number;total:number;bytesPerSecond:number})=>void;
   readCheckpoint:()=>Promise<WebsiteCheckpoint|undefined>;
   checkpoint:(state:WebsiteCheckpoint)=>Promise<void>;
   analyze:(text:string)=>Promise<string>;
@@ -82,7 +151,7 @@ export async function runWebsiteWorkflow(input:{
   const report=(digest:string)=>path.join(directory,"report-"+digest+".md");
   if(state?.phase==="downloading"){
     if(!await existingFile(artifact(state.sha256)))throw new Error("上次下载是否完成无法确认，需要人工检查");
-    await verifyArtifact(artifact(state.sha256),state.sha256);
+    await verifyArtifact(artifact(state.sha256),state.sha256,signal);
     state={...state,phase:"downloaded"};
     await input.checkpoint(state);
   }
@@ -94,7 +163,7 @@ export async function runWebsiteWorkflow(input:{
       const sha256=(await browser.text(plan.checksum)).trim().toLowerCase();
       if(!version||version.length>120||!sha.test(sha256))throw new Error("网页版本或下载校验值不可用");
       if(state?.sha256===sha256){
-        await verifyArtifact(artifact(sha256),sha256);
+        await verifyArtifact(artifact(sha256),sha256,signal);
         if(!await existingFile(report(sha256)))throw new Error("上次报告已移除，需要人工检查");
         return {unchanged:true,version,report:report(sha256)};
       }
@@ -104,13 +173,20 @@ export async function runWebsiteWorkflow(input:{
         const scratch=await mkdtemp(path.join(directory,".lca-download-"));
         try{
           const temporary=path.join(scratch,"download.partial");
-          await browser.download(plan.download,temporary);
-          await verifyArtifact(temporary,sha256);
+          const started=Date.now();
+          let last=0;
+          await browser.download(plan.download,temporary,{progress:(received,total)=>{
+            const now=Date.now();
+            if(now-last<1000)return;
+            last=now;
+            input.progress?.({received,total,bytesPerSecond:Math.round(received*1000/Math.max(1,now-started))});
+          }});
+          await verifyArtifact(temporary,sha256,signal);
           signal.throwIfAborted();
           await link(temporary,artifact(sha256));
         }finally{await rm(scratch,{recursive:true,force:true});}
       }
-      await verifyArtifact(artifact(sha256),sha256);
+      await verifyArtifact(artifact(sha256),sha256,signal);
       state={version,sha256,phase:"downloaded"};
       await input.checkpoint(state);
     }finally{await browser.close();}
@@ -118,13 +194,11 @@ export async function runWebsiteWorkflow(input:{
   const output=report(state.sha256);
   if(await existingFile(output))
     throw new Error("报告文件已存在，当前检查点无法确认其来源");
-  const source=await verifyArtifact(artifact(state.sha256),state.sha256);
-  if(source.length>60000)throw new Error("文件超过分析输入限制");
-  const text=new TextDecoder("utf-8",{fatal:true}).decode(source);
-  if(/\x00/.test(text)||input.vault.containsSecret(text))throw new Error("数据文件包含二进制内容或网站凭据");
-  signal.throwIfAborted();
-  const analysis=await input.analyze(text);
-  if(!analysis.trim()||input.vault.containsSecret(analysis))throw new Error("无法保存空报告或含凭据的报告");
+  const verified=state;
+  const analysis=await verifyArtifact(artifact(verified.sha256),verified.sha256,signal,(handle,size)=>
+    analyzeArtifact(handle,size,`版本 ${verified.version}，文件 ${size} 字节，已核对站点提供的 SHA256 ${verified.sha256}`,
+      signal,text=>input.vault.containsSecret(text)||input.containsSecret?.(text)===true,input.analyze));
+  if(!analysis?.trim()||input.vault.containsSecret(analysis))throw new Error("无法保存空报告或含凭据的报告");
   signal.throwIfAborted();
   const temporary=path.join(directory,".report-"+randomUUID()+".tmp");
   try{

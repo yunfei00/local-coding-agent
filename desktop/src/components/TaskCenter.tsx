@@ -1,10 +1,11 @@
 import {useEffect, useState, type FormEvent} from "react";
 import {Modal} from "./Modal";
+import type {ParameterValue,SkillParameterSchema} from "../../electron/skillParameters";
 
 type Rule = {type:string; time?:string; at?:number; minutes?:number; days?:number[]; exclude?:string[]};
 type WorkflowDraft={skill:string;scope:string;credential_id:string;policy:{
   mode:string;profiles:string[];requests:number;tokens:number;seconds:number;allowOnline:boolean;allowCharges:boolean
-}};
+};parameters?:Record<string,ParameterValue>};
 export const blankWorkflow=(skill="",scope="global"):WorkflowDraft=>({skill,scope,credential_id:"",policy:{
   mode:"fixed",profiles:[],requests:5,tokens:150000,seconds:240,allowOnline:false,allowCharges:false,
 }});
@@ -24,10 +25,11 @@ export type Task = {
   source_thread_id?:string;
   source_project_id?:string;
 };
-type Run = {id:string; task_id:string; title:string; state:string; attempt:number; queued_at:number; scheduled_at?:number; finished_at?:number; code?:string; result?:string; model?:string; details?:{pid?:number;runtime?:string;duration_ms?:number;exit_code?:number;stdout?:string;stderr?:string;truncated?:boolean;cwd?:string;output_file?:string}};
+type Run = {id:string; task_id:string; title:string; state:string; attempt:number; queued_at:number; scheduled_at?:number; finished_at?:number; code?:string; result?:string; model?:string; details?:{pid?:number;runtime?:string;duration_ms?:number;exit_code?:number;stdout?:string;stderr?:string;truncated?:boolean;cwd?:string;output_file?:string;
+  download?:{received:number;total:number;bytesPerSecond:number}}};
 type Data = {tasks:Task[]; runs:Run[]; projects:{id:string;path:string}[]; profiles:{id:string;label:string}[];
   automationProfiles?:{id:string;label:string;online:boolean}[];paused:boolean; background:boolean; history_days:number; autoStart?:boolean; supportsAutoStart?:boolean};
-type WorkflowChoices={skills:{name:string;scope:string;origin:string}[];credentials:{id:string;name:string;origin:string;kind:string}[]};
+type WorkflowChoices={skills:{name:string;scope:string;origin:string;parameters?:SkillParameterSchema}[];credentials:{id:string;name:string;origin:string;kind:string}[]};
 const labels = {once:"单次", interval:"固定间隔", daily:"每日", weekly:"每周", weekdays:"工作日"};
 const states:Record<string,string> = {queued:"排队中",running:"运行中",retry_wait:"等待重试",waiting_approval:"需要授权",succeeded:"成功",partial:"部分完成",failed:"失败",cancelled:"已取消",interrupted:"已中断",skipped:"已跳过"};
 const active = new Set(["queued","running","retry_wait"]);
@@ -37,6 +39,13 @@ const blank = ():Task => ({title:"",kind:"reminder",body:"",project_id:"",profil
   rule:{type:"daily",time:"09:00"},zone:Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
   enabled:true,missed:"skip",retries:0,timeout:240});
 const format = (stamp?:number) => stamp == null ? "—" : new Date(stamp).toLocaleString();
+function DownloadProgress({download}:{download:NonNullable<NonNullable<Run["details"]>["download"]>}){
+  const mib=(value:number)=>(value/1024**2).toFixed(1);
+  const known=download.total>0;
+  const remaining=known&&download.bytesPerSecond>0?Math.ceil(Math.max(0,download.total-download.received)/download.bytesPerSecond):undefined;
+  return <p role="status">已下载 {mib(download.received)} MiB{known?` / ${mib(download.total)} MiB`:""} · {mib(download.bytesPerSecond)} MiB/s
+    {remaining!==undefined?` · 预计还需 ${remaining} 秒`:""}</p>;
+}
 function localTimeInput(stamp?:number) {
   if(!Number.isFinite(stamp))return "";
   const instant=new Date(stamp!);
@@ -182,13 +191,33 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
             <option value="">选择工程</option>{data.projects.map(item=><option key={item.id} value={item.id}>{item.path}</option>)}
           </select></label>
           <label>工作流技能<select aria-label="工作流技能" required value={workflow.skill?workflow.scope+":"+workflow.skill:""} onChange={event=>{
-            const [scope,skill]=event.target.value.split(":");setProgram("workflow",{...workflow,scope,skill,credential_id:""});
+            const [scope,skill]=event.target.value.split(":");setProgram("workflow",{...workflow,scope,skill,credential_id:"",parameters:undefined});
           }}><option value="">选择已启用技能</option>{choices.skills.map(item=><option key={item.scope+":"+item.name}
             value={item.scope+":"+item.name}>{item.name} · {item.origin}</option>)}</select></label>
           <label>网站凭据<select aria-label="工作流凭据" required value={workflow.credential_id} onChange={event=>setProgram("workflow",{...workflow,credential_id:event.target.value})}>
             <option value="">选择该站点的密码凭据</option>{choices.credentials.filter(item=>item.origin===chosenSkill?.origin&&item.kind!=="token").map(item=>
               <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
           <label>报告目录（工程相对路径）<input required value={program.report_dir??""} onChange={event=>setProgram("report_dir",event.target.value)}/></label>
+          {!!chosenSkill?.parameters?.fields.length&&<fieldset className="scheduler-wide"><legend>Skill 参数</legend>
+            {chosenSkill.parameters.fields.map(field=>{
+              const value=workflow.parameters?.[field.id]??field.default??"";
+              const setValue=(next:ParameterValue)=>setProgram("workflow",{...workflow,parameters:{...workflow.parameters,[field.id]:next}});
+              const credentials=choices.credentials.filter(item=>item.origin===chosenSkill.origin);
+              return <div className="scheduler-row" key={field.id}>
+                <label>{field.label}{field.type==="boolean"||field.type==="enum"||field.type==="credential"?
+                  <select aria-label={field.label} required={field.required} value={String(value)} onChange={event=>setValue(field.type==="boolean"&&event.target.value!==""?
+                    event.target.value==="true":event.target.value)}><option value="">请选择</option>
+                    {field.type==="boolean"?<><option value="true">是</option><option value="false">否</option></>:
+                     field.type==="credential"?credentials.map(item=><option key={item.id} value={item.id}>{item.name}</option>):
+                     field.choices?.map(item=><option key={item} value={item}>{item}</option>)}
+                  </select>:<input aria-label={field.label} required={field.required} type={["number","date","time","url"].includes(field.type)?field.type:"text"}
+                    value={String(value)} onChange={event=>setValue(field.type==="number"&&event.target.value!==""?event.target.valueAsNumber:event.target.value)}/>}
+                </label>
+                {(field.type==="file"||field.type==="directory")&&<button type="button" onClick={()=>void window.localAgent.scheduler("pick_skill_parameter",
+                  {project_id:draft.project_id,kind:field.type}).then(result=>{if(typeof result.value==="string")setValue(result.value);}).catch(error=>setError(String(error)))}>浏览</button>}
+              </div>;
+            })}
+          </fieldset>}
           <label>模型策略<select aria-label="模型策略" value={workflow.policy.mode} onChange={event=>setProgram("workflow",{...workflow,
             policy:{...workflow.policy,mode:event.target.value,profiles:event.target.value==="fixed"?workflow.policy.profiles.slice(0,1):workflow.policy.profiles}})}>
             <option value="fixed">固定模型</option><option value="priority">按优先级回退</option><option value="available">任意已授权可用模型</option>
@@ -267,6 +296,7 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
         </div>
         {(draft.kind==="program"||workflow)&&trial&&<div className="scheduler-wide" aria-label="测试运行结果">
           <p role="status">{states[trial.state]??trial.state} · {trial.code||trial.result||"等待执行结果"}</p>
+          {trial.details?.download&&<DownloadProgress download={trial.details.download}/>}
           {trial.details&&<>
             {draft.kind==="program"&&<p>{trial.details.cwd} · 退出码 {trial.details.exit_code??"—"} · {trial.details.duration_ms} ms</p>}
             {trial.details.stdout&&<pre>{trial.details.stdout}</pre>}
@@ -321,6 +351,7 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
           <p>{run.id} · {run.details.runtime}{run.details.truncated?" · 日志已截断":""}</p>
           {run.details.cwd&&<p>{run.details.cwd}</p>}
           {run.details.output_file&&<p>{run.details.output_file}</p>}
+          {run.details.download&&<DownloadProgress download={run.details.download}/>}
           {run.details.stdout&&<pre>{run.details.stdout}</pre>}{run.details.stderr&&<pre>{run.details.stderr}</pre>}
         </details>}
         <div className="scheduler-row">

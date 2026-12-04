@@ -2,7 +2,7 @@ name: Windows installer candidate
 
 on:
   push:
-    branches: [feature/v1.0-windows-release, feature/opencode-engine-migration, fix/v2.1.1-stability-cleanup, feature/v2.2.0-task-scheduler, feature/v2.3.0-vision-input, feature/v2.4.0-task-vision-proxy, feature/v2.5.0-skill-automation]
+    branches: [feature/v1.0-windows-release, feature/opencode-engine-migration, fix/v2.1.1-stability-cleanup, feature/v2.2.0-task-scheduler, feature/v2.3.0-vision-input, feature/v2.4.0-task-vision-proxy, feature/v2.5.0-skill-automation, feature/v2.5.1-unlimited-execution]
     paths:
       - agent/**
       - desktop/**
@@ -72,6 +72,7 @@ jobs:
           if ($version -eq '2.3.0') { $baselines = @{ '2.2.0' = 9 } }
           if ($version -eq '2.4.0') { $baselines = @{ '2.3.0' = 10 } }
           if ($version -eq '2.5.0') { $baselines = @{ '2.4.0' = 11 } }
+          if ($version -eq '2.5.1') { $baselines = @{ '2.5.0' = 12 } }
           foreach ($old in ($baselines.Keys | Sort-Object)) {
             $tag = "v$old"
             $baseline = "build/upgrade-$old"

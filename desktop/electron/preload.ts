@@ -201,6 +201,8 @@ contextBridge.exposeInMainWorld("localAgent", {
   getVisionSettings:()=>ipcRenderer.invoke("vision:settings-get"),
   saveVisionSettings:(value:unknown)=>ipcRenderer.invoke("vision:settings-save",value),
   getNetworkSettings:()=>ipcRenderer.invoke("network:settings"),
+  getExecutionSettings:()=>ipcRenderer.invoke("execution:settings"),
+  saveExecutionSettings:(value:unknown)=>ipcRenderer.invoke("execution:save",value),
   saveNetworkSettings:(value:unknown,action:string,password?:string)=>ipcRenderer.invoke("network:save",value,action,password),
   testNetworkSettings:(profileId?:string)=>ipcRenderer.invoke("network:test",profileId),
   chatHistoryImage:(thread:string,id:string)=>ipcRenderer.invoke("vision:history",thread,id),

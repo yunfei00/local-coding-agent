@@ -199,7 +199,7 @@ def smart_options(raw):
               "mcp_actions":list(dict.fromkeys(mcp))}
     workflow = raw.get("workflow")
     if workflow is not None:
-        if (not isinstance(workflow, dict) or set(workflow) != {
+        if (not isinstance(workflow, dict) or (set(workflow) - {"parameters"}) != {
                 "skill", "scope", "digest", "credential_id", "credential_revision", "policy", "profile_digest"} or
                 not isinstance(workflow["skill"], str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", workflow["skill"]) or
                 workflow["scope"] not in ("global", "project") or
@@ -207,7 +207,9 @@ def smart_options(raw):
                     for key in ("digest", "profile_digest")) or
                 not isinstance(workflow["credential_id"], str) or not re.fullmatch(r"[a-f0-9-]{36}", workflow["credential_id"]) or
                 type(workflow["credential_revision"]) is not int or workflow["credential_revision"] < 1 or
-                not isinstance(workflow["policy"], dict) or len(json.dumps(workflow["policy"])) > 5000 or not output):
+                not isinstance(workflow["policy"], dict) or len(json.dumps(workflow["policy"])) > 5000 or not output or
+                not isinstance(workflow.get("parameters", {}), dict) or len(json.dumps(workflow.get("parameters", {}), ensure_ascii=False)) > 32768 or
+                any(type(value) not in (str, int, float, bool) for value in workflow.get("parameters", {}).values())):
             raise ValueError("无效的已授权工作流")
         result["workflow"] = workflow
     return result

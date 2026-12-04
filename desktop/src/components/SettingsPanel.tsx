@@ -4,6 +4,7 @@ import { SkillsSettingsSection } from "./SkillsSettingsSection";
 import { WebsiteCredentialSettings } from "./WebsiteCredentialSettings";
 import { MCPSettingsSection } from "./MCPSettingsSection";
 import { ModelSettingsSection } from "./ModelSettingsSection";
+import { ExecutionSettings } from "./ExecutionSettings";
 import { VisionSettings } from "./VisionSettings";
 import { NetworkSettings } from "./NetworkSettings";
 import { useEffect, useMemo, useState } from "react";
@@ -666,7 +667,7 @@ export function SettingsPanel({
             </div>
           ) : null}
 
-          {tab === "models" ? <ModelSettingsSection threadId={threadId} running={running} /> : null}
+          {tab === "models" ? <><ExecutionSettings/><ModelSettingsSection threadId={threadId} running={running} /></> : null}
           {tab === "skills" ? <SkillsSettingsSection running={running} /> : null}
           {tab === "credentials" ? <WebsiteCredentialSettings /> : null}
           {tab === "mcp" ? (

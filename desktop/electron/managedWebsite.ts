@@ -1,6 +1,8 @@
 import {BrowserWindow,session,type DownloadItem,type Session,type WebContents} from "electron";
 import {randomUUID} from "node:crypto";
 import {setTimeout as wait} from "node:timers/promises";
+import {statfs} from "node:fs/promises";
+import path from "node:path";
 import {websiteOrigin,type WebsiteCredentialVault} from "./websiteCredentials";
 
 function checkedURL(value:string,origin:string){
@@ -27,6 +29,7 @@ export class ManagedWebsite {
   private readonly storage:Session;
   private readonly redactions=new Set<string>();
   private authorizeDownload?: (item:DownloadItem)=>boolean;
+  private configured=false;
   private closed=false;
   constructor(readonly origin:string,visible:boolean,private readonly signal:AbortSignal,allowTestLoopback=false,
     private readonly configure?:ConfigureWebsite){
@@ -70,8 +73,11 @@ export class ManagedWebsite {
 
   async open(url:string){
     this.signal.throwIfAborted();
-    if(this.configure)await this.configure(this.origin,this.storage,this.browser.webContents);
-    else await this.storage.setProxy({mode:"direct"});
+    if(!this.configured){
+      if(this.configure)await this.configure(this.origin,this.storage,this.browser.webContents);
+      else await this.storage.setProxy({mode:"direct"});
+      this.configured=true;
+    }
     this.signal.throwIfAborted();
     await this.browser.loadURL(checkedURL(url,this.origin));
     this.currentOrigin();
@@ -102,44 +108,73 @@ export class ManagedWebsite {
     return [...this.redactions].reduce((current,secret)=>current.split(secret).join("[已脱敏]"),text);
   }
 
-  async download(css:string,temporaryFile:string){
+  async download(css:string,temporaryFile:string,options:{idleMs?:number;progress?:(bytes:number,total:number)=>void}={}){
     const address=await this.element(css,(query,origin)=>{
       if(location.origin!==origin)return "";
       const link=document.querySelector(query);
-      return link instanceof HTMLAnchorElement ? link.href : "";
+      if(link instanceof HTMLAnchorElement)return link.href;
+      return link instanceof HTMLButtonElement?link.dataset.downloadUrl??"":"";
     });
     if(!address||this.authorizeDownload)throw new Error("下载链接无效或已有下载进行中");
     const expected=checkedURL(address,this.origin);
     let item:DownloadItem|undefined,timer:ReturnType<typeof setTimeout>|undefined;
-    const limit=16*1024*1024;
+    const directory=path.dirname(temporaryFile);
+    const disk=await statfs(directory);
+    const reserve=64*1024*1024;
+    const free=disk.bavail*disk.bsize;
+    if(free<=reserve)throw new Error("下载目录磁盘空间不足");
+    let received=0,checkedBytes=0,retries=0;
+    let retryTimer:ReturnType<typeof setTimeout>|undefined;
     let cancelled=()=>{};
     try{
       return await new Promise<void>((resolve,reject)=>{
         cancelled=()=>{item?.cancel();reject(new Error("下载已取消"));};
         this.signal.addEventListener("abort",cancelled,{once:true});
         if(this.signal.aborted){cancelled();return;}
-        timer=setTimeout(()=>{item?.cancel();reject(new Error("网站下载超时"));},45000);
+        const fail=(message:string)=>{reject(new Error(message));item?.cancel();};
+        const heartbeat=()=>{
+          clearTimeout(timer);
+          timer=setTimeout(()=>fail("网站下载长时间没有进度"),options.idleMs??120_000);
+        };
+        heartbeat();
         this.authorizeDownload=candidate=>{
           const urls=candidate.getURLChain();
-          if(item||urls[0]!==expected||candidate.getTotalBytes()>limit)return false;
+          if(item||urls[0]!==expected)return false;
           try{for(const url of urls)checkedURL(url,this.origin);}catch{return false;}
           item=candidate;
+          if(candidate.getTotalBytes()>free-reserve){fail("下载目录没有足够空间存放文件");return false;}
           candidate.setSavePath(temporaryFile);
-          candidate.on("updated",()=>{if(candidate.getReceivedBytes()>limit)candidate.cancel();});
+          candidate.on("updated",(_event,state)=>{
+            const bytes=candidate.getReceivedBytes(),total=candidate.getTotalBytes();
+            if(bytes>received){received=bytes;heartbeat();options.progress?.(bytes,total);}
+            if(bytes-checkedBytes>=16*1024*1024){
+              checkedBytes=bytes;
+              void statfs(directory).then(current=>{
+                if(this.authorizeDownload&&current.bavail*current.bsize<reserve)fail("下载期间磁盘剩余空间不足");
+              },()=>{if(this.authorizeDownload)fail("无法检查下载目录磁盘空间");});
+            }
+            if(state==="interrupted"&&!retryTimer){
+              if(retries>=2||!candidate.canResume()||(!candidate.getETag()&&!candidate.getLastModifiedTime())){
+                fail("下载已中断，服务器未提供可确认的续传信息或已达到重试上限");return;
+              }
+              retryTimer=setTimeout(()=>{retryTimer=undefined;if(!this.signal.aborted)candidate.resume();},1000*++retries);
+            }
+          });
           candidate.once("done",(_event,state)=>{
-            if(state==="completed"&&candidate.getReceivedBytes()>0&&candidate.getReceivedBytes()<=limit)resolve();
-            else reject(new Error("网站下载未完成或超过大小限制"));
+            if(state==="completed"&&candidate.getReceivedBytes()>0)resolve();
+            else reject(new Error("网站下载未完成"));
           });
           return true;
         };
         void this.element(css,(query,origin)=>{
           const link=document.querySelector(query);
-          if(location.origin!==origin||!(link instanceof HTMLAnchorElement))return false;
+          if(location.origin!==origin||!(link instanceof HTMLAnchorElement||link instanceof HTMLButtonElement))return false;
           link.click();return true;
         }).then(clicked=>{if(!clicked)reject(new Error("未找到授权的下载链接"));},reject);
       });
     }finally{
       clearTimeout(timer);
+      clearTimeout(retryTimer);
       this.signal.removeEventListener("abort",cancelled);
       this.authorizeDownload=undefined;
     }
@@ -147,6 +182,20 @@ export class ManagedWebsite {
 
   async login(vault:WebsiteCredentialVault,id:string,revision:number,form:LoginForm){
     const username=selector(form.username),password=selector(form.password),submit=selector(form.submit),success=selector(form.success);
+    const successful=()=>this.element(success,(query,origin)=>location.origin===origin&&document.querySelector(query)!==null);
+    const session=vault.readSession(id,revision,this.origin);
+    if(session){
+      try{
+        for(const cookie of session.cookies){
+          const url=checkedURL(cookie.path??"/",this.origin);
+          await this.storage.cookies.set({...cookie,url});
+        }
+        await this.open(session.path);
+        if(await successful())return;
+      }catch{this.signal.throwIfAborted();}
+      await this.storage.clearStorageData({storages:["cookies"]});
+      vault.clearSession(id,revision);
+    }
     await this.open(form.page);
     await vault.authenticate(id,revision,this.currentOrigin(),async entry=>{
       if(entry.kind==="token")throw new Error("该登录步骤需要密码凭据");
@@ -175,10 +224,13 @@ export class ManagedWebsite {
       ]);
       if(!accepted)throw new Error("未找到同源 POST 登录表单，请检查授权及定位");
     });
-    const deadline=Date.now()+12000;
+    const deadline=Date.now()+60_000;
     while(Date.now()<deadline){
-      if(!this.browser.webContents.isLoading()&&await this.element(success,(query,origin)=>
-        location.origin===origin&&document.querySelector(query)!==null))return;
+      if(!this.browser.webContents.isLoading()&&await successful()){
+        const url=checkedURL(this.browser.webContents.getURL(),this.origin);
+        vault.saveSession(id,revision,url,await this.storage.cookies.get({url}));
+        return;
+      }
       await wait(150,undefined,{signal:this.signal});
     }
     throw new Error("登录尚未确认，可能需要验证码、多因素认证或人工检查");

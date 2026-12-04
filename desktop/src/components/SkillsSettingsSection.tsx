@@ -1,11 +1,38 @@
 import {useEffect,useState} from "react";
 import Markdown from "react-markdown";
+import {parameterTypes,type SkillParameter,type SkillParameterSchema} from "../../electron/skillParameters";
 type Skill={name:string;enabled:boolean;recoveryRequired?:boolean};
 type WorkflowForm={schema_version:1;origin:string;login:{page:string;username:string;password:string;submit:string;success:string};
-  version:string;checksum:string;download:string};
+  version:string;checksum:string;download:string;parameters?:SkillParameterSchema};
 type Editor={name:string;manifest:string;edit:boolean;workflow?:WorkflowForm};
 const emptyWebsite=():WorkflowForm=>({schema_version:1,origin:"",login:{page:"/login",username:"",password:"",submit:"",success:""},
   version:"",checksum:"",download:""});
+
+function ParameterEditor({schema,onChange}:{schema?:SkillParameterSchema;onChange:(value:SkillParameterSchema)=>void}){
+  const fields=schema?.fields??[];
+  const edit=(index:number,patch:Partial<SkillParameter>)=>onChange({schema_version:1,fields:fields.map((field,i)=>i===index?{...field,...patch}:field)});
+  return <fieldset><legend>运行参数</legend>
+    <p>网页查询和下载定位可通过双花括号引用参数，例如 <code>{"#release-{{channel}}"}</code>。</p>
+    {fields.map((field,index)=><div className="scheduler-row" key={index}>
+      <label>参数标识<input value={field.id} onChange={event=>edit(index,{id:event.target.value})}/></label>
+      <label>显示名称<input value={field.label} onChange={event=>edit(index,{label:event.target.value})}/></label>
+      <label>参数类型<select value={field.type} onChange={event=>edit(index,{type:event.target.value as SkillParameter["type"],default:undefined,choices:undefined})}>
+        {parameterTypes.map(item=><option key={item} value={item}>{item}</option>)}
+      </select></label>
+      <label><input type="checkbox" checked={field.required} onChange={event=>edit(index,{required:event.target.checked})}/>必填</label>
+      {field.type==="enum"&&<label>枚举（逗号分隔）<input value={field.choices?.join(",")??""}
+        onChange={event=>edit(index,{choices:event.target.value.split(",")})}/></label>}
+      {field.type!=="credential"&&(field.type==="boolean"?<label>默认值<select value={field.default===undefined?"":String(field.default)}
+        onChange={event=>edit(index,{default:event.target.value===""?undefined:event.target.value==="true"})}>
+        <option value="">无</option><option value="true">是</option><option value="false">否</option>
+      </select></label>:<label>默认值<input type={field.type==="number"?"number":field.type==="date"?"date":field.type==="time"?"time":"text"}
+        value={typeof field.default==="boolean"?"":field.default??""} onChange={event=>edit(index,{default:event.target.value===""?undefined:
+          field.type==="number"?event.target.valueAsNumber:event.target.value})}/></label>)}
+      <button type="button" onClick={()=>onChange({schema_version:1,fields:fields.filter((_field,i)=>i!==index)})}>删除参数</button>
+    </div>)}
+    <button type="button" disabled={fields.length>=32} onClick={()=>onChange({schema_version:1,fields:[...fields,{id:"",label:"",type:"string",required:true}]})}>添加参数定义</button>
+  </fieldset>;
+}
 export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:boolean;onAddTask?:(name:string,scope:string)=>void;
   initialDraft?:{name:string;manifest:string}}){
   const [skills,setSkills]=useState<Skill[]>([]);
@@ -51,6 +78,7 @@ export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:
               <label key={key}>{label}<input value={editor.workflow?.login[key as keyof WorkflowForm["login"]]}
                 onChange={event=>setEditor({...editor,workflow:{...editor.workflow!,login:{...editor.workflow!.login,[key]:event.target.value}}})}/></label>)}
           </div>
+          <ParameterEditor schema={editor.workflow.parameters} onChange={parameters=>setEditor({...editor,workflow:{...editor.workflow!,parameters}})}/>
         </>}
       </details>
       <div className="scheduler-row">
