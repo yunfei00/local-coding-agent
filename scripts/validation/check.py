@@ -4,6 +4,7 @@ Usage: python scripts/validation/check.py
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 import datetime as dt
 import json
 import os
@@ -16,6 +17,33 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 REPORT_DIR = ROOT / "validation-reports"
+
+
+def validation_environment(parent: Mapping[str, str]) -> dict[str, str]:
+    """Keep Git fixtures independent of repository paths and injected config slots."""
+    git_paths = {
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    }
+    network_overrides = {
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "LCA_PROVIDER",
+        "LCA_OPENAI_BASE_URL", "LCA_OPENAI_API_KEY", "LCA_OPENAI_MODEL", "LCA_OLLAMA_URL", "LCA_OLLAMA_MODEL",
+    }
+    env = {
+        key: value for key, value in parent.items()
+        if key.upper() not in git_paths | network_overrides and not key.upper().startswith("GIT_CONFIG")
+    }
+    env.update(
+        PYTHONUTF8="1", NO_COLOR="1",
+        GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, NO_PROXY="localhost,127.0.0.1,::1",
+    )
+    if os.name == "nt":
+        # Windows fixtures may produce CRLF. Keep Git's whitespace checks for
+        # actual spaces/tabs while accepting the platform's line terminator.
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.whitespace", GIT_CONFIG_VALUE_0="cr-at-eol")
+    return env
+
+
 def commands() -> list[tuple[str, list[str], Path]]:
     """Prefer the project's uv environment even when launched with system Python."""
     venv_python = ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -59,12 +87,13 @@ def main() -> int:
     failures: list[dict[str, str]] = []
     log_parts: list[str] = []
     stages = []
+    env = validation_environment(os.environ)
     for stage, command, cwd in commands():
         print(f"[RUN] {stage}", flush=True)
         started = time.perf_counter()
         try:
             result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
-                                    env={**os.environ, "PYTHONUTF8": "1", "NO_COLOR": "1"})
+                                    env=env)
             output = (result.stdout or "") + "\n" + (result.stderr or "")
             code = result.returncode
         except OSError as exc:
