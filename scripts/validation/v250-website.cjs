@@ -17,6 +17,8 @@ const data=fs.mkdtempSync(path.join(directory,"v250-website-"));
 const live=process.argv.includes("--live");
 const liveFallback=process.argv.includes("--live-fallback");
 assert(!liveFallback||live,"--live-fallback requires --live");
+const tray=process.argv.includes("--tray");
+assert(!tray||liveFallback,"--tray requires the bounded live fallback scenario");
 const skillOnly=process.argv.includes("--skill-live");
 const skillMock=process.argv.includes("--skill-mock");
 const executable=process.argv.find(arg=>arg.startsWith("--exe="))?.slice(6);
@@ -59,6 +61,24 @@ with closing(SQLiteStore()) as store:
     store.set_setting("models.catalog.v1",json.dumps({"connections":[connection],"profiles":[profile]}))
 print(profile["model_profile_id"])
 `,existing],{env,cwd:root,encoding:"utf8"}).trim();
+}
+
+function scheduledTerminal(env,taskId){
+  const python=path.join(root,".venv","Scripts","python.exe");
+  const database=path.join(env.LCA_DATA_DIR,"local-coding-agent.sqlite3");
+  return JSON.parse(execFileSync(python,["-c",`
+from contextlib import closing
+from pathlib import Path
+import json, sqlite3, sys
+with closing(sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True)) as db:
+    db.row_factory=sqlite3.Row
+    row=db.execute("""SELECT id,state,result,details,scheduled_at FROM scheduled_runs
+        WHERE task_id=? AND scheduled_at IS NOT NULL AND finished_at IS NOT NULL ORDER BY started_at DESC LIMIT 1""", (sys.argv[2],)).fetchone()
+    result=dict(row) if row else None
+    if result and result["details"]:
+        result["details"]=json.loads(result["details"])
+    print(json.dumps(result))
+`,database,taskId],{env,cwd:root,encoding:"utf8"}));
 }
 
 async function verifyWorkflow(page,credential,liveProfile,env){
@@ -109,7 +129,7 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   },{skill,origin:site.origin});
   assert((await scheduler("workflow_choices",{project_id:projectId})).skills.some(item=>item.name===skill&&item.scope==="project"));
   const draft={kind:"smart",title:"测试网站报告",body:"Analyze approved data",project_id:projectId,
-    zone:"UTC",rule:{type:"once",at:Date.now()+86400000},enabled:true,timeout:live?420:85,retries:0,missed:"skip",options:{report_dir:"reports",
+    zone:"UTC",rule:{type:"once",at:Date.now()+(tray?90000:86400000)},enabled:true,timeout:live?420:85,retries:0,missed:"skip",options:{report_dir:"reports",
       workflow:{skill,scope:"project",credential_id:credential.id,policy:{mode:live&&!liveFallback?"fixed":"priority",profiles,requests:live?(liveFallback?3:2):4,tokens:50000,seconds:live?360:60,
         allowOnline:false,allowCharges:false}}}};
   await page.getByRole("button",{name:"Close",exact:true}).click();
@@ -164,7 +184,27 @@ async function verifyWorkflow(page,credential,liveProfile,env){
       catch(error){if(attempt>=100)throw error;await wait(200);}
     }
   }
-  const success=live?await runNow():undefined;
+  let success;
+  if(tray){
+    assert(task.next_run_at>Date.now()+1000);
+    await scheduler("background",{value:true});
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(window=>window.isVisible())?.close());
+    for(let attempt=0;await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length);attempt++){
+      if(attempt>=40)throw new Error("主窗口未按托盘策略关闭");
+      await wait(100);
+    }
+    const deadline=task.next_run_at+440000;
+    while(!success&&Date.now()<deadline){success=scheduledTerminal(env,task.id);if(!success)await wait(1500);}
+    assert(success,"后台调度没有产生终态记录");
+    assert.equal(success.scheduled_at,task.next_run_at);
+    report.checks.push("tray_fired_after_window_closed");
+    await closeApp();
+    page=await launch(env);
+    for(let attempt=0;;attempt++){
+      try{await scheduler("list");break;}
+      catch(error){if(attempt>=100)throw error;await wait(200);}
+    }
+  }else if(live)success=await runNow();
   if(success){
     report.modelRequests=(success.details?.model_requests??0)-seen.length;
     report.model="gemma4:31b";

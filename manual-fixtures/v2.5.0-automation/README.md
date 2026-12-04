@@ -14,3 +14,5 @@ node scripts/validation/v250-website.cjs --workflow
 `--exe=<路径>` 可指定已安装的桌面 EXE 或候选 Portable。`--live` 使用本机已有 `gemma4:31b` 配置的隔离副本和 `http://127.0.0.1:11435`，最多两次本地推理请求。`--skill-live` 验证对话生成 Skill 草稿，使用相同模型和独立的两次请求预算。
 
 `--live --live-fallback` 在真实模型前增加一个受控的环回故障，单独记录模拟请求和真实请求。`--skill-mock` 用于持续集成中的确定性草稿回归。
+
+组合 `--live --live-fallback --tray --exe=<候选 EXE 路径>` 可额外核验托盘到期执行。应用主窗口关闭后，驱动仅以只读方式检查隔离数据库中的定时运行证据。
