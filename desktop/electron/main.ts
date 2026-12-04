@@ -1245,8 +1245,8 @@ ipcMain.handle("agent:skills-draft",async (_event,input:Record<string,unknown>)=
   schedulerDraftController=controller;
   try{
     const history=(await sendRequest("thread.get","thread.loaded",{thread_id:threadId},{threadId})).payload;
-    const thread=history?.thread as {project_id?:string}|undefined;
-    if(thread?.project_id!==projectId)throw new Error("技能草稿不能跨工程读取会话");
+    const thread=history?.thread as {id?:string}|undefined;
+    if(history?.project_id!==projectId||thread?.id!==threadId)throw new Error("技能草稿不能跨工程读取会话");
     const catalogInfo=(await sendRequest("task.catalog.get","task.loaded")).payload;
     const catalog=catalogInfo?.catalog as ModelCatalog;
     const config=catalogInfo?.config as Parameters<typeof startOpenCodeModel>[1];

@@ -1497,6 +1497,7 @@ function App() {
     if(/(?:保存|整理|封装|生成|制作).{0,32}(?:技能|\bSkill\b)/i.test(original)&&workspace&&
       !attached.length&&!runningTurnId&&!conversationTasks.active&&!sendingRef.current){
       if(skillDraftBusy||scheduleDraftBusy)return;
+      setUiError(null);
       setSkillDraftBusy(true);
       try{
         const thread=await ensureConversation(prompt);

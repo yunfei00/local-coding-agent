@@ -5,9 +5,9 @@ async function startSite(){
   const username="fixture-"+randomBytes(8).toString("hex");
   const password=randomBytes(24).toString("base64url");
   const session=randomBytes(18).toString("hex");
-  const marker=randomBytes(12).toString("hex");
-  const file=Buffer.from("Synthetic release report: "+marker+"\n");
-  const sha256=createHash("sha256").update(file).digest("hex");
+  const release={version:1,hold:false,marker:randomBytes(12).toString("hex")};
+  const makeFile=()=>Buffer.from("Synthetic release report: "+release.marker+"\n");
+  const checksum=()=>createHash("sha256").update(makeFile()).digest("hex");
   const hits={login:0,rejected:0,download:0,lookups:0};
   const server=createServer(async(req,res)=>{
     const html=page=>{res.setHeader("Content-Type","text/html; charset=utf-8");res.end(page);};
@@ -35,19 +35,24 @@ async function startSite(){
     if(!signedIn){res.writeHead(302,{Location:"/login"}).end();return;}
     if(req.url==="/releases"){
       hits.lookups++;
-      return html('<main id="ready"><p id="version">2026.1</p><span id="sha">'+sha256+'</span>'+
+      return html('<main id="ready"><p id="version">2026.'+release.version+'</p><span id="sha">'+checksum()+'</span>'+
         '<a id="download" href="/artifact">Download</a></main>');
     }
     if(req.url==="/artifact"){
       hits.download++;
+      const file=makeFile();
       res.writeHead(200,{"Content-Type":"text/plain","Content-Length":file.length,
-        "Content-Disposition":'attachment; filename="release-report.txt"'}).end(file);
+        "Content-Disposition":'attachment; filename="release-report.txt"'});
+      if(release.hold){res.write(file.subarray(0,4));return;}
+      res.end(file);
       return;
     }
     res.writeHead(404).end();
   });
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
-  return {origin:"http://127.0.0.1:"+server.address().port,username,password,hits,marker,sha256,
+  return {origin:"http://127.0.0.1:"+server.address().port,username,password,hits,
+    get marker(){return release.marker;},get sha256(){return checksum();},
+    holdNextRelease(){release.version++;release.hold=true;release.marker=randomBytes(12).toString("hex");},
     close(){server.closeAllConnections();return new Promise(resolve=>server.close(resolve));}};
 }
 

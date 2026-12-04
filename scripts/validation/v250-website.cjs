@@ -15,7 +15,10 @@ const directory=path.join(root,"validation-reports");
 fs.mkdirSync(directory,{recursive:true});
 const data=fs.mkdtempSync(path.join(directory,"v250-website-"));
 const live=process.argv.includes("--live");
+const liveFallback=process.argv.includes("--live-fallback");
+assert(!liveFallback||live,"--live-fallback requires --live");
 const skillOnly=process.argv.includes("--skill-live");
+const skillMock=process.argv.includes("--skill-mock");
 const executable=process.argv.find(arg=>arg.startsWith("--exe="))?.slice(6);
 const report={status:"FAIL",live:live||skillOnly,modelRequests:0,checks:[]};
 let app,site,provider;
@@ -65,7 +68,7 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   const seen=[];
   const primary="workflow-primary-profile",fallback="workflow-fallback-profile",connection="workflow-test-connection";
   const primaryModel="synthetic-workflow-primary",fallbackModel="synthetic-workflow-fallback";
-  if(!live)provider=createServer(async(req,res)=>{
+  if(!live||liveFallback)provider=createServer(async(req,res)=>{
     if(req.method!=="POST"||req.url!=="/v1/chat/completions"){res.writeHead(404).end();return;}
     const chunks=[];
     for await(const chunk of req)chunks.push(chunk);
@@ -88,12 +91,12 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   const projectId=(await scheduler("list")).projects.find(item=>path.normalize(item.path)===path.normalize(project))?.id;
   assert(projectId);
   const base=(await modelCatalog("task.catalog.get")).payload.catalog;
-  const profiles=live?[liveProfile]:[primary,fallback];
+  const profiles=live?(liveFallback?[primary,liveProfile]:[liveProfile]):[primary,fallback];
   if(live)assert.deepEqual(base.profiles.map(item=>item.model_id),["gemma4:31b"]);
-  else await modelCatalog("task.catalog.update",{catalog:{connections:[...base.connections,{
+  if(provider)await modelCatalog("task.catalog.update",{catalog:{connections:[...base.connections,{
     connection_id:connection,display_name:"Workflow model fixture",provider_type:"ollama",enabled:true,
     base_url:"http://127.0.0.1:"+provider.address().port,credential_reference:null,
-  }],profiles:[...base.profiles,...[primaryModel,fallbackModel].map((model_id,index)=>({
+  }],profiles:[...base.profiles,...(liveFallback?[primaryModel]:[primaryModel,fallbackModel]).map((model_id,index)=>({
     model_profile_id:profiles[index],connection_id:connection,model_id,
     display_name:model_id,max_output_tokens:256,
   }))]}});
@@ -107,9 +110,40 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   assert((await scheduler("workflow_choices",{project_id:projectId})).skills.some(item=>item.name===skill&&item.scope==="project"));
   const draft={kind:"smart",title:"测试网站报告",body:"Analyze approved data",project_id:projectId,
     zone:"UTC",rule:{type:"once",at:Date.now()+86400000},enabled:true,timeout:live?420:85,retries:0,missed:"skip",options:{report_dir:"reports",
-      workflow:{skill,scope:"project",credential_id:credential.id,policy:{mode:live?"fixed":"priority",profiles,requests:live?2:4,tokens:50000,seconds:live?360:60,
+      workflow:{skill,scope:"project",credential_id:credential.id,policy:{mode:live&&!liveFallback?"fixed":"priority",profiles,requests:live?(liveFallback?3:2):4,tokens:50000,seconds:live?360:60,
         allowOnline:false,allowCharges:false}}}};
-  const {task}=await scheduler("save",{task:draft});
+  await page.getByRole("button",{name:"Close",exact:true}).click();
+  await page.getByRole("button",{name:"任务中心",exact:true}).click();
+  const center=page.getByRole("dialog",{name:"任务中心"});
+  await center.getByRole("button",{name:"添加 Skill 任务",exact:true}).click();
+  await center.getByLabel("标题",{exact:true}).fill(draft.title);
+  await center.getByLabel("工作流工程",{exact:true}).selectOption(projectId);
+  await center.getByLabel("工作流技能",{exact:true}).selectOption("project:"+skill);
+  await center.getByLabel("工作流凭据",{exact:true}).selectOption(credential.id);
+  await center.getByLabel("报告目录（工程相对路径）",{exact:true}).fill(draft.options.report_dir);
+  await center.getByLabel("模型策略",{exact:true}).selectOption(draft.options.workflow.policy.mode);
+  const available=(await scheduler("list")).automationProfiles;
+  for(const id of profiles){
+    const label=available.find(item=>item.id===id)?.label;
+    assert(label);
+    await center.getByRole("checkbox",{name:label+" · 本地",exact:true}).check();
+  }
+  await center.getByText("模型预算与在线授权",{exact:true}).click();
+  await center.getByLabel("模型请求预算",{exact:true}).fill(String(draft.options.workflow.policy.requests));
+  await center.getByLabel("保守 Token 预算",{exact:true}).fill(String(draft.options.workflow.policy.tokens));
+  await center.getByLabel("单模型超时（秒）",{exact:true}).fill(String(draft.options.workflow.policy.seconds));
+  await center.getByLabel("规则",{exact:true}).selectOption("once");
+  const tomorrow=new Date(draft.rule.at);
+  const local=new Date(tomorrow.getTime()-tomorrow.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  await center.getByLabel("开始时间（本地）",{exact:true}).fill(local);
+  await center.getByText("调度高级设置",{exact:true}).click();
+  await center.getByLabel("超时（秒）",{exact:true}).fill(String(draft.timeout));
+  await center.getByRole("button",{name:"授权并保存",exact:true}).click();
+  await center.getByText(draft.title,{exact:true}).waitFor();
+  const task=(await scheduler("list")).tasks.find(item=>item.title===draft.title);
+  assert(task?.authorized);
+  assert.deepEqual(task.options.workflow.policy.profiles,profiles);
+  report.checks.push("workflow_task_saved_via_desktop_form");
   async function terminal(id){
     for(let attempt=0;attempt<(live?870:200);attempt++){
       const run=(await scheduler("list")).runs.find(item=>item.id===id);
@@ -132,10 +166,16 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   }
   const success=live?await runNow():undefined;
   if(success){
-    report.modelRequests=success.details?.model_requests??0;
+    report.modelRequests=(success.details?.model_requests??0)-seen.length;
     report.model="gemma4:31b";
     assert.equal(success.state,"succeeded",JSON.stringify(success));
     assert(report.modelRequests>=1&&report.modelRequests<=2);
+    if(liveFallback){
+      assert.deepEqual(seen,[{model:primaryModel,containsArtifact:true,hasCredentials:false,tools:0}]);
+      assert.deepEqual(success.details.attempts.map(item=>[item.id,item.status]),[[primary,"failed"],[liveProfile,"succeeded"]]);
+      report.mockModelRequests=seen.length;
+      report.checks.push("priority_fallback_to_real_gemma");
+    }
   }
   assert.equal(site.hits.download,1);
   const artifact=fs.readFileSync(path.join(output,"artifact-"+site.sha256+".txt"));
@@ -163,6 +203,21 @@ async function verifyWorkflow(page,credential,liveProfile,env){
     assert.equal(site.hits.download,2);
     report.trial={mockModelRequests:seen.length-report.mockModelRequests,downloads:1};
     report.checks.push("one_shot_trial_uses_own_output_and_leaves_schedule_unchanged");
+    site.holdNextRelease();
+    const cancelled=(await scheduler("run",{id:task.id})).run_id;
+    for(let attempt=0;site.hits.download<3;attempt++){
+      if(attempt>=80)throw new Error("未观察到可取消的真实下载");
+      await wait(150);
+    }
+    await scheduler("cancel",{id:cancelled});
+    assert.equal((await terminal(cancelled)).state,"cancelled");
+    assert(!fs.existsSync(path.join(output,"artifact-"+site.sha256+".txt")));
+    const uncertain=await runNow();
+    assert.equal(uncertain.state,"waiting_approval",JSON.stringify(uncertain));
+    assert.equal(uncertain.code,"WORKFLOW_REVIEW_REQUIRED");
+    assert.equal(site.hits.download,3);
+    assert.equal(seen.length,5);
+    report.checks.push("active_download_cancelled","uncertain_download_needs_review_without_replay");
   }
   report.checks.push("website_workflow_real_download","hash_verified","unchanged_skips_analysis");
 }
@@ -178,15 +233,22 @@ async function verifyLiveSkillDraft(page,profile){
   await page.locator(".composer textarea").fill("请把下面的流程保存为 Skill 草稿。步骤是读取当前工程 receipt.txt，检查文件是否包含 VALID_FIXTURE_RECEIPT 并报告结果。使用技能名称 receipt-review，保持简短。");
   await page.locator(".send-button").click();
   const accept=page.getByRole("button",{name:"编辑并确认技能",exact:true});
-  await accept.waitFor({timeout:260000});
+  await Promise.race([
+    accept.waitFor({timeout:260000}),
+    page.locator(".error-banner").first().waitFor({timeout:260000}).then(async()=>{
+      throw new Error(await page.locator(".error-banner").first().innerText());
+    }),
+  ]);
   const card=page.locator("[data-model-requests]").filter({has:accept});
-  report.modelRequests=Number(await card.getAttribute("data-model-requests"));
-  report.model="gemma4:31b";
-  assert(report.modelRequests>=1&&report.modelRequests<=2);
+  const requests=Number(await card.getAttribute("data-model-requests"));
+  assert(requests>=1&&requests<=2);
+  if(skillMock)report.mockModelRequests=requests;
+  else{report.modelRequests=requests;report.model="gemma4:31b";}
+  report.checks.push("composer_generated_structured_draft");
   await accept.click();
   const editor=page.getByRole("region",{name:"技能编辑器"});
   const name=await editor.getByLabel("技能标识",{exact:true}).inputValue();
-  const manifest=await editor.getByLabel("SKILL.md",{exact:true}).inputValue();
+  const manifest=await editor.locator("textarea").inputValue();
   assert(manifest.includes("receipt.txt"));
   assert(manifest.includes("VALID_FIXTURE_RECEIPT"));
   await editor.getByRole("button",{name:"保存技能",exact:true}).click();
@@ -194,7 +256,34 @@ async function verifyLiveSkillDraft(page,profile){
   const skill=await page.evaluate(name=>window.localAgent.readSkill(name,"global"),name);
   assert.equal(skill.enabled,false);
   assert.equal(skill.manifest,manifest);
-  report.checks.push("real_composer_skill_draft","confirmed_native_manifest","saved_disabled");
+  report.checks.push("confirmed_native_manifest","saved_disabled");
+}
+
+async function seedMockSkill(env){
+  provider=createServer(async(req,res)=>{
+    if(req.url!=="/v1/chat/completions"){res.writeHead(404).end();return;}
+    const chunks=[];
+    for await(const chunk of req)chunks.push(chunk);
+    const {model}=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if(model!=="skill-draft-fixture"){res.writeHead(400).end();return;}
+    const content=JSON.stringify({name:"receipt-review",description:"Review the fixture receipt",instructions:"Read `receipt.txt` and check `VALID_FIXTURE_RECEIPT`."});
+    const event=(delta,finish_reason)=>"data: "+JSON.stringify({id:"skill-draft-fixture",object:"chat.completion.chunk",created:1,
+      model,choices:[{index:0,delta,finish_reason}]})+"\n\n";
+    res.writeHead(200,{"Content-Type":"text/event-stream"}).end(event({role:"assistant",content},null)+event({},"stop")+"data: [DONE]\n\n");
+  });
+  await new Promise(resolve=>provider.listen(0,"127.0.0.1",resolve));
+  const python=path.join(root,".venv","Scripts","python.exe");
+  execFileSync(python,["-c",`
+from contextlib import closing
+from agent.persistence.store import SQLiteStore
+import json, sys
+connection={"connection_id":"fixture", "display_name":"Fixture", "provider_type":"ollama", "credential_reference":None,
+            "enabled":True,"base_url":"http://127.0.0.1:"+sys.argv[1]}
+profile={"model_profile_id":"skill-fixture", "display_name":"Skill fixture", "model_id":"skill-draft-fixture", "connection_id":"fixture"}
+with closing(SQLiteStore()) as store:
+    store.set_setting("models.catalog.v1",json.dumps({"connections":[connection],"profiles":[profile]}))
+`,String(provider.address().port)],{env,cwd:root,encoding:"utf8"});
+  return "skill-fixture";
 }
 
 async function run(){
@@ -202,10 +291,10 @@ async function run(){
   const env=Object.fromEntries(Object.entries(process.env).filter(([name])=>!name.startsWith("LCA_")&&name!=="ELECTRON_RUN_AS_NODE"));
   Object.assign(env,{LCA_DATA_DIR:path.join(data,"agent"),LCA_DESKTOP_DATA_DIR:path.join(data,"desktop"),
     LCA_PROVIDER:"ollama",LCA_OLLAMA_URL:"http://127.0.0.1:1",LCA_TEST_LOOPBACK_SITE:"1"});
-  const liveProfile=live||skillOnly?seedLiveProfile(env):undefined;
+  const liveProfile=live||skillOnly?seedLiveProfile(env):skillMock?await seedMockSkill(env):undefined;
   const page=await launch(env);
   await page.getByRole("button",{name:"Settings",exact:true}).click();
-  if(skillOnly){await verifyLiveSkillDraft(page,liveProfile);report.status="PASS";return;}
+  if(skillOnly||skillMock){await verifyLiveSkillDraft(page,liveProfile);report.status="PASS";return;}
   await page.getByRole("button",{name:"凭据管理",exact:true}).click().catch(async error=>{
     report.settingsPanel=await page.locator(".settings-panel").innerText({timeout:1000}).catch(()=>"panel not mounted");
     throw error;

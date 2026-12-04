@@ -172,6 +172,10 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/validation/v250-website.cjs --workflow
 
+      - name: Windows v2.5 conversation to native skill
+        if: runner.os == 'Windows'
+        run: node scripts/validation/v250-website.cjs --skill-mock
+
       - name: Native MCP stdio and Streamable HTTP integration
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/p2-mcp-native.cjs
