@@ -72,7 +72,10 @@ class ScheduledProgramTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(os.name=="nt","Windows cmd/PowerShell")
     async def test_windows_real_cmd_and_powershell(self):
         (self.root/"批处理 空格.cmd").write_text("@echo off\nif not \"%~1\"==\"two words\" exit /b 7\necho CMD_MARKER\n",encoding="ascii")
-        (self.root/"PowerShell 空格.ps1").write_text("param([string]$Label)\nif ($Label -ne 'two words') {exit 8}\nWrite-Output PS_MARKER\n",encoding="utf-8")
+        (self.root/"PowerShell 空格.ps1").write_text(
+            "param([string]$Label)\nif ($Label -ne 'two words') {exit 8}\n"
+            "if ([Console]::In.ReadLine() -ne $null) {exit 9}\nWrite-Output PS_MARKER\n", encoding="utf-8"
+        )
         expected={"cmd":"CMD_MARKER","powershell":"PS_MARKER"}
         for runtime,filename in [("cmd","批处理 空格.cmd"),("powershell","PowerShell 空格.ps1")]:
             self.save(filename,runtime=runtime,args=["two words"],output_marker=expected[runtime],deadline=40)

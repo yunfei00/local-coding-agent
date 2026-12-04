@@ -329,6 +329,10 @@ class ProcessManager:
             wire = ("$ErrorActionPreference='Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
                     "$OutputEncoding=[Console]::OutputEncoding; & {\n" + command + "\n}; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }")
         kwargs = {"cwd": str(cwd), "env": env, "stdout": asyncio.subprocess.PIPE, "stderr": asyncio.subprocess.PIPE}
+        if owned_environment is not None:
+            # Scheduled processes cannot receive interactive input. Give them EOF
+            # even when the launching console or Windows runner keeps stdin open.
+            kwargs["stdin"] = asyncio.subprocess.DEVNULL
         if os.name == "nt":
             kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW | 4  # suspended until Job ownership
         else:
