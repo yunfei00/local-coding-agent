@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 import unittest
 from unittest.mock import patch
 
@@ -29,16 +30,19 @@ def probe(command, cwd, *, inherited):
                                    if key.upper() in scheduled_program.ENV_ALLOW}
     marker = Path(cwd) / "diagnostic-stage"
     marker.unlink(missing_ok=True)
+    started = time.perf_counter()
     try:
         proc = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=40, creationflags=subprocess.CREATE_NO_WINDOW)
     except subprocess.TimeoutExpired as exc:
         emit(stage="direct", shell=Path(command[0]).name, inherited=inherited,
              timed_out=True, checkpoint=marker.read_text() if marker.exists() else None,
+             duration_ms=round((time.perf_counter() - started) * 1000),
              stdout_bytes=len(exc.stdout or b""), stderr_bytes=len(exc.stderr or b""))
     else:
         emit(stage="direct", shell=Path(command[0]).name, inherited=inherited,
              exit_code=proc.returncode, checkpoint=marker.read_text() if marker.exists() else None,
+             duration_ms=round((time.perf_counter() - started) * 1000),
              stdout_bytes=len(proc.stdout), stderr_bytes=len(proc.stderr))
 
 
@@ -59,13 +63,13 @@ async def observe_launch(manager, arguments, **kwargs):
     await session.task
     emit(stage="scheduled_exit", state=session.state, exit_code=session.process.returncode,
          stdout_chars=len(session.stdout), stderr_chars=len(session.stderr),
+         duration_ms=session.result().duration_ms,
          checkpoint=stage_file.read_text() if stage_file.exists() else None)
-    if session.state != "exited":
-        cwd = script.parent
-        probe(argv, cwd, inherited=False)
-        probe(argv, cwd, inherited=True)
-        if (pwsh := shutil.which("pwsh.exe")) and Path(pwsh) != Path(argv[0]):
-            probe([pwsh, *argv[1:]], cwd, inherited=False)
+    cwd = script.parent
+    probe(argv, cwd, inherited=False)
+    probe(argv, cwd, inherited=True)
+    if (pwsh := shutil.which("pwsh.exe")) and Path(pwsh) != Path(argv[0]):
+        probe([pwsh, *argv[1:]], cwd, inherited=False)
     return session
 
 
