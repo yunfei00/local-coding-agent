@@ -1,7 +1,10 @@
 """Workspace and acceptance services for tasks executed by Electron's OpenCode runtime."""
 import asyncio
+import json
 import math
+import os
 from pathlib import Path
+import re
 import time
 
 from agent.core.diagnostics import redact_text
@@ -84,11 +87,31 @@ async def managed_workspace(service, task, project):
     return view
 
 
+def has_unmetered_approval(proof, project_id, profile_id, scopes):
+    if proof is None:
+        return False
+    directory = os.getenv("LCA_DESKTOP_DATA_DIR")
+    match = re.fullmatch(r"([A-Za-z0-9_-]{1,128}):([A-Za-z0-9_-]{1,100}):(foreground|website|draft):[a-f0-9]{64}", proof) if isinstance(proof, str) else None
+    if not directory or not match or match[1] != project_id or match[2] != profile_id or match[3] not in scopes:
+        raise ValueError("在线不限额授权已撤销")
+    try:
+        root = Path(directory)
+        settings = json.loads((root / "agent-execution-settings.json").read_text(encoding="utf-8"))
+        keys = json.loads((root / "agent-online-execution-approvals.json").read_text(encoding="utf-8"))
+        if isinstance(settings, dict) and settings.get("mode") == "unlimited-online" and isinstance(keys, list) and proof in keys:
+            return True
+    except (OSError, ValueError):
+        pass
+    raise ValueError("在线不限额授权已撤销")
+
+
 def reserve_online_request(service, thread_id, payload, *, background_owner=None):
     """Persist a conservative online reservation before the gateway dispatches."""
     runtime = service.runtime
     saved = service.settings()["budget"]
     task_id = payload.get("task_id")
+    scopes = ("website",) if background_owner else ("foreground",) if task_id else ("foreground", "draft")
+    unmetered = has_unmetered_approval(payload.get("approval"), payload.get("project_id"), payload.get("profile_id"), scopes)
     if background_owner:
         owner, limits, global_limits = background_owner, saved, saved
     elif task_id:
@@ -99,7 +122,7 @@ def reserve_online_request(service, thread_id, payload, *, background_owner=None
         global_limits = task.get("global_budget", saved)
         owner = task_id
         elapsed = task["elapsed_seconds"] + max(0, time.time() - task["active_since"])
-        if elapsed >= limits["task_seconds"]:
+        if not unmetered and elapsed >= limits["task_seconds"]:
             raise BudgetExceeded("Task execution time exhausted")
     else:
         turn = payload.get("turn_id", "")
@@ -116,7 +139,7 @@ def reserve_online_request(service, thread_id, payload, *, background_owner=None
     if type(input_bytes) is not int or not 1 <= input_bytes <= 2_000_000 or type(output) is not int or not 1 <= output <= 262144:
         raise ValueError("Invalid online reservation")
     pricing = profile.get("pricing") or {}
-    if (limits["api_cost"] is not None or global_limits["global_api_cost"] is not None) and (
+    if not unmetered and (limits["api_cost"] is not None or global_limits["global_api_cost"] is not None) and (
         pricing.get("input_price") is None or pricing.get("output_price") is None
     ):
         raise BudgetExceeded("Cost cap requires configured input and output prices")
@@ -130,8 +153,9 @@ def reserve_online_request(service, thread_id, payload, *, background_owner=None
         (id TEXT PRIMARY KEY, owner TEXT NOT NULL, reserved_tokens INTEGER NOT NULL, reserved_cost REAL NOT NULL)""")
     db.execute("BEGIN IMMEDIATE")
     try:
-        check_api_scope(scope="task", caps=limits, used=runtime.usage(owner), tokens=tokens, cost=cost, context={})
-        check_api_scope(scope="global", caps=global_limits, used=runtime.usage(), tokens=tokens, cost=cost, context={})
+        if not unmetered:
+            check_api_scope(scope="task", caps=limits, used=runtime.usage(owner), tokens=tokens, cost=cost, context={})
+            check_api_scope(scope="global", caps=global_limits, used=runtime.usage(), tokens=tokens, cost=cost, context={})
         db.execute("INSERT INTO opencode_model_reservations VALUES(?,?,?,?)", (new_id("oc_req"), owner, tokens, cost))
         db.commit()
     except BaseException:

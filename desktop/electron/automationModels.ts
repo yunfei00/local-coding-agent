@@ -31,7 +31,7 @@ export function parseModelPolicy(input:unknown):ModelPolicy{
 
 /** Dispatch only independent analysis. The caller owns and checkpoints external effects. */
 export async function analyzeWithModels(policy:ModelPolicy,models:readonly ModelCandidate[],run:Run,signal:AbortSignal,
-  required:{vision?:boolean;tools?:boolean;unlimitedLocal?:boolean}={},record?: (attempt:Attempt)=>Promise<void>){
+  required:{vision?:boolean;tools?:boolean;unlimitedLocal?:boolean;unlimitedOnline?:ReadonlySet<string>}={},record?: (attempt:Attempt)=>Promise<void>){
   const ordered=policy.profiles.map(id=>models.find(model=>model.id===id)??{id,enabled:false,online:false});
   if(policy.mode==="available")ordered.sort((left,right)=>Number(left.online)-Number(right.online));
   const attempts:Attempt[]=[],results:{id:string;text:string}[]=[];
@@ -48,7 +48,7 @@ export async function analyzeWithModels(policy:ModelPolicy,models:readonly Model
     if(candidate.online&&(!policy.allowOnline||!policy.allowCharges)){
       await add({id:candidate.id,status:"skipped",reason:"denied"});continue;
     }
-    const metered=candidate.online||!required.unlimitedLocal;
+    const metered=candidate.online?!required.unlimitedOnline?.has(candidate.id):!required.unlimitedLocal;
     const deadline=metered?AbortSignal.timeout(policy.seconds*1000):undefined;
     const runSignal=deadline?AbortSignal.any([signal,deadline]):signal;
     const reservation=async(inputBytes:number,maxOutput:number)=>{

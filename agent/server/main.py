@@ -446,9 +446,12 @@ class AgentServer:
                 if not connection or not connection["enabled"]:
                     raise ValueError("已授权模型不可用")
                 online = connection["provider_type"] != "ollama"
-                scheduler.reserve_workflow_model(identifier, profile_id, payload.get("input_bytes"), payload.get("max_output"), online=online)
+                from agent.core.opencode_tasks import has_unmetered_approval, reserve_online_request
+                project_id = payload.get("project_id")
+                scheduler.reserve_workflow_model(identifier, profile_id, payload.get("input_bytes"), payload.get("max_output"),
+                    online=online, unmetered=online and has_unmetered_approval(payload.get("approval"), project_id, profile_id, ("website",)),
+                    project_id=project_id)
                 if online:
-                    from agent.core.opencode_tasks import reserve_online_request
                     try:
                         reserve_online_request(self.tasks, "", payload, background_owner="scheduled:"+identifier)
                     except ProviderError as exc:

@@ -154,7 +154,7 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   reserveOnline?: (inputBytes:number,maxOutput:number)=>Promise<void>,
   skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: {minImages:number}, request?:typeof fetch,
   analysis?:{reserve:(inputBytes:number,maxOutput:number)=>Promise<void>},
-  execution?:{customBudget?:boolean;firstActivityMs?:number;idleActivityMs?:number}) {
+  execution?:{customBudget?:boolean;unlimitedOnline?:boolean;firstActivityMs?:number;idleActivityMs?:number}) {
   const spec = buildOpenCodeConfig({catalog, config, credentials, selectedProfileId:profileId,skillDirectories,mcp});
   const profile = catalog.profiles.find(item => item.model_profile_id === profileId)!;
   const connection = catalog.connections.find(item => item.connection_id === profile.connection_id)!;
@@ -179,7 +179,7 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   // Explicit source-run opt-in for a provider account with a hard free-quota stop.
   // Never infer free billing from the model name alone.
   const providerQuotaOnly = !analysis && online && profile.model_id === "qwen4-max" && process.env.LCA_QWEN4_MAX_PROVIDER_QUOTA_ONLY === "1";
-  const metered=online&&!providerQuotaOnly;
+  const metered=online&&!providerQuotaOnly&&!execution?.unlimitedOnline;
   const customLocal=!online&&execution?.customBudget;
   const requests=metered?Math.min(budget.api_calls??0,(budget.global_api_calls??0)-(globalUsage.api_calls??0),32):
     customLocal?budget.api_calls??null:null;

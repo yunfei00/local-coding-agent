@@ -443,6 +443,11 @@ async function main(){
     await assert.rejects(()=>page.evaluate(id=>window.localAgent.chatHistoryImage("wrong-thread",id),historical[0].id));
     await page.getByLabel("Chat model",{exact:true}).selectOption(selected);
     for(const scenario of ["REJECT_TEST","ABORT_TEST","TIMEOUT_TEST"]){
+      if(scenario==="TIMEOUT_TEST"){
+        await page.evaluate(()=>window.localAgent.saveExecutionSettings({
+          mode:"unlimited",firstResponseSeconds:5,idleSeconds:5,
+        }));
+      }
       await paste(images[0]);
       await until(async()=>await drafts.getByRole("img").count()===1);
       await page.locator(".composer textarea").fill(scenario);

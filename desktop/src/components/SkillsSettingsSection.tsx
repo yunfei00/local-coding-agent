@@ -2,7 +2,8 @@ import {useEffect,useState} from "react";
 import Markdown from "react-markdown";
 import {parameterTypes,type SkillParameter,type SkillParameterSchema} from "../../electron/skillParameters";
 type Skill={name:string;enabled:boolean;recoveryRequired?:boolean};
-type WorkflowForm={schema_version:1;origin:string;login:{page:string;username:string;password:string;submit:string;success:string;pageSeconds?:number;confirmationSeconds?:number};
+type WorkflowForm={schema_version:1;origin:string;login:{page:string;username:string;password:string;submit:string;success:string;
+  pageSeconds?:number;confirmationSeconds?:number;authOrigin?:string;redirectOrigins?:string[]};
   version:string;checksum:string;download:string;parameters?:SkillParameterSchema};
 type Editor={name:string;manifest:string;edit:boolean;workflow?:WorkflowForm};
 const emptyWebsite=():WorkflowForm=>({schema_version:1,origin:"",login:{page:"/login",username:"",password:"",submit:"",success:""},
@@ -75,8 +76,15 @@ export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:
               <label key={key}>{label}<input value={editor.workflow?.[key as "origin"|"version"|"checksum"|"download"]}
                 onChange={event=>setEditor({...editor,workflow:{...editor.workflow!,[key]:event.target.value}})}/></label>)}
             {Object.entries({page:"登录路径",username:"用户名元素",password:"密码元素",submit:"登录按钮",success:"成功标记"}).map(([key,label])=>
-              <label key={key}>{label}<input value={editor.workflow?.login[key as keyof WorkflowForm["login"]]}
+              <label key={key}>{label}<input value={editor.workflow?.login[key as "page"|"username"|"password"|"submit"|"success"]}
                 onChange={event=>setEditor({...editor,workflow:{...editor.workflow!,login:{...editor.workflow!.login,[key]:event.target.value}}})}/></label>)}
+            <label>授权认证站点 Origin（可选）<input value={editor.workflow.login.authOrigin??""}
+              onChange={event=>setEditor({...editor,workflow:{...editor.workflow!,login:{...editor.workflow!.login,
+                authOrigin:event.target.value||undefined}}})}/></label>
+            <label>允许的登录跳转 Origin（每行一个）<textarea
+              defaultValue={editor.workflow.login.redirectOrigins?.join("\n")??""}
+              onChange={event=>setEditor({...editor,workflow:{...editor.workflow!,login:{...editor.workflow!.login,
+                redirectOrigins:event.target.value.split(/\r?\n/).map(item=>item.trim()).filter(Boolean)}}})}/></label>
             {(["pageSeconds","confirmationSeconds"] as const).map((key,index)=><label key={key}>
               {index===0?"页面加载等待（秒）":"登录确认等待（秒）"}
               <input type="number" min={1} max={300} placeholder="60" value={editor.workflow?.login[key]??""}

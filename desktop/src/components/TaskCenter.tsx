@@ -32,7 +32,7 @@ type Run = {id:string; task_id:string; title:string; state:string; attempt:numbe
   download?:{received:number;total:number;bytesPerSecond:number}}};
 type Data = {tasks:Task[]; runs:Run[]; projects:{id:string;path:string}[]; profiles:{id:string;label:string}[];
   automationProfiles?:{id:string;label:string;online:boolean}[];paused:boolean; background:boolean; history_days:number; autoStart?:boolean; supportsAutoStart?:boolean};
-type WorkflowChoices={skills:{name:string;scope:string;origin:string;parameters?:SkillParameterSchema}[];credentials:{id:string;name:string;origin:string;kind:string}[];
+type WorkflowChoices={skills:{name:string;scope:string;origin:string;credentialOrigin:string;parameters?:SkillParameterSchema}[];credentials:{id:string;name:string;origin:string;kind:string}[];
   programs?:{id:string;title:string}[];servers?:{id:string;name:string}[]};
 const labels = {once:"单次", interval:"固定间隔", daily:"每日", weekly:"每周", weekdays:"工作日"};
 const states:Record<string,string> = {queued:"排队中",running:"运行中",retry_wait:"等待重试",waiting_approval:"需要授权",succeeded:"成功",partial:"部分完成",failed:"失败",cancelled:"已取消",interrupted:"已中断",skipped:"已跳过"};
@@ -200,14 +200,14 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
           }}><option value="">选择已启用技能</option>{choices.skills.map(item=><option key={item.scope+":"+item.name}
             value={item.scope+":"+item.name}>{item.name} · {item.origin}</option>)}</select></label>
           <label>网站凭据<select aria-label="工作流凭据" required value={workflow.credential_id} onChange={event=>setProgram("workflow",{...workflow,credential_id:event.target.value})}>
-            <option value="">选择该站点的密码凭据</option>{choices.credentials.filter(item=>item.origin===chosenSkill?.origin&&item.kind!=="token").map(item=>
+            <option value="">选择该站点的密码凭据</option>{choices.credentials.filter(item=>item.origin===chosenSkill?.credentialOrigin&&item.kind!=="token").map(item=>
               <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
           <label>报告目录（工程相对路径）<input required value={program.report_dir??""} onChange={event=>setProgram("report_dir",event.target.value)}/></label>
           {!!chosenSkill?.parameters?.fields.length&&<fieldset className="scheduler-wide"><legend>Skill 参数</legend>
             {chosenSkill.parameters.fields.map(field=>{
               const value=workflow.parameters?.[field.id]??field.default??"";
               const setValue=(next:ParameterValue)=>setProgram("workflow",{...workflow,parameters:{...workflow.parameters,[field.id]:next}});
-              const credentials=choices.credentials.filter(item=>item.origin===chosenSkill.origin);
+              const credentials=choices.credentials.filter(item=>item.origin===chosenSkill.credentialOrigin);
               return <div className="scheduler-row" key={field.id}>
                 <label>{field.label}{field.type==="boolean"||field.type==="enum"||field.type==="credential"?
                   <select aria-label={field.label} required={field.required} value={String(value)} onChange={event=>setValue(field.type==="boolean"&&event.target.value!==""?

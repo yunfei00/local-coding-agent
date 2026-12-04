@@ -558,11 +558,11 @@ class TaskSchedulerStore:
                 return value
             return previous
 
-    def reserve_workflow_model(self, run_id, profile_id, input_bytes, max_output, *, online):
+    def reserve_workflow_model(self, run_id, profile_id, input_bytes, max_output, *, online, unmetered=False, project_id=None):
         if type(input_bytes) is not int or not 1 <= input_bytes <= 2_000_000 or type(max_output) is not int or not 1 <= max_output <= 32768:
             raise ValueError("无效工作流模型预算参数")
         with self.transaction():
-            row = self.db.execute("""SELECT t.id,t.revision,t.options,c.value FROM scheduled_runs r
+            row = self.db.execute("""SELECT t.*,c.value FROM scheduled_runs r
                 JOIN scheduled_tasks t ON r.task_id=t.id
                 JOIN scheduled_workflow_checkpoints c ON c.task_id=t.id AND c.revision=t.revision
                 WHERE r.id=? AND r.state='running' AND r.revision=t.revision AND t.deleted=0""", (run_id,)).fetchone()
@@ -571,6 +571,10 @@ class TaskSchedulerStore:
             policy = json.loads(row["options"])["workflow"]["policy"]
             if profile_id not in policy.get("profiles", []) or (online and not policy.get("allowOnline") is True) or (online and not policy.get("allowCharges") is True):
                 raise ValueError("模型未获当前工作流授权")
+            if online and unmetered:
+                if row["project_id"] != project_id or not self._authorized(row):
+                    raise ValueError("工作流授权已撤销")
+                return
             cap_calls, cap_tokens = policy.get("requests"), policy.get("tokens")
             if type(cap_calls) is not int or not 1 <= cap_calls <= 32 or type(cap_tokens) is not int or not 128 <= cap_tokens <= 2_000_000:
                 raise ValueError("工作流预算配置无效")

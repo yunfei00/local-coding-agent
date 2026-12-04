@@ -32,6 +32,8 @@ declare global {
       openSkillFolder:(name:string,scope?:string)=>Promise<void>;
       getExecutionSettings:()=>Promise<import("../electron/executionSettings").ExecutionSettings>;
       saveExecutionSettings:(value:unknown)=>Promise<import("../electron/executionSettings").ExecutionSettings>;
+      getOnlineExecutionApprovals:()=>Promise<{project:string;profiles:{id:string;label:string;scopes:import("../electron/executionSettings").OnlineExecutionScope[]}[]}>;
+      setOnlineExecutionApproval:(profile:string,scope:import("../electron/executionSettings").OnlineExecutionScope,approve:boolean)=>Promise<void>;
       copySkill:(name:string,newName:string,scope?:string)=>Promise<void>;
       exportSkill:(name:string,scope?:string)=>Promise<void>;
       installSkill:(name:string,scope?:string)=>Promise<{canceled:boolean}>;

@@ -203,6 +203,8 @@ contextBridge.exposeInMainWorld("localAgent", {
   getNetworkSettings:()=>ipcRenderer.invoke("network:settings"),
   getExecutionSettings:()=>ipcRenderer.invoke("execution:settings"),
   saveExecutionSettings:(value:unknown)=>ipcRenderer.invoke("execution:save",value),
+  getOnlineExecutionApprovals:()=>ipcRenderer.invoke("execution:online-approvals"),
+  setOnlineExecutionApproval:(profile:string,scope:string,approve:boolean)=>ipcRenderer.invoke("execution:online-approval",profile,scope,approve),
   saveNetworkSettings:(value:unknown,action:string,password?:string)=>ipcRenderer.invoke("network:save",value,action,password),
   testNetworkSettings:(profileId?:string)=>ipcRenderer.invoke("network:test",profileId),
   chatHistoryImage:(thread:string,id:string)=>ipcRenderer.invoke("vision:history",thread,id),

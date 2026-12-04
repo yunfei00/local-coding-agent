@@ -192,6 +192,14 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/validation/v251-compaction.cjs
 
+      - name: Windows online unlimited settings consent and revocation
+        if: runner.os == 'Windows'
+        run: node scripts/validation/opencode/desktop-live.cjs --mock --online-approvals
+
+      - name: Windows authorized cross-origin website sign-in
+        if: runner.os == 'Windows'
+        run: node scripts/validation/v251-cross-login.cjs
+
       - name: Windows v2.5 project proxy inheritance and revocation
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/desktop-live.cjs --mock --proxy-scope
@@ -266,6 +274,8 @@ jobs:
             validation-reports/v250-model-transfer-*/report.json
             validation-reports/v251-download-*/report.json
             validation-reports/v251-compaction-*/report.json
+            validation-reports/v251-online-approvals.json
+            validation-reports/v251-cross-login-*/report.json
           if-no-files-found: ignore
 
       - name: Retain native MCP integration evidence

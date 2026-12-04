@@ -41,6 +41,30 @@ it("keeps provider-default thinking unless a compatible profile explicitly confi
   expect(observed).toEqual([[undefined,4096],[undefined,4096],["high",4096],["none",4096]]);
 });
 
+it("preserves online caps by default and still records every explicitly unmetered request",async()=>{
+  const catalog:ModelCatalog={
+    connections:[{connection_id:"fixture",display_name:"Fixture",provider_type:"openai_compatible",
+      base_url:"https://provider.example.invalid/v1",credential_reference:null,enabled:true}],
+    profiles:[{model_profile_id:"fixture",connection_id:"fixture",model_id:model,display_name:model,max_output_tokens:128}],
+  };
+  for(const unmetered of [false,true]){
+    const reserve=vi.fn(async()=>{});
+    const gateway=await startOpenCodeModel(catalog,{budget:{api_calls:1,global_api_calls:1,global_api_tokens:5000,api_tokens:5000}},
+      {},"fixture",undefined,reserve,[],undefined,undefined,async()=>new Response("{}"),undefined,{unlimitedOnline:unmetered});
+    try{
+      const config=JSON.parse(gateway.configContent).providers.fixture.settings;
+      const endpoint={port:Number(new URL(config.baseURL).port),token:config.apiKey};
+      const first=await send(endpoint);
+      expect(first.status).toBe(200);
+      await first.text();
+      const second=await send(endpoint);
+      expect(second.status).toBe(unmetered?200:403);
+      await second.text();
+      expect(reserve).toHaveBeenCalledTimes(unmetered?2:1);
+    }finally{await gateway.close();}
+  }
+});
+
 it("uses the production local policy beyond the former request, token estimate and turn limits",async()=>{
   const upstream=await listen(response=>response.end("{}"));
   const catalog:ModelCatalog={connections:[{connection_id:"local",display_name:"Local fixture",provider_type:"ollama",base_url:upstream.url,credential_reference:null,enabled:true}],

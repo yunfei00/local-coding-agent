@@ -21,6 +21,7 @@ function selector(value:unknown){
 export type LoginForm={
   page:string;username:string;password:string;submit:string;success:string;
   pageSeconds?:number;confirmationSeconds?:number;
+  authOrigin?:string;redirectOrigins?:string[];
 };
 export function loginTimeout(value:unknown){
   if(value===undefined)return 60;
@@ -38,6 +39,8 @@ export class ManagedWebsite {
   private authorizeDownload?: (item:DownloadItem)=>boolean;
   private configured=false;
   private closed=false;
+  private loginOrigins?:ReadonlySet<string>;
+  private authenticationOrigin?:string;
   constructor(readonly origin:string,visible:boolean,private readonly signal:AbortSignal,allowTestLoopback=false,
     private readonly configure?:ConfigureWebsite){
     websiteOrigin(origin,allowTestLoopback);
@@ -47,7 +50,11 @@ export class ManagedWebsite {
     this.storage.setPermissionCheckHandler(()=>false);
     this.storage.webRequest.onBeforeRequest((request,reply)=>{
       let allowed=false;
-      try{checkedURL(request.url,this.origin);allowed=true;}catch{/* Block external origins before dispatch. */}
+      try{
+        const address=new URL(this.allowedURL(request.url));
+        allowed=!this.loginOrigins||["GET","HEAD","OPTIONS"].includes(request.method)||
+          address.origin===this.authenticationOrigin;
+      }catch{/* Block external origins before dispatch. */}
       reply({cancel:!allowed});
     });
     this.browser=new BrowserWindow({show:visible,width:1024,height:720,title:"受管网站",
@@ -56,10 +63,10 @@ export class ManagedWebsite {
     this.browser.webContents.setWindowOpenHandler(()=>({action:"deny"}));
     this.browser.webContents.on("will-attach-webview",event=>event.preventDefault());
     this.browser.webContents.on("will-navigate",(event,url)=>{
-      try{checkedURL(url,this.origin);}catch{event.preventDefault();}
+      try{this.allowedURL(url);}catch{event.preventDefault();}
     });
     this.browser.webContents.on("will-redirect",(event,url)=>{
-      try{checkedURL(url,this.origin);}catch{event.preventDefault();}
+      try{this.allowedURL(url);}catch{event.preventDefault();}
     });
     this.storage.on("will-download",(event,item,contents)=>{
       if(contents!==this.browser.webContents||!this.authorizeDownload?.(item))event.preventDefault();
@@ -70,6 +77,12 @@ export class ManagedWebsite {
   private closeWindow=()=>{
     if(!this.closed){this.closed=true;if(!this.browser.isDestroyed())this.browser.destroy();}
   };
+
+  private allowedURL(value:string){
+    const target=new URL(value,this.origin);
+    if(target.origin!==this.origin&&!this.loginOrigins?.has(target.origin))throw new Error("网页访问超出已授权站点");
+    return checkedURL(target.href,target.origin);
+  }
 
   async close(){
     this.signal.removeEventListener("abort",this.closeWindow);
@@ -88,7 +101,7 @@ export class ManagedWebsite {
     this.signal.throwIfAborted();
     let timer:ReturnType<typeof setTimeout>|undefined;
     try{
-      await Promise.race([this.browser.loadURL(checkedURL(url,this.origin)),new Promise<never>((_,reject)=>{
+      await Promise.race([this.browser.loadURL(this.allowedURL(url)),new Promise<never>((_,reject)=>{
         timer=setTimeout(()=>{
           reject(new Error("加载授权页面超时"));
           if(!this.browser.isDestroyed())this.browser.webContents.stop();
@@ -101,7 +114,7 @@ export class ManagedWebsite {
   private currentOrigin(){
     this.signal.throwIfAborted();
     if(this.browser.isDestroyed())throw new Error("受管浏览器已关闭");
-    return new URL(checkedURL(this.browser.webContents.getURL(),this.origin)).origin;
+    return new URL(this.allowedURL(this.browser.webContents.getURL())).origin;
   }
 
   private async element<T>(css:string,body:(selector:string,origin:string)=>T):Promise<T>{
@@ -196,10 +209,20 @@ export class ManagedWebsite {
   }
 
   async login(vault:WebsiteCredentialVault,id:string,revision:number,form:LoginForm){
+    if(this.loginOrigins)throw new Error("已有登录步骤正在运行");
+    const authenticationOrigin=form.authOrigin??this.origin;
+    this.loginOrigins=new Set([this.origin,authenticationOrigin,...(form.redirectOrigins??[])]);
+    this.authenticationOrigin=authenticationOrigin;
+    try{await this.loginWithinScope(vault,id,revision,form,authenticationOrigin);}
+    finally{this.loginOrigins=undefined;this.authenticationOrigin=undefined;}
+  }
+
+  private async loginWithinScope(vault:WebsiteCredentialVault,id:string,revision:number,form:LoginForm,authenticationOrigin:string){
     const username=selector(form.username),password=selector(form.password),submit=selector(form.submit),success=selector(form.success);
-    const successful=()=>this.element(success,(query,origin)=>location.origin===origin&&document.querySelector(query)!==null);
+    const successful=async()=>this.currentOrigin()===this.origin&&
+      this.element(success,(query,origin)=>location.origin===origin&&document.querySelector(query)!==null);
     const pageSeconds=loginTimeout(form.pageSeconds),confirmationSeconds=loginTimeout(form.confirmationSeconds);
-    const session=vault.readSession(id,revision,this.origin);
+    const session=authenticationOrigin===this.origin?vault.readSession(id,revision,this.origin):undefined;
     if(session){
       try{
         for(const cookie of session.cookies){
@@ -213,11 +236,12 @@ export class ManagedWebsite {
       vault.clearSession(id,revision);
     }
     await this.open(form.page,pageSeconds);
-    await vault.authenticate(id,revision,this.currentOrigin(),async entry=>{
+    if(this.currentOrigin()!==authenticationOrigin)throw new Error("登录页未到达已授权的认证站点");
+    await vault.authenticate(id,revision,authenticationOrigin,async entry=>{
       if(entry.kind==="token")throw new Error("该登录步骤需要密码凭据");
       this.redactions.add(entry.username);
       this.redactions.add(entry.secret);
-      const fields={username,password,submit,user:entry.username,secret:entry.secret,origin:this.currentOrigin()};
+      const fields={username,password,submit,user:entry.username,secret:entry.secret,origin:authenticationOrigin};
       const fill=(value:typeof fields)=>{
         const user=document.querySelector(value.username);
         const pass=document.querySelector(value.password);
@@ -243,8 +267,10 @@ export class ManagedWebsite {
     const deadline=Date.now()+confirmationSeconds*1000;
     while(Date.now()<deadline){
       if(!this.browser.webContents.isLoading()&&await successful()){
-        const url=checkedURL(this.browser.webContents.getURL(),this.origin);
-        vault.saveSession(id,revision,url,await this.storage.cookies.get({url}));
+        if(authenticationOrigin===this.origin){
+          const url=checkedURL(this.browser.webContents.getURL(),this.origin);
+          vault.saveSession(id,revision,url,await this.storage.cookies.get({url}));
+        }
         return;
       }
       await wait(150,undefined,{signal:this.signal});

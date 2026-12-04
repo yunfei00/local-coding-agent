@@ -20,7 +20,8 @@ const sha=/^[a-f0-9]{64}$/;
 export function parseWebsiteWorkflow(value:unknown,allowTestLoopback=false):WebsiteWorkflow{
   const raw=value as Partial<WebsiteWorkflow>|null;
   if(!raw||raw.schema_version!==1||Object.keys(raw).length!==(raw.parameters===undefined?6:7)||!raw.login||
-    Object.keys(raw.login).some(key=>!["page","username","password","submit","success","pageSeconds","confirmationSeconds"].includes(key)))
+    Object.keys(raw.login).some(key=>!["page","username","password","submit","success","pageSeconds","confirmationSeconds",
+      "authOrigin","redirectOrigins"].includes(key)))
     throw new Error("网站工作流格式无效");
   const origin=websiteOrigin(raw.origin,allowTestLoopback);
   const {page,username,password,submit,success}=raw.login;
@@ -29,7 +30,12 @@ export function parseWebsiteWorkflow(value:unknown,allowTestLoopback=false):Webs
     page.length>512||new URL(page,origin).origin!==origin||
     fields.some(item=>typeof item!=="string"||!item.trim()||item.length>512||/[\u0000-\u001f]/.test(item)))
     throw new Error("网站工作流的路径或元素定位无效");
+  const authOrigin=raw.login.authOrigin===undefined?undefined:websiteOrigin(raw.login.authOrigin,allowTestLoopback);
+  const redirects=raw.login.redirectOrigins??[];
+  if(!Array.isArray(redirects)||redirects.length>8)throw new Error("登录跳转站点最多允许 8 项");
+  const redirectOrigins=[...new Set(redirects.map(item=>websiteOrigin(item,allowTestLoopback)))];
   return {schema_version:1,origin,login:{page,username,password,submit,success,
+    ...(authOrigin?{authOrigin}:{}),...(redirectOrigins.length?{redirectOrigins}:{}),
     ...(raw.login.pageSeconds!==undefined?{pageSeconds:loginTimeout(raw.login.pageSeconds)}:{}),
     ...(raw.login.confirmationSeconds!==undefined?{confirmationSeconds:loginTimeout(raw.login.confirmationSeconds)}:{})},
     version:raw.version!,checksum:raw.checksum!,download:raw.download!,

@@ -20,6 +20,8 @@ if (online !== undefined && !["kimi-k3.1-pro","qwen4-max","gemma4:31b","qwen3-co
   throw new Error("Select an explicitly authorized saved online model");
 }
 const mock = process.argv.includes("--mock");
+const onlineApprovals=process.argv.includes("--online-approvals");
+assert(!onlineApprovals||mock,"Approval UI must use an isolated model fixture");
 const analysis = process.argv.includes("--large-analysis");
 if(analysis){
   assert.equal(online,"gemma4:31b");
@@ -28,7 +30,7 @@ if(analysis){
 const proxyScope = process.argv.includes("--proxy-scope");
 assert(!proxyScope||mock,"Proxy scope acceptance requires a loopback mock provider");
 const modelLimits = mock && process.argv.includes("--model-limits");
-const model = online ?? (proxyScope ? "proxy-scope-fixture" : modelLimits ? "qwen4-max" : "qwen3:4b");
+const model = online ?? (onlineApprovals?"approval-runner-fixture":proxyScope ? "proxy-scope-fixture" : modelLimits ? "qwen4-max" : "qwen3:4b");
 const probeCommand = 'node -p "\'PROXY_SCOPE_ENV=\' + (process.env.HTTP_PROXY || \'NONE\')"';
 const fixtureProxy = "http://127.0.0.1:9";
 if (online && mock) throw new Error("Choose mock or online");
@@ -369,11 +371,50 @@ async function main() {
       if (e.type === "task.updated") window.openc.push({type:e.type,task:e.payload?.task});
     });
   },{online:Boolean(online),probeCommand:proxyScope?probeCommand:undefined});
+  if(onlineApprovals){
+    const fixture={connection_id:"approval-fixture",display_name:"Approval fixture",provider_type:"openai_compatible",
+      base_url:"https://provider.example.invalid/v1",credential_reference:null,enabled:true};
+    const profile={model_profile_id:"approval-fixture",connection_id:fixture.connection_id,model_id:"fixture-only",display_name:"Fee approval fixture"};
+    await page.evaluate(async({fixture,profile})=>{
+      const api=window.localAgent;
+      const before=(await api.taskRequest("","task.catalog.get")).payload.catalog;
+      await api.taskRequest("","task.catalog.update",{catalog:{
+        connections:[...before.connections,fixture],profiles:[...before.profiles,profile],
+      }});
+    },{fixture,profile});
+    await page.getByRole("button",{name:"Settings",exact:true}).click();
+    await page.getByRole("button",{name:"Models & Routing",exact:true}).click();
+    const section=page.locator(".settings-section").filter({has:page.getByRole("heading",{name:"Agent 执行策略",exact:true})});
+    await section.getByLabel("累计执行预算").selectOption("unlimited-online");
+    await section.getByRole("button",{name:"保存执行策略"}).click();
+    await section.getByLabel("在线模型",{exact:true}).selectOption(profile.model_profile_id);
+    const approval=section.getByRole("checkbox",{name:"聊天与自主任务"});
+    await application.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:0});});
+    await approval.click();
+    await page.waitForFunction(async id=>!(await window.localAgent.getOnlineExecutionApprovals()).profiles
+      .find(item=>item.id===id)?.scopes.length,profile.model_profile_id);
+    await application.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1});});
+    await approval.click();
+    await page.waitForFunction(async id=>(await window.localAgent.getOnlineExecutionApprovals()).profiles
+      .find(item=>item.id===id)?.scopes.includes("foreground"),profile.model_profile_id);
+    const approved=await page.evaluate(id=>window.localAgent.getOnlineExecutionApprovals()
+      .then(value=>value.profiles.find(item=>item.id===id)?.scopes),profile.model_profile_id);
+    assert.deepEqual(approved,["foreground"]);
+    await approval.click();
+    await page.waitForFunction(async id=>!(await window.localAgent.getOnlineExecutionApprovals()).profiles
+      .find(item=>item.id===id)?.scopes.length,profile.model_profile_id);
+    const revoked=await page.evaluate(id=>window.localAgent.getOnlineExecutionApprovals()
+      .then(value=>value.profiles.find(item=>item.id===id)?.scopes),profile.model_profile_id);
+    assert.deepEqual(revoked,[]);
+    assert.equal(modelRequests,0);
+    checks.push("Explicit consent and revocation through real Settings without any online model requests");
+    return;
+  }
   if(analysis){
     const settings=await page.evaluate(()=>window.localAgent.getExecutionSettings());
     assert.equal(settings.mode,"unlimited");
     await sendChat(page,"只使用工程内只读工具。分析这个订单工程，不修改文件，不运行命令。"+
-      "请逐个读取 app.py、ingestion/orders.py、pricing/total.py、storage/cache.py、reports/summary.py，然后写一份完整中文报告。"+
+      "请读取 app.py、ingestion/orders.py、pricing/total.py、storage/cache.py、reports/summary.py。能并行时在同一轮发出这些文件的读取工具调用，然后写一份中文报告。"+
       "报告包括各模块职责、实际调用链、会导致错误结果或隔离失败的缺陷和修复建议，并如实引用五个源码首行的 EVIDENCE_ 标记。"+
       "请明确指出问题代码所在的路径、表达式、正确结果或预期行为。");
     const report=await page.locator(".message.agent").last().innerText();
@@ -583,7 +624,7 @@ async function sendChat(page,prompt,answer,expected="turn.completed") {
   await input.fill(prompt);
   await page.waitForFunction(() => document.querySelector(".send-button")?.disabled === false);
   await input.press("Enter");
-  await page.waitForFunction(() => window.matrixEvents.length>0,null,{timeout:630_000});
+  await page.waitForFunction(() => window.matrixEvents.length>0,null,{timeout:analysis?1_800_000:630_000});
   const terminal=await page.evaluate(()=>window.matrixEvents[0]);
   assert.equal(terminal.type,expected,terminal.payload?.message);
   if (answer) await page.locator(".message.agent").last().filter({hasText:answer}).waitFor();
@@ -700,7 +741,7 @@ function write(status, error) {
     diagnostic:error ?? (status === "NOT_RUN" ? "No unique, enabled HTTPS profile with the exact authorized model and a protected credential reference" : undefined),
     elapsed_ms:Date.now()-started, evidence_dir:data, native_gateway_turns:[...usage.values()],
     ...(online ? {provider_requests:requests,token_usage:status==="NOT_RUN"?0:"UNKNOWN",cost:status==="NOT_RUN"?0:"UNKNOWN"} : {})};
-  const destination = path.join(analysis?data:reports, analysis?"report.json":online ? `v2-opencode-online-${online}.json` : proxyScope ? "v250-opencode-proxy-scope.json" : modelLimits ? "v2-opencode-model-limits.json" : dropCompletion ? "v2-opencode-desktop-recovery.json" :
+  const destination = path.join(analysis?data:reports, analysis?"report.json":onlineApprovals?"v251-online-approvals.json":online ? `v2-opencode-online-${online}.json` : proxyScope ? "v250-opencode-proxy-scope.json" : modelLimits ? "v2-opencode-model-limits.json" : dropCompletion ? "v2-opencode-desktop-recovery.json" :
     dropText ? "v2-opencode-desktop-text-recovery.json" : mock ? "v2-opencode-desktop-mock.json" :
     chatMatrix ? "v2-opencode-desktop-chat-matrix.json" : liveTask ? "v2-opencode-desktop-live-task.json" : tunedOrigin ? "v2-opencode-desktop-alternate-ollama.json" :
     projectWrite ? "v2-opencode-desktop-live-tool.json" : "v2-opencode-desktop-live.json");
