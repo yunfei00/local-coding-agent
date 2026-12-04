@@ -5,6 +5,28 @@ import path from "node:path";
 import {SkillLibrary,validateSkillName} from "./skillLibrary";
 
 describe("managed native skills",()=>{
+  it("duplicates a native package disabled and exports dependencies without replacing existing files",async()=>{
+    const root=await mkdtemp(path.join(tmpdir(),"lca-skills-"));
+    try{
+      const source=path.join(root,"source"),destination=path.join(root,"output");
+      await mkdir(source);await mkdir(destination);
+      await writeFile(path.join(source,"SKILL.md"),"---\nname: sample\ndescription: Sample skill\n---\n");
+      await writeFile(path.join(source,"run.cjs"),"console.log(42)");
+      const library=new SkillLibrary(path.join(root,"library"));
+      await library.install("sample",source);
+      await library.setEnabled("sample",true);
+      await library.duplicate("sample","sample-copy");
+      expect(await library.list()).toEqual([{name:"sample",enabled:true},{name:"sample-copy",enabled:false}]);
+      await expect(library.exportDirectory("sample-copy",destination,data=>{
+        if(data.toString().includes("42"))throw new Error("fixture check failed");
+      })).rejects.toThrow("fixture check failed");
+      expect(await readdir(destination)).toEqual([]);
+      const exported=await library.exportDirectory("sample-copy",destination,()=>{});
+      expect(await readFile(path.join(exported,"run.cjs"),"utf8")).toBe("console.log(42)");
+      expect(await readFile(path.join(exported,"SKILL.md"),"utf8")).toContain("name: sample-copy");
+      await expect(library.exportDirectory("sample-copy",destination,()=>{})).rejects.toThrow();
+    }finally{await rm(root,{recursive:true,force:true});}
+  });
   it("installs disabled, enables, disables and removes",async()=>{
     const root=await mkdtemp(path.join(tmpdir(),"lca-skills-"));
     try{

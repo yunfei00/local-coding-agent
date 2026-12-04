@@ -23,6 +23,28 @@ async function directory(p:string){
 async function absent(p:string){
   try{await lstat(p);return false;}catch(e){if((e as NodeJS.ErrnoException).code==="ENOENT")return true;throw e;}
 }
+async function copySkillFiles(source:string,target:string,check?:(data:Buffer)=>void){
+  let bytes=0,count=0;
+  async function copy(from:string,to:string){
+    for(const entry of await readdir(from,{withFileTypes:true})){
+      if(++count>MAX_FILES)throw new Error("Skill package too large");
+      if(/[<>:"|?*\\]/.test(entry.name)||/[. ]$/.test(entry.name)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(entry.name))throw new Error("Unsafe file name");
+      if(entry.name.startsWith(".") || (from!==source && entry.name.toLowerCase()==="skill.md"))throw new Error("Hidden files and nested skill manifests forbidden");
+      const input=path.join(from,entry.name),output=path.join(to,entry.name);
+      const st=await lstat(input);
+      if(st.isSymbolicLink()||await realpath(input)!==input)throw new Error("Skill links forbidden");
+      if(st.isDirectory()){await mkdir(output);await copy(input,output);}
+      else if(st.isFile()){
+        if(bytes+st.size>MAX_BYTES)throw new Error("Skill package too large");
+        const data=await readFile(input);bytes+=data.length;
+        if(bytes>MAX_BYTES)throw new Error("Skill package too large");
+        check?.(data);
+        await writeFile(output,data,{flag:"wx"});
+      }else throw new Error("Unsupported skill file");
+    }
+  }
+  await copy(source,target);
+}
 export class SkillLibrary {
   private tail:Promise<unknown>=Promise.resolve();
   constructor(private readonly root:string){}
@@ -65,6 +87,40 @@ export class SkillLibrary {
       workflow=await readFile(workflowFile,"utf8");
     }
     return {manifest:await readFile(manifest,"utf8"),folder,enabled:active,workflow};
+  });}
+  duplicate(name:string,newName:string){return this.serialize(async()=>{
+    validateSkillName(newName);
+    const {roots,folder}=await this.locate(name);
+    const target=path.join(roots.disabled,newName);
+    if(!await absent(target)||!await absent(path.join(roots.enabled,newName)))throw new Error("技能名称已存在");
+    const stage=await mkdtemp(path.join(roots.root,".copy-"));
+    try{
+      await copySkillFiles(folder,stage);
+      const manifestFile=path.join(stage,"SKILL.md");
+      const manifest=await readFile(manifestFile,"utf8");
+      validateManifest(name,manifest);
+      const duplicate=manifest.replace(/^name\s*:.*$/m,"name: "+newName);
+      validateManifest(newName,duplicate);
+      await writeFile(manifestFile,duplicate,"utf8");
+      await rename(stage,target);
+    }finally{await rm(stage,{recursive:true,force:true});}
+  });}
+
+  exportDirectory(name:string,parent:string,check:(data:Buffer)=>void){return this.serialize(async()=>{
+    const {roots,folder}=await this.locate(name);
+    const output=await directory(parent);
+    const relative=path.relative(roots.root,output);
+    if(!relative||(!relative.startsWith(".."+path.sep)&&relative!==".."&&!path.isAbsolute(relative)))throw new Error("请选择技能库以外的导出目录");
+    const target=path.join(output,name);
+    if(!await absent(target))throw new Error("导出目录已包含同名文件或文件夹");
+    const stage=await mkdtemp(path.join(output,".lca-skill-"));
+    try{
+      await copySkillFiles(folder,stage,check);
+      validateManifest(name,await readFile(path.join(stage,"SKILL.md"),"utf8"));
+      if(!await absent(target))throw new Error("导出目录已包含同名文件或文件夹");
+      await rename(stage,target);
+      return target;
+    }finally{await rm(stage,{recursive:true,force:true});}
   });}
   saveManifest(name:string,manifest:string,edit:boolean,workflow?:string){return this.serialize(async()=>{
     validateSkillName(name);validateManifest(name,manifest);
@@ -129,26 +185,8 @@ export class SkillLibrary {
     const target=path.join(roots.disabled,name);
     if(!await absent(target)||!await absent(path.join(roots.enabled,name)))throw new Error("Skill already exists");
     const staging=await mkdtemp(path.join(roots.root,".install-"));
-    let bytes=0,count=0;
-    async function copy(from:string,to:string){
-      for(const entry of await readdir(from,{withFileTypes:true})){
-        if(++count>MAX_FILES)throw new Error("Skill package too large");
-        if(/[<>:"|?*\\]/.test(entry.name)||/[. ]$/.test(entry.name)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(entry.name))throw new Error("Unsafe file name");
-        if(entry.name.startsWith(".") || (from!==src && entry.name.toLowerCase()==="skill.md"))throw new Error("Hidden files and nested skill manifests forbidden");
-        const input=path.join(from,entry.name),output=path.join(to,entry.name);
-        const st=await lstat(input);
-        if(st.isSymbolicLink())throw new Error("Skill links forbidden");
-        if(st.isDirectory()){if(await directory(input)!==input)throw new Error("Unsafe directory");await mkdir(output);await copy(input,output);}
-        else if(st.isFile()){
-          if(bytes+st.size>MAX_BYTES)throw new Error("Skill package too large");
-          const data=await readFile(input);bytes+=data.length;
-          if(bytes>MAX_BYTES)throw new Error("Skill package too large");
-          await writeFile(output,data,{flag:"wx"});
-        }else throw new Error("Unsupported skill file");
-      }
-    }
     try{
-      await copy(src,staging);
+      await copySkillFiles(src,staging);
       const manifest=await readFile(path.join(staging,"SKILL.md"),"utf8");
       validateManifest(name,manifest);
       await rename(staging,target);
