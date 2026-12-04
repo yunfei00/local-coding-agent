@@ -3,7 +3,7 @@ import { readEngineEvents, type RawEngineEvent } from "./openCodeEvents";
 import { EngineEventDeduper } from "./engineEventDeduper";
 export type EngineEvent = {
   engine:"opencode"; sessionId:string;
-  kind:"text"|"reasoning"|"followup-delivered"|"usage"|"tool"|"execution-ended"|"snapshot"|"disconnected"|"approval"|"diff";
+  kind:"text"|"reasoning"|"followup-delivered"|"usage"|"compaction"|"tool"|"execution-ended"|"snapshot"|"disconnected"|"approval"|"diff";
   payload:unknown;
 };
 type RecordValue = Record<string,unknown>;
@@ -25,6 +25,9 @@ export function translateEngineEvent(raw:RawEngineEvent,sessionId:string):Engine
   if(type==="session.inbox.delivered" && typeof data.inboxID === "string")
     return {...base,kind:"followup-delivered",payload:{id:data.inboxID}};
   if(type==="session.usage.updated")return {...base,kind:"usage",payload:{tokens:data.tokens}};
+  if(["session.compaction.started","session.compaction.ended","session.compaction.failed"].includes(type)){
+    return {...base,kind:"compaction",payload:{phase:type.split(".").pop()}};
+  }
   if(type.startsWith("session.tool.")){
     const tool=summarizeToolEvent(type,data);
     if(tool)return {...base,kind:"tool",payload:tool};

@@ -3,9 +3,11 @@ import {Modal} from "./Modal";
 import type {ParameterValue,SkillParameterSchema} from "../../electron/skillParameters";
 
 type Rule = {type:string; time?:string; at?:number; minutes?:number; days?:number[]; exclude?:string[]};
+type WorkflowStep={kind:"program";task:string;key?:string;id?:string}|{kind:"mcp";server:string;tool:string;
+  arguments:Record<string,unknown>|null;argumentText?:string;key?:string;id?:string};
 type WorkflowDraft={skill:string;scope:string;credential_id:string;policy:{
   mode:string;profiles:string[];requests:number;tokens:number;seconds:number;allowOnline:boolean;allowCharges:boolean
-};parameters?:Record<string,ParameterValue>};
+};parameters?:Record<string,ParameterValue>;steps?:WorkflowStep[]};
 export const blankWorkflow=(skill="",scope="global"):WorkflowDraft=>({skill,scope,credential_id:"",policy:{
   mode:"fixed",profiles:[],requests:5,tokens:150000,seconds:240,allowOnline:false,allowCharges:false,
 }});
@@ -29,7 +31,8 @@ type Run = {id:string; task_id:string; title:string; state:string; attempt:numbe
   download?:{received:number;total:number;bytesPerSecond:number}}};
 type Data = {tasks:Task[]; runs:Run[]; projects:{id:string;path:string}[]; profiles:{id:string;label:string}[];
   automationProfiles?:{id:string;label:string;online:boolean}[];paused:boolean; background:boolean; history_days:number; autoStart?:boolean; supportsAutoStart?:boolean};
-type WorkflowChoices={skills:{name:string;scope:string;origin:string;parameters?:SkillParameterSchema}[];credentials:{id:string;name:string;origin:string;kind:string}[]};
+type WorkflowChoices={skills:{name:string;scope:string;origin:string;parameters?:SkillParameterSchema}[];credentials:{id:string;name:string;origin:string;kind:string}[];
+  programs?:{id:string;title:string}[];servers?:{id:string;name:string}[]};
 const labels = {once:"单次", interval:"固定间隔", daily:"每日", weekly:"每周", weekdays:"工作日"};
 const states:Record<string,string> = {queued:"排队中",running:"运行中",retry_wait:"等待重试",waiting_approval:"需要授权",succeeded:"成功",partial:"部分完成",failed:"失败",cancelled:"已取消",interrupted:"已中断",skipped:"已跳过"};
 const active = new Set(["queued","running","retry_wait"]);
@@ -218,6 +221,44 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
               </div>;
             })}
           </fieldset>}
+          <details className="scheduler-wide">
+            <summary>模型分析前的程序与只读 MCP 步骤</summary>
+            <p>步骤依次执行。本地程序可读取 LCA_WORKFLOW_ARTIFACT 和 LCA_WORKFLOW_SHA256。</p>
+            {(workflow.steps??[]).map((step,index)=>{
+              const change=(value:WorkflowStep)=>setProgram("workflow",{...workflow,steps:workflow.steps?.map((entry,at)=>index===at?value:entry)});
+              return <fieldset key={step.key??step.id??index}>
+                <legend>步骤 {index+1}</legend>
+                {step.kind==="program"?<label>已授权程序<select aria-label="已授权程序" required value={step.task}
+                  onChange={event=>change({...step,task:event.target.value})}>
+                  <option value="">选择程序</option>
+                  {choices.programs?.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}
+                </select></label>:<>
+                  <label>可信 MCP 服务<select aria-label="可信 MCP 服务" required value={step.server} onChange={event=>change({...step,server:event.target.value})}>
+                    <option value="">选择服务</option>
+                    {choices.servers?.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+                  </select></label>
+                  <label>只读工具名称<input required value={step.tool} maxLength={128} onChange={event=>change({...step,tool:event.target.value})}/></label>
+                  <label>JSON 参数<textarea aria-label="JSON 参数" required aria-invalid={step.arguments===null}
+                    value={step.argumentText??JSON.stringify(step.arguments,null,2)}
+                    onChange={event=>{
+                      const argumentText=event.target.value;
+                      let args:Record<string,unknown>|null=null;
+                      try{
+                        const decoded=JSON.parse(argumentText);
+                        if(decoded&&typeof decoded==="object"&&!Array.isArray(decoded))args=decoded;
+                      }catch{/* The user may still be typing. */}
+                      event.target.setCustomValidity(args?"":"请输入 JSON 对象");
+                      change({...step,argumentText,arguments:args});
+                    }}/></label>
+                </>}
+                <button type="button" onClick={()=>setProgram("workflow",{...workflow,steps:workflow.steps?.filter((_,at)=>at!==index)})}>移除此步骤</button>
+              </fieldset>;
+            })}
+            <button type="button" disabled={(workflow.steps?.length??0)>=16||!choices.programs?.length}
+              onClick={()=>setProgram("workflow",{...workflow,steps:[...(workflow.steps??[]),{kind:"program",task:"",key:crypto.randomUUID()}]})}>添加本地程序步骤</button>
+            <button type="button" disabled={(workflow.steps?.length??0)>=16||!choices.servers?.length}
+              onClick={()=>setProgram("workflow",{...workflow,steps:[...(workflow.steps??[]),{kind:"mcp",server:"",tool:"",arguments:{},key:crypto.randomUUID()}]})}>添加只读 MCP 步骤</button>
+          </details>
           <label>模型策略<select aria-label="模型策略" value={workflow.policy.mode} onChange={event=>setProgram("workflow",{...workflow,
             policy:{...workflow.policy,mode:event.target.value,profiles:event.target.value==="fixed"?workflow.policy.profiles.slice(0,1):workflow.policy.profiles}})}>
             <option value="fixed">固定模型</option><option value="priority">按优先级回退</option><option value="available">任意已授权可用模型</option>

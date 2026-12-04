@@ -20,7 +20,14 @@ function selector(value:unknown){
 
 export type LoginForm={
   page:string;username:string;password:string;submit:string;success:string;
+  pageSeconds?:number;confirmationSeconds?:number;
 };
+export function loginTimeout(value:unknown){
+  if(value===undefined)return 60;
+  if(typeof value!=="number"||!Number.isInteger(value)||value<1||value>300)
+    throw new Error("页面及登录等待时间必须在 1 到 300 秒之间");
+  return value;
+}
 export type ConfigureWebsite=(origin:string,storage:Session,contents:WebContents)=>Promise<void>;
 
 /** Chromium runs the website in an isolated, non-persistent session. */
@@ -71,7 +78,7 @@ export class ManagedWebsite {
     await this.storage.clearStorageData();
   }
 
-  async open(url:string){
+  async open(url:string,timeoutSeconds=60){
     this.signal.throwIfAborted();
     if(!this.configured){
       if(this.configure)await this.configure(this.origin,this.storage,this.browser.webContents);
@@ -79,7 +86,15 @@ export class ManagedWebsite {
       this.configured=true;
     }
     this.signal.throwIfAborted();
-    await this.browser.loadURL(checkedURL(url,this.origin));
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try{
+      await Promise.race([this.browser.loadURL(checkedURL(url,this.origin)),new Promise<never>((_,reject)=>{
+        timer=setTimeout(()=>{
+          reject(new Error("加载授权页面超时"));
+          if(!this.browser.isDestroyed())this.browser.webContents.stop();
+        },timeoutSeconds*1000);
+      })]);
+    }finally{clearTimeout(timer);}
     this.currentOrigin();
   }
 
@@ -183,6 +198,7 @@ export class ManagedWebsite {
   async login(vault:WebsiteCredentialVault,id:string,revision:number,form:LoginForm){
     const username=selector(form.username),password=selector(form.password),submit=selector(form.submit),success=selector(form.success);
     const successful=()=>this.element(success,(query,origin)=>location.origin===origin&&document.querySelector(query)!==null);
+    const pageSeconds=loginTimeout(form.pageSeconds),confirmationSeconds=loginTimeout(form.confirmationSeconds);
     const session=vault.readSession(id,revision,this.origin);
     if(session){
       try{
@@ -190,13 +206,13 @@ export class ManagedWebsite {
           const url=checkedURL(cookie.path??"/",this.origin);
           await this.storage.cookies.set({...cookie,url});
         }
-        await this.open(session.path);
+        await this.open(session.path,pageSeconds);
         if(await successful())return;
       }catch{this.signal.throwIfAborted();}
       await this.storage.clearStorageData({storages:["cookies"]});
       vault.clearSession(id,revision);
     }
-    await this.open(form.page);
+    await this.open(form.page,pageSeconds);
     await vault.authenticate(id,revision,this.currentOrigin(),async entry=>{
       if(entry.kind==="token")throw new Error("该登录步骤需要密码凭据");
       this.redactions.add(entry.username);
@@ -224,7 +240,7 @@ export class ManagedWebsite {
       ]);
       if(!accepted)throw new Error("未找到同源 POST 登录表单，请检查授权及定位");
     });
-    const deadline=Date.now()+60_000;
+    const deadline=Date.now()+confirmationSeconds*1000;
     while(Date.now()<deadline){
       if(!this.browser.webContents.isLoading()&&await successful()){
         const url=checkedURL(this.browser.webContents.getURL(),this.origin);

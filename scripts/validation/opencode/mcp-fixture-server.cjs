@@ -24,6 +24,7 @@ const TOOLS = [
   {
     name: "echo",
     description: "Echo back the provided text.",
+    annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false},
     inputSchema: {
       type: "object",
       properties: { text: { type: "string", description: "Text to echo" } },

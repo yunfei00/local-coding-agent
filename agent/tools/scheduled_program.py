@@ -183,7 +183,8 @@ def _resolve_program(options, project):
     return ResolvedProgram(cwd,argv,cmd,target,fingerprint)
 
 
-async def run_program(run, active: Callable[[], bool], proxy_environment=None, *, remain_active=None, on_progress=None):
+async def run_program(run, active: Callable[[], bool], proxy_environment=None, *, remain_active=None, on_progress=None,
+                      workflow_environment=None):
     cfg=run["options"]
     try:
         command=resolve_program(cfg,run["scope"])
@@ -196,6 +197,7 @@ async def run_program(run, active: Callable[[], bool], proxy_environment=None, *
     env.update(cfg["env"])
     if cfg["inherit_proxy"]:
         env.update(proxy_environment or {})
+    env.update(workflow_environment or {})
     owner=run["run_id"]
     def snapshot(session):
         result = session.result()

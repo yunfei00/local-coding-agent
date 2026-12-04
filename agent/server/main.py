@@ -196,6 +196,7 @@ class AgentServer:
         from agent.persistence.scheduler import TaskSchedulerStore
         self.scheduler = TaskSchedulerStore(self.store, lambda: time_ns() // 1_000_000, self._scheduler_catalog)
         self.scheduled_programs: dict[str, tuple[dict, asyncio.Task]] = {}
+        self.scheduled_workflow_children: dict[str, asyncio.Task] = {}
         if data_service:
             self.scheduler.recover()
         self.runtime_ledger.recover_executions()
@@ -352,6 +353,13 @@ class AgentServer:
         finally:
             self.scheduled_programs.pop(identifier, None)
 
+    async def _run_workflow_child(self, identifier, context, artifact):
+        from agent.tools.scheduled_workflow import execute_step
+        try:
+            return await execute_step(self.scheduler, self.mcp_runtime, identifier, context, artifact, self._exact_secrets())
+        except Exception:
+            return {"state": "failed", "output": "程序或只读 MCP 步骤失败，请核对授权、参数及运行环境"}
+
     async def _scheduler_request(self, ws, kind, payload, request_id):
         scheduler = self.scheduler
         identifier = payload.get("id")
@@ -382,6 +390,46 @@ class AgentServer:
                     program_fingerprint=payload.get("program_fingerprint"), trial=True)
             elif kind == "workflow_checkpoint":
                 result = {"checkpoint": scheduler.workflow_checkpoint(identifier, payload.get("checkpoint"))}
+            elif kind == "workflow_targets":
+                from agent.tools.scheduled_workflow import mcp_target
+                project_id = payload["project_id"]
+                programs = []
+                for task in scheduler.list()["tasks"]:
+                    if task["kind"] != "program" or task["project_id"] != project_id or not task["authorized"] or not task["enabled"]:
+                        continue
+                    programs.append({key: task[key] for key in ("id", "revision", "title")})
+                servers = []
+                for server in self.mcp_runtime.settings.list():
+                    try:
+                        _, fingerprint = mcp_target(self.mcp_runtime, project_id, server.id)
+                    except ValueError:
+                        continue
+                    servers.append({"id": server.id, "name": server.name, "fingerprint": fingerprint})
+                result = {"programs": programs, "servers": servers}
+            elif kind == "workflow_step":
+                result = scheduler.workflow_step(identifier, payload["step"], payload.get("operation", "get"), payload.get("evidence"))
+            elif kind == "workflow_child_start":
+                if identifier in self.scheduled_workflow_children:
+                    raise ValueError("当前已有执行中的步骤")
+                context = scheduler.workflow_step(identifier, payload["step"])
+                scheduler.workflow_step(identifier, payload["step"], "begin")
+                child = self._run_workflow_child(identifier, context, payload["artifact"])
+                self.scheduled_workflow_children[identifier] = asyncio.create_task(child)
+                result = {}
+            elif kind == "workflow_child_status":
+                child = self.scheduled_workflow_children.get(identifier)
+                if not child:
+                    raise ValueError("找不到运行步骤，需要人工检查")
+                result = {"running": not child.done()}
+                if child.done():
+                    self.scheduled_workflow_children.pop(identifier)
+                    result["result"] = child.result()
+            elif kind == "workflow_child_stop":
+                child = self.scheduled_workflow_children.pop(identifier, None)
+                if child:
+                    child.cancel()
+                    await asyncio.gather(child, return_exceptions=True)
+                result = {}
             elif kind == "workflow_progress":
                 download = payload.get("download")
                 if (not isinstance(download, dict) or set(download) != {"received", "total", "bytesPerSecond"} or
@@ -4877,6 +4925,7 @@ class AgentServer:
 
     async def close_async(self) -> None:
         programs = [task for _,task in self.scheduled_programs.values()]
+        programs.extend(self.scheduled_workflow_children.values())
         for program in programs:
             program.cancel()
         if programs:

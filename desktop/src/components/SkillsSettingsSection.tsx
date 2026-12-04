@@ -2,7 +2,7 @@ import {useEffect,useState} from "react";
 import Markdown from "react-markdown";
 import {parameterTypes,type SkillParameter,type SkillParameterSchema} from "../../electron/skillParameters";
 type Skill={name:string;enabled:boolean;recoveryRequired?:boolean};
-type WorkflowForm={schema_version:1;origin:string;login:{page:string;username:string;password:string;submit:string;success:string};
+type WorkflowForm={schema_version:1;origin:string;login:{page:string;username:string;password:string;submit:string;success:string;pageSeconds?:number;confirmationSeconds?:number};
   version:string;checksum:string;download:string;parameters?:SkillParameterSchema};
 type Editor={name:string;manifest:string;edit:boolean;workflow?:WorkflowForm};
 const emptyWebsite=():WorkflowForm=>({schema_version:1,origin:"",login:{page:"/login",username:"",password:"",submit:"",success:""},
@@ -77,6 +77,12 @@ export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:
             {Object.entries({page:"登录路径",username:"用户名元素",password:"密码元素",submit:"登录按钮",success:"成功标记"}).map(([key,label])=>
               <label key={key}>{label}<input value={editor.workflow?.login[key as keyof WorkflowForm["login"]]}
                 onChange={event=>setEditor({...editor,workflow:{...editor.workflow!,login:{...editor.workflow!.login,[key]:event.target.value}}})}/></label>)}
+            {(["pageSeconds","confirmationSeconds"] as const).map((key,index)=><label key={key}>
+              {index===0?"页面加载等待（秒）":"登录确认等待（秒）"}
+              <input type="number" min={1} max={300} placeholder="60" value={editor.workflow?.login[key]??""}
+                onChange={event=>setEditor({...editor,workflow:{...editor.workflow!,login:{...editor.workflow!.login,
+                  [key]:event.target.value!==""?event.target.valueAsNumber:undefined}}})}/>
+            </label>)}
           </div>
           <ParameterEditor schema={editor.workflow.parameters} onChange={parameters=>setEditor({...editor,workflow:{...editor.workflow!,parameters}})}/>
         </>}

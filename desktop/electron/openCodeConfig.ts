@@ -1,7 +1,7 @@
 import type {NativeMcpConfig} from "./openCodeMcpConfig";
 import {MAX_IMAGE_BYTES,MAX_SIDE} from "./visionInput";
 type Connection = { connection_id: string; display_name: string; provider_type: "ollama" | "openai_compatible"; base_url: string; credential_reference: string | null; enabled: boolean };
-type ModelProfile = { model_profile_id: string; connection_id: string; model_id: string; display_name: string; context_window?: number | null; max_output_tokens?: number | null; temperature?: number | null; tool_mode?: string; supports_vision?: boolean };
+type ModelProfile = { model_profile_id: string; connection_id: string; model_id: string; display_name: string; context_window?: number | null; max_output_tokens?: number | null; temperature?: number | null; tool_mode?: string; supports_vision?: boolean; ollama_thinking?:"auto"|"on"|"off" };
 export type ModelCatalog = { connections: Connection[]; profiles: ModelProfile[] };
 type TaskConfig = { roles?: Record<string, { model_profile_id?: string | null }>; budget?: Record<string, number | null> };
 
@@ -187,16 +187,15 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
     customLocal?budget.api_tokens??undefined:undefined;
   if ((requests!==null&&requests<1) || (reserveTokens !== undefined && reserveTokens <= maxOutput)) throw new Error("BUDGET_EXHAUSTED：执行预算耗尽");
   const durationMs=metered?Math.min((budget.task_seconds??600)*1000,600_000):customLocal?(budget.task_seconds??600)*1000:null;
-  // Bounded read-only work needs visible output within the cap. Ollama's Gemma 4
-  // supports an explicit off mode without changing interactive profile settings.
-  const disableThinking=connection.provider_type==="ollama"&&
-    (profile.model_id==="qwen3:4b"||Boolean(analysis)&&/^gemma4(?::|$)/i.test(profile.model_id));
+  const thinking=connection.provider_type==="ollama"?profile.ollama_thinking:undefined;
+  const reasoningEffort=thinking==="on"?"high":thinking==="off"?"none":
+    thinking===undefined&&!analysis&&connection.provider_type==="ollama"&&profile.model_id==="qwen3:4b"?"none":undefined;
   const gateway = await startCompatibleGateway(profile.model_id, {baseUrl:provider.settings.baseURL, apiKey:provider.settings.apiKey}, {
     requests, reserveTokens, inputBytes:vision ? 18*1024*1024 : 2_000_000, maxOutput, durationMs, vision, request,retryConnection:!online,
     ...(durationMs===null?{firstActivityMs:execution?.firstActivityMs??600_000,idleActivityMs:execution?.idleActivityMs??300_000}:
       {requestMs:Math.min((budget.request_seconds??120)*1000,durationMs)}),
     temperature: profile.temperature ?? undefined, allowTools: profile.tool_mode !== "none",
-    reasoningEffort:disableThinking?"none":undefined,
+    reasoningEffort,
     reserve:analysis?async(inputBytes,maxOutput)=>{
       await analysis.reserve(inputBytes,maxOutput);
       if(online)await reserveOnline!(inputBytes,maxOutput);

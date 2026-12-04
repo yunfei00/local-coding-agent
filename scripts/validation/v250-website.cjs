@@ -22,6 +22,7 @@ assert(!tray||liveFallback,"--tray requires the bounded live fallback scenario")
 const skillOnly=process.argv.includes("--skill-live");
 const skillMock=process.argv.includes("--skill-mock");
 const parameters=process.argv.includes("--parameters");
+const steps=process.argv.includes("--steps");
 const sessionReuse=process.argv.includes("--session-reuse");
 const executable=process.argv.find(arg=>arg.startsWith("--exe="))?.slice(6);
 const report={status:"FAIL",live:live||skillOnly,modelRequests:0,checks:[]};
@@ -114,6 +115,30 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   const modelCatalog=(op,payload={})=>page.evaluate(({op,payload})=>window.localAgent.taskRequest("",op,payload),{op,payload});
   const projectId=(await scheduler("list")).projects.find(item=>path.normalize(item.path)===path.normalize(project))?.id;
   assert(projectId);
+  const stepHits=path.join(project,"program-calls.txt");
+  const mcpHits=path.join(project,"mcp-calls.jsonl");
+  let program,inspection;
+  if(steps){
+    fs.writeFileSync(path.join(project,"convert.py"),[
+      "from pathlib import Path","import hashlib, os",
+      "source = Path(os.environ['LCA_WORKFLOW_ARTIFACT']).read_bytes()",
+      "assert hashlib.sha256(source).hexdigest() == os.environ['LCA_WORKFLOW_SHA256']",
+      "with Path('program-calls.txt').open('a', encoding='utf8') as f:",
+      "    f.write('verified\\n')",
+      "print('PROGRAM_VERIFIED ' + source.decode())",
+    ].join("\n"));
+    program=(await scheduler("save",{authorize:true,task:{kind:"program",title:"工作流校验脚本",body:"核对下载内容",
+      project_id:projectId,enabled:true,zone:"UTC",rule:{type:"once",at:Date.now()+86400000},timeout:40,retries:0,missed:"skip",
+      options:{runtime:"python",program:"convert.py",cwd:".",executable:path.join(root,".venv","Scripts","python.exe")}}})).task;
+    assert(program.authorized);
+    await page.evaluate(server=>window.localAgent.upsertMcpServer(server),{
+      name:"Workflow test fixture",transport:"stdio",enabled:true,trusted:true,command:process.execPath,
+      args:[path.join(root,"scripts","validation","opencode","mcp-fixture-server.cjs")],scope:"project",project_id:projectId,
+      env:{LCA_MCP_CALL_LOG:mcpHits},
+    });
+    inspection=(await scheduler("workflow_choices",{project_id:projectId})).servers.find(server=>server.name==="Workflow test fixture");
+    assert(inspection);
+  }
   const base=(await modelCatalog("task.catalog.get")).payload.catalog;
   const profiles=live?(liveFallback?[primary,liveProfile]:[liveProfile]):[primary,fallback];
   if(live)assert.deepEqual(base.profiles.map(item=>item.model_id),["gemma4:31b"]);
@@ -156,6 +181,15 @@ async function verifyWorkflow(page,credential,liveProfile,env){
     await center.getByRole("group",{name:"Skill 参数"}).getByRole("button",{name:"浏览",exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('input[aria-label="工程参考文件"]')?.value==="reference.txt");
     await center.getByLabel("额外授权引用",{exact:true}).selectOption(credential.id);
+  }
+  if(steps){
+    await center.getByText("模型分析前的程序与只读 MCP 步骤",{exact:true}).click();
+    await center.getByRole("button",{name:"添加本地程序步骤"}).click();
+    await center.getByLabel("已授权程序",{exact:true}).selectOption(program.id);
+    await center.getByRole("button",{name:"添加只读 MCP 步骤"}).click();
+    await center.getByLabel("可信 MCP 服务",{exact:true}).selectOption(inspection.id);
+    await center.getByLabel("只读工具名称",{exact:true}).fill("echo");
+    await center.getByLabel("JSON 参数",{exact:true}).fill(JSON.stringify({text:"MCP_VERIFIED "+site.marker}));
   }
   await center.getByLabel("报告目录（工程相对路径）",{exact:true}).fill(draft.options.report_dir);
   await center.getByLabel("模型策略",{exact:true}).selectOption(draft.options.workflow.policy.mode);
@@ -248,6 +282,19 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   assert.equal(site.hits.download,1);
   assert.match((await runNow()).result,/无新增文件/);
   assert.equal(site.hits.download,1);
+  if(steps){
+    const result=fs.readFileSync(reportPath,"utf8");
+    const calls=fs.readFileSync(mcpHits,"utf8").trim().split("\n").map(line=>JSON.parse(line));
+    assert.equal(fs.readFileSync(stepHits,"utf8").replaceAll("\r\n","\n"),"verified\n");
+    assert.deepEqual(calls.map(item=>[item.tool,item.args?.text]),[
+      ["__tools_list__",undefined],["echo","MCP_VERIFIED "+site.marker],
+    ]);
+    assert(result.split("## 已核对的前序工具执行")[0].includes(site.marker),"The model report must independently cite the verified marker");
+    assert(result.includes("PROGRAM_VERIFIED "+artifact.toString().trim()));
+    assert(result.includes("MCP_VERIFIED "+site.marker));
+    report.checks.push("real_program_verified_input","actual_readonly_mcp_call","no_replay_after_model_retry");
+    return;
+  }
   if(!live){
     assert.deepEqual(seen,[primaryModel,fallbackModel,primaryModel,fallbackModel].map(model=>({model,containsArtifact:true,hasCredentials:false,tools:0})));
     report.mockModelRequests=seen.length;

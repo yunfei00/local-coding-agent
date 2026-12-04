@@ -7,7 +7,6 @@ import {discoverOllamaModels} from "./ollamaDiscovery";
 import {OpenCodeHistory} from "./openCodeHistory";
 import {readProjectDiff} from "./projectDiff";
 import {searchProject} from "./projectSearch";
-import { runLocalChat } from "./openCodeLocalChat";
 import { acquireEngineLease } from "./engineLease";
 import { SkillLibrary } from "./skillLibrary";
 import {buildNativeMcpConfig,serversForProject,type StoredMcpServer} from "./openCodeMcpConfig";
@@ -1287,6 +1286,7 @@ ipcMain.handle("agent:skills-draft",async (_event,input:Record<string,unknown>)=
     ].join("\n");
     let count=0;
     let requests=0;
+    const execution=await executionSettings();
     const turnId="turn_"+randomUUID().replace(/-/g,"");
     const response=await readOnlyOpenCodeAnalysis({
       catalog,config,credentials:secrets,profileId,globalUsage:catalogInfo?.global_usage as Parameters<typeof startOpenCodeModel>[4],
@@ -1295,9 +1295,10 @@ ipcMain.handle("agent:skills-draft",async (_event,input:Record<string,unknown>)=
       }:undefined,
       request:network().fetchFor("models",!online),engine:installedRuntimeUpdater().current(),
       dataDir:imageDataDir(),temp:app.getPath("temp"),prompt,
-      signal:AbortSignal.any([controller.signal,AbortSignal.timeout(240000)]),
+      signal:online?AbortSignal.any([controller.signal,AbortSignal.timeout(240000)]):controller.signal,
+      execution:{customBudget:execution.mode==="custom",firstActivityMs:execution.firstResponseSeconds*1000,idleActivityMs:execution.idleSeconds*1000},
       onUsage:usage=>{requests=usage.upstreamRequests;},
-      reserve:async()=>{if(count>=(online?1:2))throw new Error("技能草稿请求预算已用完");count++;},
+      reserve:async()=>{if(online&&count++>=1)throw new Error("技能草稿请求预算已用完");},
     });
     if(typeof response.text!=="string")throw new Error("模型未返回可用技能草稿");
     const parsed=JSON.parse(response.text.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/,"")) as
@@ -1595,6 +1596,7 @@ function automationPool(catalog:ModelCatalog,ids:string[]){
 async function executeScheduledWebsite(run:ScheduledRun,signal:AbortSignal):Promise<ScheduledResult>{
   const workflow=run.options?.workflow as {
     skill:string;scope:string;digest:string;credential_id:string;credential_revision:number;policy:unknown;profile_digest:string;parameters?:unknown;
+    steps?:{id:string;kind:string}[];
   };
   if(typeof run.scope!=="string"||!run.project_id||!run.options?.report_dir)return {state:"waiting_approval",code:"WORKFLOW_SCOPE_REQUIRED"};
   const vault=websiteCredentials();
@@ -1623,6 +1625,7 @@ async function executeScheduledWebsite(run:ScheduledRun,signal:AbortSignal):Prom
   try{
     const execution=await executionSettings();
     const values={...readModelCredentials(),"legacy-openai":currentOpenAIKey()??""};
+    const containsSecret=(text:string)=>vault.containsSecret(text)||Object.values(values).some(key=>key.length>=4&&text.includes(key));
     let reportDirectory=run.options.report_dir;
     if(run.options.trial===true){
       const base=await realpath(path.resolve(scoped,reportDirectory));
@@ -1632,11 +1635,45 @@ async function executeScheduledWebsite(run:ScheduledRun,signal:AbortSignal):Prom
     const result=await runWebsiteWorkflow({plan:program,root:scoped,reportDirectory,
       credential:{id:workflow.credential_id,revision:workflow.credential_revision},vault,visible:false,
       allowTestLoopback:isolatedWebsiteFixtures(),signal,
-      containsSecret:text=>Object.values(values).some(key=>key.length>=4&&text.includes(key)),
+      containsSecret,
       progress:download=>{void schedulerRequest("workflow_progress",{id:run.run_id,download}).catch(()=>{});},
       configureWebsite:(...args)=>network().configureWebsite(...args),
       readCheckpoint:async()=>((await schedulerRequest("workflow_checkpoint",{id:run.run_id})).checkpoint??undefined) as WebsiteCheckpoint|undefined,
       checkpoint:async checkpoint=>{await schedulerRequest("workflow_checkpoint",{id:run.run_id,checkpoint});},
+      beforeAnalysis: workflow.steps?.length?async artifact=>{
+        const evidence:string[]=[];
+        for(const step of workflow.steps??[]){
+          signal.throwIfAborted();
+          const args={id:run.run_id,step:step.id};
+          const {record}=await schedulerRequest("workflow_step",args) as {record?:{state:string;evidence:string}};
+          if(record?.state==="running")throw new Error("上次程序或 MCP 步骤结果不确定，需要人工检查");
+          if(record?.state==="completed"){
+            if(typeof record.evidence!=="string"||containsSecret(record.evidence))throw new Error("ANALYSIS_DATA_REJECTED");
+            evidence.push(record.evidence);
+            continue;
+          }
+          await schedulerRequest("workflow_child_start",{...args,artifact});
+          try{
+            while(!signal.aborted){
+              const status=await schedulerRequest("workflow_child_status",args) as {running:boolean;result?:{state:string;output:string}};
+              if(status.running){
+                await new Promise<void>(resolve=>setTimeout(resolve,100));
+                continue;
+              }
+              if(status.result?.state!=="succeeded")throw new Error("程序或只读 MCP 步骤失败，需要人工检查");
+              const output=step.id+"\n"+status.result.output;
+              if(containsSecret(output))throw new Error("ANALYSIS_DATA_REJECTED");
+              await schedulerRequest("workflow_step",{...args,operation:"finish",evidence:output});
+              evidence.push(output);
+              break;
+            }
+            signal.throwIfAborted();
+          }finally{
+            await schedulerRequest("workflow_child_stop",args).catch(()=>{});
+          }
+        }
+        return evidence.join("\n\n").slice(0,24000);
+      }:undefined,
       analyze:async text=>{
         if(activeOpenCodeTurns.size||preparingOpenCodeTask||schedulerDraftController)throw new Error("ENGINE_BUSY");
         if(Object.values(values).some(key=>key.length>=4&&text.includes(key)))throw new Error("ANALYSIS_DATA_REJECTED");
@@ -1755,16 +1792,27 @@ async function buildScheduledDraft(payload:Record<string,unknown>) {
       "Only propose a draft. Do not use tools or invent a program, working directory or authorization. Request: "+text,
     ].join("\n");
     const onText=(delta:string)=>{if(answer.length+delta.length<=8000)answer+=delta;};
-    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(240000)]);
     const profile=catalog.profiles.find(item=>item.model_profile_id===profileId)!;
     const connection=catalog.connections.find(item=>item.connection_id===profile.connection_id)!;
-    const base=new URL(connection.base_url);
-    const result=connection.provider_type==="ollama"?await runLocalChat({binary,root:temp,dataDir:process.env.LCA_DATA_DIR||app.getPath("userData"),
-      profile:{model:profile.model_id,context:profile.context_window??8192,maxOutput:Math.min(profile.max_output_tokens??512,512)},
-      ollamaPort:Number(base.port||(base.protocol==="https:"?443:80)),ollamaBaseUrl:base.toString(),prompt,
-    },onText,signal):await runOnlineScheduleDraft(catalog,(catalogResult?.config??{}) as Parameters<typeof startOpenCodeModel>[1],
-      profileId,project??"",source??"",temp,prompt,signal,onText,catalogResult?.global_usage as Parameters<typeof startOpenCodeModel>[4]);
-    if(result.outcome!=="succeeded") throw new Error("草稿模型未完成");
+    const config=(catalogResult?.config??{}) as Parameters<typeof startOpenCodeModel>[1];
+    let requests=0;
+    if(connection.provider_type==="ollama"){
+      const execution=await executionSettings();
+      const outcome=await readOnlyOpenCodeAnalysis({catalog,config,credentials:{},profileId,globalUsage:undefined,
+        request:network().fetchFor("models",true),engine:installedRuntimeUpdater().current(),
+        dataDir:imageDataDir(),temp:parent,prompt,signal:controller.signal,
+        execution:{customBudget:execution.mode==="custom",firstActivityMs:execution.firstResponseSeconds*1000,idleActivityMs:execution.idleSeconds*1000},
+        onUsage:usage=>{requests=usage.upstreamRequests;},reserve:async()=>{},
+      });
+      if(!outcome.text)throw new Error("草稿模型未完成");
+      answer=outcome.text;
+    }else{
+      const outcome=await runOnlineScheduleDraft(catalog,config,profileId,project??"",source??"",temp,prompt,
+        AbortSignal.any([controller.signal,AbortSignal.timeout(240000)]),onText,
+        catalogResult?.global_usage as Parameters<typeof startOpenCodeModel>[4]);
+      if(outcome.outcome!=="succeeded")throw new Error("草稿模型未完成");
+      requests=outcome.usage.upstreamRequests;
+    }
     const value=JSON.parse(answer.trim().replace(/^```(?:json)?\s*|\s*```$/g,""));
     if(!value||Object.keys(value).sort().join(",")!=="body,kind,rule,title"||
       typeof value.title!=="string"||!value.title.trim()||value.title.length>120||
@@ -1783,7 +1831,7 @@ async function buildScheduledDraft(payload:Record<string,unknown>) {
         .flatMap(item=>item.status==="fulfilled"?[item.value.options]:[]);
       if(verified.length===1)options=verified[0];
     }
-    return {task:{...task,next_run_at:preview.next_run_at,options},model_requests:result.usage.upstreamRequests};
+    return {task:{...task,next_run_at:preview.next_run_at,options},model_requests:requests};
   }catch {throw new Error("未能生成已验证的草稿，仍可手工编辑任务");}
   finally {
     schedulerDraftController=undefined;
@@ -1859,7 +1907,7 @@ ipcMain.handle("scheduler:action", async (_event, operation:string, payload:Reco
   if(operation==="workflow_choices"){
     const inventory=await schedulerRequest("list");
     const project=(inventory.projects as Array<{id:string}>).find(item=>item.id===payload.project_id);
-    if(!project)return {skills:[],credentials:[]};
+    if(!project)return {skills:[],credentials:[],programs:[],servers:[]};
     const skills:{name:string;scope:string;origin:string;parameters?:SkillParameterSchema}[]=[];
     for(const scope of ["global","project"]){
       const library=scope==="global"?skillLibrary():projectSkills(project.id);
@@ -1870,7 +1918,7 @@ ipcMain.handle("scheduler:action", async (_event, operation:string, payload:Reco
         }catch{/* Other native Skills remain available to ordinary OpenCode turns. */}
       }
     }
-    return {skills,credentials:websiteCredentials().list()};
+    return {skills,credentials:websiteCredentials().list(),...await schedulerRequest("workflow_targets",{project_id:project.id})};
   }
   if(operation==="pick_skill_parameter"){
     if(payload.kind!=="file"&&payload.kind!=="directory")throw new Error("请选择文件或目录参数");
@@ -1955,7 +2003,7 @@ ipcMain.handle("scheduler:action", async (_event, operation:string, payload:Reco
     const task = payload.task as {kind?:string;project_id?:string;profile_id?:string;target_file?:string;enabled?:boolean;body?:string;
       options?:{args?:unknown;script_policy?:string;read_paths?:string[];report_dir?:string;include_git?:boolean;skills?:string[];mcp_actions?:string[];workflow?:unknown}};
     if(task?.kind==="smart"&&task.options?.workflow){
-      const value=task.options.workflow as {skill?:unknown;scope?:unknown;credential_id?:unknown;policy?:unknown;parameters?:unknown};
+      const value=task.options.workflow as {skill?:unknown;scope?:unknown;credential_id?:unknown;policy?:unknown;parameters?:unknown;steps?:unknown};
       if(!task.project_id||typeof value.skill!=="string"||typeof value.scope!=="string"||typeof value.credential_id!=="string"||
          typeof task.options.report_dir!=="string"||!task.options.report_dir)
         throw new Error("请选择工程、技能、凭据和报告目录");
@@ -1974,17 +2022,46 @@ ipcMain.handle("scheduler:action", async (_event, operation:string, payload:Reco
       const pool=automationPool(saved?.catalog as ModelCatalog,policy.profiles);
       const online=pool.candidates.some(item=>item.online);
       if(online&&(!policy.allowOnline||!policy.allowCharges))throw new Error("所选在线模型需要明确数据及费用授权");
+      const rawSteps=value.steps??[];
+      if(!Array.isArray(rawSteps)||rawSteps.length>16)throw new Error("最多允许 16 个前序步骤");
+      const destinations:string[]=[];
+      const steps=[];
+      if(rawSteps.length){
+        const targets=await schedulerRequest("workflow_targets",{project_id:project.id}) as {
+          programs:{id:string;title:string;revision:number}[];servers:{id:string;name:string;fingerprint:string}[];
+        };
+        for(const [index,item] of rawSteps.entries()){
+          const id="step_"+(index+1);
+          if(item?.kind==="program"){
+            const target=targets.programs.find(program=>program.id===item.task);
+            if(!target)throw new Error("选择工程内已启用且授权的本地程序");
+            destinations.push("运行本地程序 "+target.title+"，环境变量提供已校验文件路径");
+            steps.push({id,kind:"program",task:target.id,revision:target.revision});
+          }else if(item?.kind==="mcp"){
+            const target=targets.servers.find(server=>server.id===item.server);
+            if(!target||typeof item.tool!=="string"||!item.tool.trim()||item.tool.length>128||
+               !item.arguments||typeof item.arguments!=="object"||Array.isArray(item.arguments))
+              throw new Error("选择已信任的 MCP 服务、只读工具和 JSON 对象参数");
+            const params=JSON.stringify(item.arguments);
+            if(websiteCredentials().containsSecret(params)||[...Object.values(readModelCredentials()),currentOpenAIKey()??""]
+              .some(secret=>secret.length>=4&&params.includes(secret)))throw new Error("MCP 参数含受保护的信息");
+            destinations.push("向 "+target.name+" 调用只读工具 "+item.tool+"，发送所填 JSON 参数");
+            steps.push({id,kind:"mcp",server:target.id,fingerprint:target.fingerprint,tool:item.tool,arguments:item.arguments});
+          }else throw new Error("未知的前序步骤类型");
+        }
+      }
       if(trial||task.enabled===true){
         const answer=await dialog.showMessageBox({type:"warning",title:trial?"测试 Skill 一次":"授权定时 Skill",
           message:trial?"实际登录、下载并分析一次。在选定报告目录下生成独立测试结果。":"确认该任务可以登录、下载并分析结果。",
-          detail:[plan.origin,credential.name,report,...pool.entries.map(({profile,connection})=>profile.display_name+" · "+connection.base_url),
-            online?"允许将校验后的文本发送给所列在线模型，可能收费":"仅向授权的本地模型发送文件",
+          detail:[plan.origin,credential.name,report,...destinations,...pool.entries.map(({profile,connection})=>profile.display_name+" · "+connection.base_url),
+            online?"允许将校验后的文本和前序执行结果发送给所列在线模型，可能收费":"仅向授权的本地模型发送文件和前序执行结果",
             "最多 "+policy.requests+" 次模型请求 · 保守 Token 预算 "+policy.tokens].join("\n"),
           buttons:["取消",trial?"测试一次":"授权并启用"],defaultId:0,cancelId:0});
         if(answer.response!==1)throw new Error("已取消授权，原任务未更改");
       }
       const spec={skill:value.skill,scope:value.scope,digest:websiteWorkflowDigest(plan),
         ...(plan.parameters?{parameters:inputs.values}:{}),
+        ...(steps.length?{steps}:{}),
         credential_id:credential.id,credential_revision:credential.revision,policy,profile_digest:pool.digest};
       return schedulerRequest(trial?"workflow_trial":"save",{task:{...task,profile_id:policy.profiles[0],options:{...task.options,workflow:spec}},
         authorize:trial||task.enabled===true});
@@ -3101,9 +3178,12 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       let answer = new OpenCodeAnswer(taggedThinking);
       let answerMessageId: string | undefined;
       const usageTotals = { input: 0, output: 0, total: 0 };
+      let compactions=0;
+      let compactionPhase:string|undefined;
       const modelLabel = String(model?.startsWith("profile:") ? model.slice("profile:".length) : (model || (catalogRes as any)?.payload?.chat_default || "opencode"));
       const emitMetrics = () => {
         const calls=[...toolCalls.values()].filter(tool=>tool.shown);
+        const relayUsage=gateway?.usage();
         const failed = new Set<string>();
         let toolRetries=0;
         for (const tool of calls) {
@@ -3116,19 +3196,22 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           provider: "opencode",
           model: gateway?.model.id ?? modelLabel,
           execution_summary: {
-            image_requests: gateway?.usage().imageRequests ?? 0,
+            image_requests: relayUsage?.imageRequests ?? 0,
             model_steps: modelSteps,
             tool_calls: calls.length,
             tool_duration_ms: calls.reduce((sum,tool)=>sum+(tool.durationMs??0),0),
             tool_failures: calls.filter(tool=>tool.status==="failed").length,
             tool_retries: toolRetries,
-            provider_retries: gateway?.usage().providerRetries ?? 0,
-            provider_requests: gateway?.usage().upstreamRequests ?? 0,
+            provider_retries: relayUsage?.providerRetries ?? 0,
+            provider_requests: relayUsage?.upstreamRequests ?? 0,
+            last_model_activity_at:relayUsage?.lastActivityAt,
+            reported_token_usage:relayUsage?.actualUsage,
+            compactions,compaction_phase:compactionPhase,
             first_output_ms: firstOutputMs,
             observed_output_tokens_per_second: firstOutputAt !== undefined && usageTotals.output > 0
               ? usageTotals.output / (Math.max(1, handledOutputAt-firstOutputAt)/1000) : undefined,
             elapsed_ms: Math.max(0, Date.now() - startedAtMs),
-            context_token_estimate: usageTotals.total || usageTotals.input,
+            context_token_estimate: usageTotals.total || usageTotals.input || undefined,
             context_sources: { input_tokens: usageTotals.input, output_tokens: usageTotals.output, total_tokens: usageTotals.total },
           },
         } });
@@ -3238,6 +3321,11 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           if (entry.appended.has(id)) broadcastAgentEvent({
             type:"turn.followup.applied",thread_id:threadId,turn_id:turnId,payload:{message_ids:[id]},
           });
+        } else if (event.kind === "compaction") {
+          const {phase}=event.payload as {phase:string};
+          compactionPhase=phase;
+          if(phase==="ended")compactions++;
+          emitMetrics();
         } else if (event.kind === "usage") {
           const t = ((event.payload as any)?.tokens ?? event.payload ?? {}) as any;
           const inp = Number(t.input_tokens ?? t.input ?? t.prompt_tokens ?? 0) || 0;

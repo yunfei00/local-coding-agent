@@ -20,6 +20,12 @@ describe("OpenCode event bridge",()=>{
     expect(translate("session.text.delta",{delta:"中文正文"})?.kind).toBe("text");
     expect(translate("session.inbox.delivered",{inboxID:"msg_followup"})).toMatchObject({kind:"followup-delivered",payload:{id:"msg_followup"}});
   });
+  it("reports native compaction status without exposing summary text",()=>{
+    const raw={data:{type:"session.compaction.ended",data:{sessionID:"s",reason:"auto",text:"private summary"}}};
+    expect(translateEngineEvent(raw,"s")).toMatchObject({kind:"compaction",payload:{phase:"ended"}});
+    expect(JSON.stringify(translateEngineEvent(raw,"s"))).not.toContain("private summary");
+    expect(translateEngineEvent(raw,"other")).toBeUndefined();
+  });
   it("reconciles snapshot and fails closed on stream loss",async()=>{
     const source={events:vi.fn(async()=>new Response('data: {"type":"session.execution.interrupted","data":{"sessionID":"s"}}\n\n')),request:vi.fn(async()=>({data:{id:"s",outcome:"interrupted"}}))};
     const emit=vi.fn();

@@ -47,7 +47,10 @@ it("uses valid stream activity and lets heartbeat-only streams expire",async()=>
     let index=0;
     const timer=setInterval(()=>{
       response.write(silent?": heartbeat\n\ndata: {}\n\n":chunk(index===0?{reasoning_content:"thinking"}:{content:`token-${index}`}));
-      if(!silent&&++index===6){clearInterval(timer);response.end("data: [DONE]\n\n");}
+      if(!silent&&++index===6){
+        clearInterval(timer);
+        response.end('data: {"choices":[],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}\n\ndata: [DONE]\n\n');
+      }
     },65);
     response.once("close",()=>clearInterval(timer));
   });
@@ -55,6 +58,8 @@ it("uses valid stream activity and lets heartbeat-only streams expire",async()=>
     firstActivityMs:220,idleActivityMs:220});
   try{
     expect(await (await send(gateway)).text()).toContain("token-5");
+    expect(gateway.usage().actualUsage).toEqual({requests:1,input:16,output:6,total:22});
+    expect(gateway.usage().lastActivityAt).toBeGreaterThan(0);
     expect(gateway.usage().interruption).toBeUndefined();
     await expect(async()=>{const response=await send(gateway);await response.text();}).rejects.toThrow();
     expect(gateway.usage().interruption).toMatchObject({category:"time",status:504});

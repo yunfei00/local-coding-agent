@@ -75,6 +75,16 @@ CREATE TABLE IF NOT EXISTS scheduled_workflow_budget (
     tokens INTEGER NOT NULL,
     PRIMARY KEY(task_id, revision, sha256)
 );
+CREATE TABLE IF NOT EXISTS scheduled_workflow_steps (
+    task_id TEXT NOT NULL REFERENCES scheduled_tasks(id),
+    revision INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    step_id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    state TEXT NOT NULL,
+    evidence TEXT,
+    PRIMARY KEY(task_id, revision, sha256, step_id)
+);
 """
 
 
@@ -199,7 +209,7 @@ def smart_options(raw):
               "mcp_actions":list(dict.fromkeys(mcp))}
     workflow = raw.get("workflow")
     if workflow is not None:
-        if (not isinstance(workflow, dict) or (set(workflow) - {"parameters"}) != {
+        if (not isinstance(workflow, dict) or (set(workflow) - {"parameters", "steps"}) != {
                 "skill", "scope", "digest", "credential_id", "credential_revision", "policy", "profile_digest"} or
                 not isinstance(workflow["skill"], str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", workflow["skill"]) or
                 workflow["scope"] not in ("global", "project") or
@@ -211,6 +221,21 @@ def smart_options(raw):
                 not isinstance(workflow.get("parameters", {}), dict) or len(json.dumps(workflow.get("parameters", {}), ensure_ascii=False)) > 32768 or
                 any(type(value) not in (str, int, float, bool) for value in workflow.get("parameters", {}).values())):
             raise ValueError("无效的已授权工作流")
+        steps = workflow.get("steps", [])
+        if (not isinstance(steps, list) or len(steps) > 16 or len(json.dumps(steps, ensure_ascii=False)) > 16384 or
+            any(not isinstance(step, dict) or not isinstance(step.get("id"), str) or
+                not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", step["id"]) or step.get("kind") not in ("program", "mcp") for step in steps) or
+            len({step["id"] for step in steps}) != len(steps)):
+            raise ValueError("无效的工作流步骤")
+        for step in steps:
+            if step["kind"] == "program":
+                if (set(step) != {"id", "kind", "task", "revision"} or not isinstance(step["task"], str) or
+                        type(step["revision"]) is not int or step["revision"] < 1):
+                    raise ValueError("工作流程序必须引用已授权任务")
+            elif (set(step) != {"id", "kind", "server", "tool", "arguments", "fingerprint"} or
+                  any(not isinstance(step[key], str) or not 1 <= len(step[key]) <= 128 for key in ("server", "tool", "fingerprint")) or
+                  not isinstance(step["arguments"], dict)):
+                raise ValueError("无效的只读 MCP 步骤")
         result["workflow"] = workflow
     return result
 
@@ -546,6 +571,45 @@ class TaskSchedulerStore:
             self.db.execute("""INSERT INTO scheduled_workflow_budget VALUES(?,?,?,?,?)
                 ON CONFLICT(task_id,revision,sha256) DO UPDATE SET calls=excluded.calls,tokens=excluded.tokens""",
                 (*identity, calls+1, tokens+needed))
+
+    def workflow_step(self, run_id, step_id, operation="get", evidence=None):
+        """Journal a step against the authorized revision and verified input digest."""
+        with self.transaction():
+            row = self.db.execute("""SELECT t.*,r.revision AS run_revision,c.value FROM scheduled_runs r
+                JOIN scheduled_tasks t ON r.task_id=t.id
+                JOIN scheduled_workflow_checkpoints c ON c.task_id=t.id AND c.revision=t.revision
+                WHERE r.id=? AND r.state='running' AND t.deleted=0""", (run_id,)).fetchone()
+            if not row or row["revision"] != row["run_revision"] or not self._authorized(row):
+                raise ValueError("工作流步骤授权已撤销")
+            checkpoint = json.loads(row["value"])
+            workflow = json.loads(row["options"]).get("workflow", {})
+            step = next((item for item in workflow.get("steps", []) if item["id"] == step_id), None)
+            if not step or checkpoint["phase"] != "downloaded":
+                raise ValueError("当前步骤或下载证据未获授权")
+            identity = (row["id"], row["revision"], checkpoint["sha256"], step_id)
+            existing = self.db.execute("""SELECT owner,state,evidence FROM scheduled_workflow_steps
+                WHERE task_id=? AND revision=? AND sha256=? AND step_id=?""", identity).fetchone()
+            if operation == "begin":
+                if existing:
+                    raise ValueError("步骤已经执行或状态不确定，需要人工检查")
+                self.db.execute("INSERT INTO scheduled_workflow_steps VALUES(?,?,?,?,?,'running',NULL)", (*identity, run_id))
+                return {}
+            if operation == "finish":
+                if not existing or existing["state"] != "running" or existing["owner"] != run_id or not isinstance(evidence,str) or len(evidence) > 24576:
+                    raise ValueError("无效工作流步骤完成证据")
+                self.db.execute("""UPDATE scheduled_workflow_steps SET state='completed',evidence=?
+                    WHERE task_id=? AND revision=? AND sha256=? AND step_id=?""", (evidence,*identity))
+                return {}
+            return {"step":step,"record":dict(existing) if existing else None,"root": self._scope(row),
+                    "artifact":checkpoint["sha256"],"timeout":row["timeout"],
+                    "project_id":row["project_id"]}
+
+    def workflow_program(self, project_id, task_id, revision=None):
+        task = self._task(task_id)
+        if (task["kind"] != "program" or task["project_id"] != project_id or not task["enabled"] or
+                (revision is not None and task["revision"] != revision) or not self._authorized(task)):
+            raise ValueError("本地程序授权无效或已变更")
+        return dict(task, options=json.loads(task["options"]), scope=self._scope(task))
 
     def finish(self, run_id, state, code=None, result=None, *, retryable=False, model=None, details=None):
         if state not in TERMINAL_STATES:

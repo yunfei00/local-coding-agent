@@ -7,7 +7,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {classifyProviderLimit,retryAfterMs,type ModelInterruption} from "./gatewayRateLimit";
 import {imageDataUri,MAX_CONTEXT_IMAGE_BYTES} from "./visionInput";
 
-export type GatewayLimits={requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none";retryConnection?:boolean;vision?:{minImages:number};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
+export type GatewayLimits={requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:{minImages:number};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
 export type CompatibleEndpoint = { baseUrl:string; apiKey?:string };
 const forwardedFields = ["top_p","stop","seed","presence_penalty","frequency_penalty","response_format",
   "parallel_tool_calls","reasoning_effort","thinking","reasoning","stream_options"] as const;
@@ -75,6 +75,8 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   let providerRetries=0;
   let imageRequests=0;
   let incompleteOutput=false;
+  let lastActivityAt:number|undefined;
+  const actualUsage={requests:0,input:0,output:0,total:0};
   let failedBody: string | undefined;
   let previousExchange:{input:string;output:string;count:number}|undefined;
   let interruption: ModelInterruption | undefined;
@@ -245,6 +247,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         const evidence=createHash("sha256");
         let observed=false;
         let pending="";
+        let requestUsage:ReturnType<typeof readUsage>;
         const bounded=new Transform({transform(chunk,_encoding,callback){
           outputBytes+=Buffer.byteLength(chunk);
           if(outputBytes>2*1024*1024){incompleteOutput=true;controller.abort();callback(new Error("Gateway output exceeds byte limit"));return;}
@@ -253,8 +256,10 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
             pending=lines.pop()??"";
             for(const line of lines){
               const event=modelEvent(line);
+              if(event.usage)requestUsage=event.usage;
               if(event.incomplete)incompleteOutput=true;
               if(event.activity){
+                lastActivityAt=Date.now();
                 observed=true;
                 evidence.update(event.evidence);
                 if(limits.idleActivityMs!==undefined)armActivity(limits.idleActivityMs,"模型流长时间没有有效输出");
@@ -264,6 +269,12 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
           callback(null,chunk);
         }});
         await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),bounded,res,{signal:controller.signal});
+        if(requestUsage){
+          actualUsage.requests++;
+          actualUsage.input+=requestUsage.input;
+          actualUsage.output+=requestUsage.output;
+          actualUsage.total+=requestUsage.total;
+        }
         if(observed&&!incompleteOutput){
           const output=evidence.digest("hex");
           previousExchange={input:fingerprint,output,count:previousExchange?.input===fingerprint&&previousExchange.output===output?previousExchange.count+1:1};
@@ -278,18 +289,28 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",()=>{server.removeListener("error",reject);resolve();});});
   const address=server.address();
   if(!address||typeof address==="string")throw new Error("Gateway address unavailable");
-  return {port:address.port,token,usage:()=>({requests,upstreamRequests,providerRetries,imageRequests,bytes,reserved,lastStatus,failure,interruption,incompleteOutput}),close:async()=>{
+  return {port:address.port,token,usage:()=>({requests,upstreamRequests,providerRetries,imageRequests,bytes,reserved,lastStatus,
+    failure,interruption,incompleteOutput,lastActivityAt,actualUsage:{...actualUsage}}),close:async()=>{
     closed=true;for(const c of active)c.abort();
     await new Promise<void>((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();});
   }};
 }
 
+function readUsage(value:unknown){
+  if(!value||typeof value!=="object")return;
+  const usage=value as Record<string,unknown>;
+  const input=usage.prompt_tokens,output=usage.completion_tokens,total=usage.total_tokens;
+  if(typeof input!=="number"||typeof output!=="number"||!Number.isSafeInteger(input)||!Number.isSafeInteger(output)||input<0||output<0)return;
+  return {input,output,total:typeof total==="number"&&Number.isSafeInteger(total)&&total>=0?total:input+output};
+}
+
 function modelEvent(line:string){
-  const none={activity:false,incomplete:false,evidence:""};
+  const none={activity:false,incomplete:false,evidence:"",usage:undefined as ReturnType<typeof readUsage>};
   if(!line.startsWith("data:"))return none;
   try{
-    const value=JSON.parse(line.slice(5)) as {choices?:Array<{delta?:Record<string,unknown>;finish_reason?:string}>};
-    if(!Array.isArray(value?.choices))return none;
+    const value=JSON.parse(line.slice(5)) as {choices?:Array<{delta?:Record<string,unknown>;finish_reason?:string}>;usage?:unknown};
+    const usage=readUsage(value?.usage);
+    if(!Array.isArray(value?.choices))return {...none,usage};
     const evidence=value.choices.flatMap(choice=>{
       const delta=choice?.delta;
       if(!delta)return [];
@@ -297,6 +318,6 @@ function modelEvent(line:string){
       return [...text,...(Array.isArray(delta.tool_calls)?delta.tool_calls.flatMap(tool=>[tool?.function?.name,tool?.function?.arguments]
         .filter(item=>typeof item==="string"&&item.length>0)):[])];
     }).join("\0");
-    return {activity:!!evidence,evidence,incomplete:value.choices.some(choice=>choice?.finish_reason==="length")};
+    return {activity:!!evidence,evidence,incomplete:value.choices.some(choice=>choice?.finish_reason==="length"),usage};
   }catch{return none;}
 }
