@@ -3,6 +3,7 @@ import {Connection, ModelCatalog, ModelProfile, TaskConfig, modelLabel, longTask
 import {ModelDiagnosticResult} from "./ModelDiagnosticResult";
 import {ModelCapabilitySummary} from './ModelCapabilitySummary';
 import {WorkflowSettings} from './WorkflowSettings';
+import {ModelTransferSettings} from "./ModelTransferSettings";
 
 export function ModelSettingsSection({threadId = "", running}: {threadId?: string; running: boolean}) {
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
@@ -54,6 +55,14 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
     <h2>Models and routing</h2><p>Connections and roles are independent of the chat Provider. Save changes here; existing tasks retain their snapshots.</p>
     {error ? <p className="error-banner" role="alert">{error}</p> : null}
     {message ? <p role="status">{message}</p> : null}
+    <fieldset disabled={busy || running || diagnosing}>
+      <ModelTransferSettings catalog={catalog} request={request} onImported={result=>{
+        const next=result.catalog as ModelCatalog;
+        setCatalog(next);setConfig(result.config as TaskConfig);
+        setChatDefault(String(result.chat_default??""));setChatVision(String(result.chat_vision??""));
+        setSelected(next.connections.at(-1)?.connection_id??"");setProfileId("");setKey("");setDiscovered([]);
+      }}/>
+    </fieldset>
     <fieldset disabled={busy || running || diagnosing}>
       <legend>Provider Connections</legend>
       <div className="model-settings-grid model-settings-connection-grid"><label className="settings-field">Connection<select aria-label="Model connection" value={selected} onChange={e => {setSelected(e.target.value); setKey(""); setDiscovered([]);}}>{catalog.connections.map(c => <option key={c.connection_id} value={c.connection_id}>{c.display_name} · {c.provider_type}</option>)}</select></label>

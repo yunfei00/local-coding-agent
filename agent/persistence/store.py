@@ -12,7 +12,7 @@ from agent.server.startup import StartupFailure, startup_stage
 from agent.persistence.scheduler import migrate as migrate_scheduler
 
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 
 def default_data_dir() -> Path:

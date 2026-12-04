@@ -256,6 +256,10 @@ try {
 
 Write-Host "[9/11] Smoke test Portable executable..."
 Invoke-DesktopSmoke -Executable $Portable -Name "portable"
+if ($Version -eq '2.5.0') {
+    Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock --compatibility --cpu "--exe=$Portable"
+    Invoke-Checked node scripts/validation/v250-website.cjs --workflow "--exe=$Portable"
+}
 if ($Version -in @('2.3.0','2.4.0')) {
     Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock "--exe=$Portable"
 }
@@ -288,6 +292,10 @@ if ($InstallProcess.ExitCode -ne 0) { throw "Setup installer exited with code $(
 $InstalledExe = Join-Path $InstallDir "LocalCodingAgent.exe"
 if (-not (Test-Path $InstalledExe)) { throw "Setup did not create expected executable: $InstalledExe" }
 Invoke-DesktopSmoke -Executable $InstalledExe -Name "setup"
+if ($Version -eq '2.5.0') {
+    Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock --compatibility --cpu "--exe=$InstalledExe"
+    Invoke-Checked node scripts/validation/v250-website.cjs --workflow "--exe=$InstalledExe"
+}
 if ($Version -in @('2.3.0','2.4.0')) {
     Invoke-Checked node scripts/validation/opencode/vision-input.cjs --mock "--exe=$InstalledExe"
 }

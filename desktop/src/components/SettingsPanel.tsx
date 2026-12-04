@@ -1,6 +1,7 @@
 import {UpdateSettings} from './UpdateSettings';
 import {OpenCodeUpdateSettings} from './OpenCodeUpdateSettings';
 import { SkillsSettingsSection } from "./SkillsSettingsSection";
+import { WebsiteCredentialSettings } from "./WebsiteCredentialSettings";
 import { MCPSettingsSection } from "./MCPSettingsSection";
 import { ModelSettingsSection } from "./ModelSettingsSection";
 import { VisionSettings } from "./VisionSettings";
@@ -49,6 +50,7 @@ type PromptRulesPayload = {
 };
 
 type Tab =
+  | "credentials"
   | "about"
   | "general"
   | "network"
@@ -66,6 +68,7 @@ type Props = {
   threadId?: string;
   permissionMode: PermissionMode;
   running: boolean;
+  agentReady: boolean;
   onClose: () => void;
   onProviderChanged: (event: AgentEnvelope) => void;
   onPermissionChanged: (mode: PermissionMode) => void;
@@ -80,6 +83,7 @@ const tabs: Array<{ id: Tab; label: string }> = [
   { id: "agent", label: "Agent" },
   { id: "context", label: "Context" },
   { id: "skills", label: "Skills 技能" },
+  { id: "credentials", label: "凭据管理" },
   { id: "mcp", label: "MCP" },
   { id: "prompt_rules", label: "Prompt Rules" },
   { id: "safety", label: "Safety" }
@@ -134,6 +138,7 @@ export function SettingsPanel({
   threadId,
   permissionMode,
   running,
+  agentReady,
   onClose,
   onProviderChanged,
   onPermissionChanged
@@ -185,6 +190,7 @@ export function SettingsPanel({
   };
 
   useEffect(() => {
+    if (!agentReady) return;
     let active = true;
     const load = async () => {
       setError(null);
@@ -208,11 +214,11 @@ export function SettingsPanel({
     return () => {
       active = false;
     };
-  }, []);
+  }, [agentReady]);
 
   useEffect(() => {
-    void loadRules();
-  }, [projectId, threadId]);
+    if (agentReady) void loadRules();
+  }, [agentReady, projectId, threadId]);
 
   const activeContextWindow = useMemo(() => {
     if (!settings) {
@@ -521,7 +527,7 @@ export function SettingsPanel({
           ) : null}
 
           {tab === "about" ? <div className="settings-section"><h2>关于</h2><UpdateSettings/><OpenCodeUpdateSettings/><button onClick={()=>void window.localAgent.backupData().then(event=>setMessage('备份已保存：'+String(event.payload?.path))).catch(error=>setError(String(error)))}>备份应用数据</button></div> : null}
-          {tab === "network" ? <NetworkSettings/> : null}
+          {tab === "network" ? <NetworkSettings projectId={projectId}/> : null}
 
           {tab === "provider" ? <div className="settings-section"><h2>Provider Connections</h2><p>连接与模型统一由 Models &amp; Routing 管理。旧配置和凭据继续保留兼容。</p><button onClick={() => setTab("models")}>Manage model connections</button></div> : null}
 
@@ -662,6 +668,7 @@ export function SettingsPanel({
 
           {tab === "models" ? <ModelSettingsSection threadId={threadId} running={running} /> : null}
           {tab === "skills" ? <SkillsSettingsSection running={running} /> : null}
+          {tab === "credentials" ? <WebsiteCredentialSettings /> : null}
           {tab === "mcp" ? (
             <MCPSettingsSection running={running} projectId={projectId} />
           ) : null}

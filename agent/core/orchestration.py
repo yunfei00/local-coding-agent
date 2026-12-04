@@ -139,6 +139,8 @@ class TaskService:
                           "chat_default":self.server.store.get_setting('chat.default_profile_id') or '',
                           "chat_vision":self.server.store.get_setting('chat.vision_profile_id') or ''}
                 result['model_tests'] = {p['model_profile_id']:self.catalog().test_result(p['model_profile_id']) for p in result['catalog']['profiles']}
+            elif kind == "task.catalog.validate":
+                result = {"catalog": validate_catalog(payload.get("catalog"))}
             elif kind == "task.catalog.update":
                 catalog = validate_catalog(payload.get("catalog"))
                 config = validate_config(payload.get("config") or self.settings())

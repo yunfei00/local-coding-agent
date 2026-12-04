@@ -20,8 +20,12 @@ if (online !== undefined && !["kimi-k3.1-pro","qwen4-max","gemma4:31b","qwen3-co
   throw new Error("Select an explicitly authorized saved online model");
 }
 const mock = process.argv.includes("--mock");
+const proxyScope = process.argv.includes("--proxy-scope");
+assert(!proxyScope||mock,"Proxy scope acceptance requires a loopback mock provider");
 const modelLimits = mock && process.argv.includes("--model-limits");
-const model = online ?? (modelLimits ? "qwen4-max" : "qwen3:4b");
+const model = online ?? (proxyScope ? "proxy-scope-fixture" : modelLimits ? "qwen4-max" : "qwen3:4b");
+const probeCommand = 'node -p "\'PROXY_SCOPE_ENV=\' + (process.env.HTTP_PROXY || \'NONE\')"';
+const fixtureProxy = "http://127.0.0.1:9";
 if (online && mock) throw new Error("Choose mock or online");
 const dropCompletion = mock && process.argv.includes("--drop-completion");
 const dropText = dropCompletion || (mock && process.argv.includes("--drop-text"));
@@ -187,6 +191,21 @@ async function main() {
       const user = request.messages.findLastIndex(message => message.role === "user");
       const requestText = JSON.stringify(request.messages[user] ?? {});
       const thisTurn = request.messages.slice(user + 1);
+      if(proxyScope&&requestText.includes("PROXY_SCOPE_FIXTURE")){
+        res.writeHead(200,{"Content-Type":"text/event-stream"});
+        const result=thisTurn.find(message=>message.role==="tool");
+        if(result){
+          const expected=requestText.includes("PROXY_SCOPE_FIXTURE_GRANTED")?fixtureProxy:"NONE";
+          const observed=JSON.stringify(result.content).includes("PROXY_SCOPE_ENV="+expected);
+          return res.end(delta({role:"assistant",content:observed?"PROXY_SCOPE_VERIFIED":"PROXY_SCOPE_WRONG_ENV"},null)+delta({},"stop")+"data: [DONE]\n\n");
+        }
+        const shell=request.tools?.find(tool=>["shell","bash"].includes(tool.function?.name))?.function;
+        if(!shell?.parameters?.properties?.command)return res.end(delta({role:"assistant",content:"PROXY_SCOPE_SHELL_UNAVAILABLE"},null)+delta({},"stop")+"data: [DONE]\n\n");
+        const args={command:probeCommand};
+        if(shell.parameters.properties.description)args.description="Read the fixture proxy environment";
+        return res.end(delta({role:"assistant",tool_calls:[{index:0,id:"proxy-probe",type:"function",
+          function:{name:shell.name,arguments:JSON.stringify(args)}}]},null)+delta({},"tool_calls")+"data: [DONE]\n\n");
+      }
       if (modelLimits && requestText.includes("TEMPORARY_LIMIT_FIXTURE")) {
         if (++limitAttempts===1) {
           res.writeHead(429,{"Content-Type":"application/json","Retry-After":"1"});
@@ -316,7 +335,7 @@ async function main() {
   await page.evaluate(model => window.localAgent.openProject(model), onlineProfile ?? model);
   await page.locator(".composer textarea").waitFor();
   await attachUsage(page);
-  await page.evaluate(online => {
+  await page.evaluate(({online,probeCommand}) => {
     window.openc = [];
     window.localAgent.onAgentEvent(e => {
       if (e.type.startsWith("turn.") || e.type.startsWith("tool.")) {
@@ -329,7 +348,7 @@ async function main() {
         const fixtureShell = ["shell","bash"].includes(e.payload?.tool) &&
           e.payload?.arguments?.resources?.length === 1 &&
           (online ? /^(python -m unittest( discover)?( -v)?|git (status( --short)?|diff( -- calculator\.py)?))$/.test(e.payload.arguments.resources[0]) :
-            e.payload.arguments.resources[0] === "echo OPEN_CODE_NATIVE_SHELL_OK");
+            ["echo OPEN_CODE_NATIVE_SHELL_OK",probeCommand].includes(e.payload.arguments.resources[0]));
         if (allowedEdit || ownedWorktree || fixtureShell) {
           void window.localAgent.respondApproval(e.payload.approval_id,"allow_once",e.turn_id).catch(error =>
             window.openc.push({type:"approval.error",message:String(error)}));
@@ -337,7 +356,24 @@ async function main() {
       }
       if (e.type === "task.updated") window.openc.push({type:e.type,task:e.payload?.task});
     });
-  },Boolean(online));
+  },{online:Boolean(online),probeCommand:proxyScope?probeCommand:undefined});
+  if(proxyScope){
+    const grant=async enabled=>page.evaluate(async({enabled,fixtureProxy})=>{
+      const api=window.localAgent;
+      const state=(await api.getProject()).payload;
+      const previous=await api.getNetworkSettings();
+      await api.saveNetworkSettings({...previous,mode:"custom",proxyUrl:fixtureProxy,auth:"none",
+        scopes:{...previous.scopes,projectTools:true},toolProjects:enabled?[state.project.id]:[]},"clear");
+    },{enabled,fixtureProxy});
+    await grant(false);
+    await sendChat(page,"PROXY_SCOPE_FIXTURE_BEFORE","PROXY_SCOPE_VERIFIED");
+    await grant(true);
+    await sendChat(page,"PROXY_SCOPE_FIXTURE_GRANTED","PROXY_SCOPE_VERIFIED");
+    await grant(false);
+    await sendChat(page,"PROXY_SCOPE_FIXTURE_REVOKED","PROXY_SCOPE_VERIFIED");
+    checks.push("Native OpenCode shell inherited its authorized proxy only between grant and revocation");
+    return;
+  }
   if (modelLimits) {
     await checkLimits(page);
     return;
@@ -631,7 +667,7 @@ function write(status, error) {
     diagnostic:error ?? (status === "NOT_RUN" ? "No unique, enabled HTTPS profile with the exact authorized model and a protected credential reference" : undefined),
     elapsed_ms:Date.now()-started, evidence_dir:data, native_gateway_turns:[...usage.values()],
     ...(online ? {provider_requests:requests,token_usage:status==="NOT_RUN"?0:"UNKNOWN",cost:status==="NOT_RUN"?0:"UNKNOWN"} : {})};
-  const destination = path.join(reports, online ? `v2-opencode-online-${online}.json` : modelLimits ? "v2-opencode-model-limits.json" : dropCompletion ? "v2-opencode-desktop-recovery.json" :
+  const destination = path.join(reports, online ? `v2-opencode-online-${online}.json` : proxyScope ? "v250-opencode-proxy-scope.json" : modelLimits ? "v2-opencode-model-limits.json" : dropCompletion ? "v2-opencode-desktop-recovery.json" :
     dropText ? "v2-opencode-desktop-text-recovery.json" : mock ? "v2-opencode-desktop-mock.json" :
     chatMatrix ? "v2-opencode-desktop-chat-matrix.json" : liveTask ? "v2-opencode-desktop-live-task.json" : tunedOrigin ? "v2-opencode-desktop-alternate-ollama.json" :
     projectWrite ? "v2-opencode-desktop-live-tool.json" : "v2-opencode-desktop-live.json");

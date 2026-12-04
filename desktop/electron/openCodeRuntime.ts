@@ -70,19 +70,20 @@ export class OpenCodeRuntime implements EventSource {
     return undefined;
   }
 
-  async ensureStarted(configContent: string, cwd: string, temporary = false, visual = false): Promise<void> {
+  async ensureStarted(configContent: string, cwd: string, temporary = false, visual = false, toolProxyEnvironment?:Record<string,string>): Promise<void> {
     if (!path.isAbsolute(cwd)) throw new Error("OpenCode requires an explicit project directory");
     const wantedCwd = path.resolve(cwd);
-    const hash = createHash("sha256").update(configContent).digest("hex");
+    const hash = createHash("sha256").update(configContent).update(JSON.stringify(toolProxyEnvironment??{})).digest("hex");
     if (this.starting) await this.starting;
     if (this.stopping) await this.stopping;
     if (!temporary && !this.temporaryRoot && this.supervisor.isRunning() && this.cwd === wantedCwd && this.configHash === hash) return;
     if (this.root || this.temporaryRoot) await this.stop();
-    this.starting = this.start(configContent, wantedCwd, hash, temporary,visual).finally(() => { this.starting = undefined; });
+    this.starting = this.start(configContent, wantedCwd, hash, temporary,visual,toolProxyEnvironment).finally(() => { this.starting = undefined; });
     return this.starting;
   }
 
-  private async start(configContent: string, cwd: string, hash: string, temporary: boolean, visual:boolean): Promise<void> {
+  private async start(configContent: string, cwd: string, hash: string, temporary: boolean, visual:boolean,
+    toolProxyEnvironment?:Record<string,string>): Promise<void> {
     const binary = this.resolveBinary();
     if (!binary) throw new Error("OpenCode runtime not found. Install bundled runtime or set LCA_OPENCODE_BINARY.");
     const project = createHash("sha256").update(process.platform === "win32" ? cwd.toLowerCase() : cwd).digest("hex");
@@ -100,6 +101,7 @@ export class OpenCodeRuntime implements EventSource {
       expectedVersion: [number,"v"+number,"opencode v"+number],
       binarySha256: selected.sha256,
       cwd,
+      toolProxyEnvironment,
       ...(visual?{maxContextBytes:MAX_VISION_CONTEXT_BYTES}:{}),
     });
     this.root = root;

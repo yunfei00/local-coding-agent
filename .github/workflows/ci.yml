@@ -156,6 +156,30 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/p1-skills-discovery.cjs
 
+      - name: Windows v2.5 local program editor and tray execution
+        if: runner.os == 'Windows'
+        run: node scripts/validation/scheduler-desktop.cjs --local-task-ui
+
+      - name: Windows v2.5 image import compatibility
+        if: runner.os == 'Windows'
+        run: node scripts/validation/opencode/vision-input.cjs --mock --compatibility --cpu
+
+      - name: Windows v2.5 protected model configuration migration
+        if: runner.os == 'Windows'
+        run: node scripts/validation/v250-model-transfer.cjs
+
+      - name: Windows v2.5 isolated website authentication
+        if: runner.os == 'Windows'
+        run: node scripts/validation/v250-website.cjs --workflow
+
+      - name: Windows v2.5 conversation to native skill
+        if: runner.os == 'Windows'
+        run: node scripts/validation/v250-website.cjs --skill-mock
+
+      - name: Windows v2.5 project proxy inheritance and revocation
+        if: runner.os == 'Windows'
+        run: node scripts/validation/opencode/desktop-live.cjs --mock --proxy-scope
+
       - name: Native MCP stdio and Streamable HTTP integration
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/p2-mcp-native.cjs
@@ -221,6 +245,9 @@ jobs:
             validation-reports/v2-opencode-desktop-mock.json
             validation-reports/v2-opencode-desktop-recovery.json
             validation-reports/v2-opencode-desktop-text-recovery.json
+            validation-reports/v250-opencode-proxy-scope.json
+            validation-reports/v250-website-*/report.json
+            validation-reports/v250-model-transfer-*/report.json
           if-no-files-found: ignore
 
       - name: Retain native MCP integration evidence

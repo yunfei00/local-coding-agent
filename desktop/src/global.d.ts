@@ -24,6 +24,14 @@ declare global {
       discardSkillBackup:(name:string,scope:string)=>Promise<void>;
       rollbackSkill:(name:string,scope:string)=>Promise<void>;
       listSkills:(scope?:string)=>Promise<{name:string;enabled:boolean}[]>;
+      websiteCredential:(operation:string,payload?:Record<string,unknown>)=>Promise<Record<string,unknown>>;
+      readSkill:(name:string,scope?:string)=>Promise<{manifest:string;enabled:boolean;workflow?:unknown}>;
+      draftSkill:(payload:Record<string,unknown>)=>Promise<{name:string;manifest:string;model_requests:number}>;
+      cancelSkillDraft:()=>Promise<void>;
+      editSkill:(input:{name:string;manifest:string;edit:boolean},scope?:string)=>Promise<void>;
+      openSkillFolder:(name:string,scope?:string)=>Promise<void>;
+      copySkill:(name:string,newName:string,scope?:string)=>Promise<void>;
+      exportSkill:(name:string,scope?:string)=>Promise<void>;
       installSkill:(name:string,scope?:string)=>Promise<{canceled:boolean}>;
       enableSkill:(name:string,enabled:boolean,scope?:string)=>Promise<void>;
       uninstallSkill:(name:string,scope?:string)=>Promise<void>;

@@ -4,6 +4,13 @@ import path from "node:path";
 const validName=/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const MAX_BYTES=16*1024*1024;
 const MAX_FILES=256;
+function validateManifest(name:string,manifest:string) {
+  if(Buffer.byteLength(manifest)>256*1024)throw new Error("SKILL.md 不能超过 256 KiB");
+  const header=manifest.replace(/^\uFEFF/,"").replace(/\r\n/g,"\n").match(/^---\n([\s\S]*?)\n---(?:\n|$)/)?.[1];
+  if(!header||header.split("\n").filter(line=>/^name\s*:/.test(line)).length!==1||
+     !header.split("\n").some(line=>line.trim()==="name: "+name)||
+     !/^description:\s*\S[^\r\n]*$/m.test(header))throw new Error("SKILL.md 需要匹配的 name 和 description");
+}
 export function validateSkillName(name:string){
   if(name.length>64||!validName.test(name)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(name))throw new Error("Invalid skill name");
   return name;
@@ -15,6 +22,28 @@ async function directory(p:string){
 }
 async function absent(p:string){
   try{await lstat(p);return false;}catch(e){if((e as NodeJS.ErrnoException).code==="ENOENT")return true;throw e;}
+}
+async function copySkillFiles(source:string,target:string,check?:(data:Buffer)=>void){
+  let bytes=0,count=0;
+  async function copy(from:string,to:string){
+    for(const entry of await readdir(from,{withFileTypes:true})){
+      if(++count>MAX_FILES)throw new Error("Skill package too large");
+      if(/[<>:"|?*\\]/.test(entry.name)||/[. ]$/.test(entry.name)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(entry.name))throw new Error("Unsafe file name");
+      if(entry.name.startsWith(".") || (from!==source && entry.name.toLowerCase()==="skill.md"))throw new Error("Hidden files and nested skill manifests forbidden");
+      const input=path.join(from,entry.name),output=path.join(to,entry.name);
+      const st=await lstat(input);
+      if(st.isSymbolicLink()||await realpath(input)!==input)throw new Error("Skill links forbidden");
+      if(st.isDirectory()){await mkdir(output);await copy(input,output);}
+      else if(st.isFile()){
+        if(bytes+st.size>MAX_BYTES)throw new Error("Skill package too large");
+        const data=await readFile(input);bytes+=data.length;
+        if(bytes>MAX_BYTES)throw new Error("Skill package too large");
+        check?.(data);
+        await writeFile(output,data,{flag:"wx"});
+      }else throw new Error("Unsupported skill file");
+    }
+  }
+  await copy(source,target);
 }
 export class SkillLibrary {
   private tail:Promise<unknown>=Promise.resolve();
@@ -35,6 +64,97 @@ export class SkillLibrary {
     return {root,enabled,disabled};
   }
   async nativeDirectory(){return (await this.roots()).enabled;}
+  private async locate(name:string){
+    validateSkillName(name);
+    const roots=await this.roots();
+    const enabled=path.join(roots.enabled,name);
+    const active=!await absent(enabled);
+    const folder=active?enabled:path.join(roots.disabled,name);
+    if(await directory(folder)!==folder)throw new Error("技能目录不可用");
+    return {roots,folder,active};
+  }
+  readManifest(name:string){return this.serialize(async()=>{
+    const {folder,active}=await this.locate(name);
+    const manifest=path.join(folder,"SKILL.md"),info=await lstat(manifest);
+    if(!info.isFile()||info.isSymbolicLink()||info.size>256*1024||await realpath(manifest)!==manifest)
+      throw new Error("技能说明文件不可用");
+    const workflowFile=path.join(folder,"workflow.json");
+    let workflow:string|undefined;
+    if(!await absent(workflowFile)){
+      const workflowInfo=await lstat(workflowFile);
+      if(!workflowInfo.isFile()||workflowInfo.isSymbolicLink()||workflowInfo.size>64*1024||await realpath(workflowFile)!==workflowFile)
+        throw new Error("技能工作流文件不可用");
+      workflow=await readFile(workflowFile,"utf8");
+    }
+    return {manifest:await readFile(manifest,"utf8"),folder,enabled:active,workflow};
+  });}
+  duplicate(name:string,newName:string){return this.serialize(async()=>{
+    validateSkillName(newName);
+    const {roots,folder}=await this.locate(name);
+    const target=path.join(roots.disabled,newName);
+    if(!await absent(target)||!await absent(path.join(roots.enabled,newName)))throw new Error("技能名称已存在");
+    const stage=await mkdtemp(path.join(roots.root,".copy-"));
+    try{
+      await copySkillFiles(folder,stage);
+      const manifestFile=path.join(stage,"SKILL.md");
+      const manifest=await readFile(manifestFile,"utf8");
+      validateManifest(name,manifest);
+      const duplicate=manifest.replace(/^name\s*:.*$/m,"name: "+newName);
+      validateManifest(newName,duplicate);
+      await writeFile(manifestFile,duplicate,"utf8");
+      await rename(stage,target);
+    }finally{await rm(stage,{recursive:true,force:true});}
+  });}
+
+  exportDirectory(name:string,parent:string,check:(data:Buffer)=>void){return this.serialize(async()=>{
+    const {roots,folder}=await this.locate(name);
+    const output=await directory(parent);
+    const relative=path.relative(roots.root,output);
+    if(!relative||(!relative.startsWith(".."+path.sep)&&relative!==".."&&!path.isAbsolute(relative)))throw new Error("请选择技能库以外的导出目录");
+    const target=path.join(output,name);
+    if(!await absent(target))throw new Error("导出目录已包含同名文件或文件夹");
+    const stage=await mkdtemp(path.join(output,".lca-skill-"));
+    try{
+      await copySkillFiles(folder,stage,check);
+      validateManifest(name,await readFile(path.join(stage,"SKILL.md"),"utf8"));
+      if(!await absent(target))throw new Error("导出目录已包含同名文件或文件夹");
+      await rename(stage,target);
+      return target;
+    }finally{await rm(stage,{recursive:true,force:true});}
+  });}
+  saveManifest(name:string,manifest:string,edit:boolean,workflow?:string){return this.serialize(async()=>{
+    validateSkillName(name);validateManifest(name,manifest);
+    const roots=await this.roots();
+    const target=path.join(roots.disabled,name);
+    if(!await absent(path.join(roots.enabled,name)))throw new Error("请先禁用技能再编辑");
+    const stage=await mkdtemp(path.join(roots.root,".editor-"));
+    try{
+      if(edit){
+        const candidate=new SkillLibrary(stage);
+        await candidate.install(name,target);
+        const folder=path.join(stage,"disabled",name);
+        await writeFile(path.join(folder,"SKILL.md"),manifest,"utf8");
+        if(workflow)await writeFile(path.join(folder,"workflow.json"),workflow,"utf8");
+        await this.replaceDisabled(roots,target,folder,name);
+      }else{
+        if(!await absent(target))throw new Error("技能名称已存在");
+        const folder=path.join(stage,name);
+        await mkdir(folder);
+        await writeFile(path.join(folder,"SKILL.md"),manifest,{encoding:"utf8",flag:"wx"});
+        if(workflow)await writeFile(path.join(folder,"workflow.json"),workflow,{encoding:"utf8",flag:"wx"});
+        await rename(folder,target);
+      }
+    }finally{await rm(stage,{recursive:true,force:true});}
+  });}
+  private async replaceDisabled(roots:Awaited<ReturnType<SkillLibrary["roots"]>>,target:string,folder:string,name:string){
+    const backup=path.join(roots.root,"backups"),previous=path.join(backup,name);
+    await mkdir(backup,{recursive:true});
+    if(await directory(backup)!==backup)throw new Error("技能备份目录不可用");
+    if(!await absent(previous))throw new Error("请先回滚或清理原备份，再保存下一版");
+    await rename(target,previous);
+    try{await rename(folder,target);}
+    catch(error){await rename(previous,target);throw error;}
+  }
   list(){return this.serialize(async()=>{
     const roots=await this.roots();
     const result:{name:string;enabled:boolean;recoveryRequired?:boolean}[]=[];
@@ -65,31 +185,10 @@ export class SkillLibrary {
     const target=path.join(roots.disabled,name);
     if(!await absent(target)||!await absent(path.join(roots.enabled,name)))throw new Error("Skill already exists");
     const staging=await mkdtemp(path.join(roots.root,".install-"));
-    let bytes=0,count=0;
-    async function copy(from:string,to:string){
-      for(const entry of await readdir(from,{withFileTypes:true})){
-        if(++count>MAX_FILES)throw new Error("Skill package too large");
-        if(/[<>:"|?*\\]/.test(entry.name)||/[. ]$/.test(entry.name)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(entry.name))throw new Error("Unsafe file name");
-        if(entry.name.startsWith(".") || (from!==src && entry.name.toLowerCase()==="skill.md"))throw new Error("Hidden files and nested skill manifests forbidden");
-        const input=path.join(from,entry.name),output=path.join(to,entry.name);
-        const st=await lstat(input);
-        if(st.isSymbolicLink())throw new Error("Skill links forbidden");
-        if(st.isDirectory()){if(await directory(input)!==input)throw new Error("Unsafe directory");await mkdir(output);await copy(input,output);}
-        else if(st.isFile()){
-          if(bytes+st.size>MAX_BYTES)throw new Error("Skill package too large");
-          const data=await readFile(input);bytes+=data.length;
-          if(bytes>MAX_BYTES)throw new Error("Skill package too large");
-          await writeFile(output,data,{flag:"wx"});
-        }else throw new Error("Unsupported skill file");
-      }
-    }
     try{
-      await copy(src,staging);
+      await copySkillFiles(src,staging);
       const manifest=await readFile(path.join(staging,"SKILL.md"),"utf8");
-      const header=manifest.replace(/^\uFEFF/,"").replace(/\r\n/g,"\n").match(/^---\n([\s\S]*?)\n---(?:\n|$)/)?.[1];
-      if(!header||header.split("\n").filter(line=>/^name\s*:/.test(line)).length!==1||
-         !header.split("\n").some(line=>line.trim()==="name: "+name)||
-         !/^description:\s*\S.+$/m.test(header))throw new Error("Invalid skill metadata");
+      validateManifest(name,manifest);
       await rename(staging,target);
     }finally{await rm(staging,{recursive:true,force:true});}
   });}
@@ -136,18 +235,11 @@ export class SkillLibrary {
       const target=path.join(roots.disabled,name);
       if(!await absent(path.join(roots.enabled,name)))throw new Error("Disable skill before updating");
       await directory(target);
-      const backup=path.join(roots.root,"backups");
-      await mkdir(backup,{recursive:true});
-      if(await directory(backup)!==backup)throw new Error("Unsafe backup directory");
-      const previous=path.join(backup,name);
-      if(!await absent(previous))throw new Error("Rollback or discard existing backup before updating");
       const stage=await mkdtemp(path.join(roots.root,".update-"));
       try{
         const candidate=new SkillLibrary(stage);
         await candidate.install(name,source);
-        await rename(target,previous);
-        try{await rename(path.join(stage,"disabled",name),target);}
-        catch(error){await rename(previous,target);throw error;}
+        await this.replaceDisabled(roots,target,path.join(stage,"disabled",name),name);
       }finally{await rm(stage,{recursive:true,force:true});}
     });
   }

@@ -1,8 +1,16 @@
 import {useEffect,useState} from "react";
+import Markdown from "react-markdown";
 type Skill={name:string;enabled:boolean;recoveryRequired?:boolean};
-export function SkillsSettingsSection({running}:{running:boolean}){
+type WorkflowForm={schema_version:1;origin:string;login:{page:string;username:string;password:string;submit:string;success:string};
+  version:string;checksum:string;download:string};
+type Editor={name:string;manifest:string;edit:boolean;workflow?:WorkflowForm};
+const emptyWebsite=():WorkflowForm=>({schema_version:1,origin:"",login:{page:"/login",username:"",password:"",submit:"",success:""},
+  version:"",checksum:"",download:""});
+export function SkillsSettingsSection({running,onAddTask,initialDraft}:{running:boolean;onAddTask?:(name:string,scope:string)=>void;
+  initialDraft?:{name:string;manifest:string}}){
   const [skills,setSkills]=useState<Skill[]>([]);
   const [name,setName]=useState("");
+  const [copy,setCopy]=useState<{source:string;name:string}>();
   const [builtins,setBuiltins]=useState<string[]>([]);
   useEffect(()=>{void window.localAgent.listBuiltinSkills().then(setBuiltins).catch(e=>setError(String(e)));},[]);
   const [scope,setScope]=useState("global");
@@ -11,6 +19,8 @@ export function SkillsSettingsSection({running}:{running:boolean}){
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [audit,setAudit]=useState("");
+  const [editor,setEditor]=useState<Editor|null>(initialDraft?{...initialDraft,edit:false}:null);
+  const [preview,setPreview]=useState(false);
   async function refresh(){setSkills(await window.localAgent.listSkills(scope));}
   useEffect(()=>{void refresh().catch(e=>setError(String(e)));},[scope]);
   async function act(fn:()=>Promise<unknown>){
@@ -21,7 +31,39 @@ export function SkillsSettingsSection({running}:{running:boolean}){
   return <div className="settings-section">
     <h2>Skills 技能管理</h2>
     <p>安装包含 SKILL.md 的本地目录。新技能默认禁用；请审查其内容后启用。启用技能供正式 OpenCode 任务使用，技能加载仍需权限审批。</p>
-    <label>范围 <select value={scope} disabled={locked} onChange={e=>{setSkills([]);setAudit("");setScope(e.target.value);}}><option value="global">全局</option><option value="project">当前工程</option></select></label>
+    <label>范围 <select value={scope} disabled={locked} onChange={e=>{setSkills([]);setAudit("");setCopy(undefined);if(editor?.edit)setEditor(null);setScope(e.target.value);}}><option value="global">全局</option><option value="project">当前工程</option></select></label>
+    <button disabled={locked} onClick={()=>{setPreview(false);setEditor({name:"",manifest:"---\nname: \ndescription: \n---\n\n## 操作说明\n",edit:false});}}>创建技能</button>
+    {editor&&<section aria-label="技能编辑器">
+      <label>技能标识<input disabled={locked||editor.edit} placeholder="example-skill" value={editor.name}
+        onChange={event=>{
+          const name=event.target.value;
+          setEditor({...editor,name,manifest:editor.manifest.replace(/^name:.*$/m,"name: "+name)});
+        }}/></label>
+      <label>SKILL.md<textarea rows={12} disabled={locked} value={editor.manifest}
+        onChange={event=>setEditor({...editor,manifest:event.target.value})}/></label>
+      <details><summary>网站工作流</summary>
+        {!editor.workflow?<button onClick={()=>setEditor({...editor,workflow:emptyWebsite()})}>配置网站工作流</button>:<>
+          <div className="scheduler-form">
+            {Object.entries({origin:"站点 Origin",version:"版本元素",checksum:"SHA256 元素",download:"下载链接元素"}).map(([key,label])=>
+              <label key={key}>{label}<input value={editor.workflow?.[key as "origin"|"version"|"checksum"|"download"]}
+                onChange={event=>setEditor({...editor,workflow:{...editor.workflow!,[key]:event.target.value}})}/></label>)}
+            {Object.entries({page:"登录路径",username:"用户名元素",password:"密码元素",submit:"登录按钮",success:"成功标记"}).map(([key,label])=>
+              <label key={key}>{label}<input value={editor.workflow?.login[key as keyof WorkflowForm["login"]]}
+                onChange={event=>setEditor({...editor,workflow:{...editor.workflow!,login:{...editor.workflow!.login,[key]:event.target.value}}})}/></label>)}
+          </div>
+        </>}
+      </details>
+      <div className="scheduler-row">
+        <button disabled={locked||!editor.name} onClick={()=>void act(async()=>{
+          await window.localAgent.editSkill(editor,scope);setEditor(null);
+        })}>保存技能</button>
+        <button onClick={()=>setPreview(!preview)}>{preview?"关闭预览":"预览 Markdown"}</button>
+        <button disabled={locked} onClick={()=>setEditor(null)}>取消编辑</button>
+      </div>
+      {preview&&<div className="message-content"><Markdown skipHtml components={{img:()=>null,a:({children})=><span>{children}</span>}}>
+        {editor.manifest.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/,"")}
+      </Markdown></div>}
+    </section>}
     <label>技能名称 <input value={name} onChange={e=>setName(e.target.value)} disabled={locked} placeholder="python-development"/></label>
     <button disabled={locked||!name.trim()} onClick={()=>void act(()=>window.localAgent.installSkill(name.trim(),scope))}>安装本地技能</button>
     <button disabled={locked||!name.trim()} onClick={()=>void act(()=>window.localAgent.installSkillZip(name.trim(),scope))}>安装 ZIP</button>
@@ -33,12 +75,28 @@ export function SkillsSettingsSection({running}:{running:boolean}){
     {builtins.map(item=><button key={item} disabled={locked||skills.some(s=>s.name===item)} onClick={()=>void act(()=>window.localAgent.installBuiltinSkill(item,scope))}>{item}</button>)}
     {audit&&<pre>{audit}</pre>}
     {error&&<p role="alert">{error}</p>}
+    {copy&&<div className="scheduler-row"><label>副本名称 <input value={copy.name} onChange={event=>setCopy({...copy,name:event.target.value})}/></label>
+      <button disabled={locked||!copy.name.trim()} onClick={()=>void act(async()=>{
+        await window.localAgent.copySkill(copy.source,copy.name.trim(),scope);setCopy(undefined);
+      })}>保存副本</button><button disabled={busy} onClick={()=>setCopy(undefined)}>取消复制</button></div>}
     {skills.length===0&&<p>暂无受管理技能。</p>}
     {skills.map(skill=><div key={skill.name+String(skill.enabled)}>
       <strong>{skill.name}</strong> — {skill.recoveryRequired?"待恢复":skill.enabled?"已启用":"已禁用"}
       {skill.recoveryRequired?<button disabled={locked} onClick={()=>void act(()=>window.localAgent.rollbackSkill(skill.name,scope))}>从备份恢复</button>:<>
       <button disabled={busy} onClick={()=>void act(async()=>{const a=await window.localAgent.auditSkill(skill.name,scope);setAudit(skill.name+"：检查 "+a.files+" 项\u3002"+(a.issues.length?a.issues.map(i=>i.file+": "+i.risk).join("\n"):"未发现规则匹配风险（不代表安全）"));})}>安全审计</button>
       <button disabled={locked} onClick={()=>void act(()=>window.localAgent.enableSkill(skill.name,!skill.enabled,scope))}>{skill.enabled?"禁用":"启用"}</button>
+      <button disabled={locked||skill.enabled} onClick={()=>void act(async()=>{
+        const saved=await window.localAgent.readSkill(skill.name,scope);
+        setPreview(false);setEditor({name:skill.name,manifest:saved.manifest,edit:true,workflow:saved.workflow as WorkflowForm|undefined});
+      })}>编辑 SKILL.md</button>
+      {onAddTask&&skill.enabled&&<button disabled={locked} onClick={()=>void act(async()=>{
+        const saved=await window.localAgent.readSkill(skill.name,scope);
+        if(!saved.workflow)throw new Error("请先配置可定时执行的工作流");
+        onAddTask(skill.name,scope);
+      })}>添加到任务中心</button>}
+      <button disabled={busy} onClick={()=>void act(()=>window.localAgent.openSkillFolder(skill.name,scope))}>打开技能目录</button>
+      <button disabled={locked} onClick={()=>setCopy({source:skill.name,name:skill.name+"-copy"})}>复制技能</button>
+      <button disabled={locked} onClick={()=>void act(()=>window.localAgent.exportSkill(skill.name,scope))}>导出技能目录</button>
       <button disabled={locked||skill.enabled} onClick={()=>void act(()=>window.localAgent.updateSkill(skill.name,scope))}>更新</button>
       <button disabled={locked||skill.enabled} onClick={()=>void act(()=>window.localAgent.discardSkillBackup(skill.name,scope))}>清理备份</button>
       <button disabled={locked||skill.enabled} onClick={()=>void act(()=>window.localAgent.rollbackSkill(skill.name,scope))}>回滚</button>

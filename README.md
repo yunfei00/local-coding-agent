@@ -6,7 +6,7 @@
 
 从 [GitHub Releases](https://github.com/yunfei00/local-coding-agent/releases/latest) 下载正式 Windows x64 Setup 或 Portable，并按 `SHA256SUMS.txt` 校验。应用本身随包携带 Python 数据服务和 OpenCode。项目所需的 Git、Python、Node.js 或 uv 按实际工程配置。
 
-源码版本为 v2.4.0。[发布说明](docs/releases/v2.4.0.md) · [验收记录](docs/validation/v2.4.0-acceptance-report.md)
+正式版为 v2.4.0。本分支验证 v2.5.0 候选功能。[正式版发布说明](docs/releases/v2.4.0.md) · [候选验收记录](docs/validation/v2.5.0-acceptance-report.md)
 
 打开应用后，在左侧添加现有工程或创建工程，在 Settings 选择模型连接，然后从输入框开始聊天。升级时退出旧版，保留应用数据、模型配置和历史。后端启动异常时，可在输入区复制诊断、打开日志目录或重试数据服务。
 

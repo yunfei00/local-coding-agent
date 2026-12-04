@@ -2,7 +2,7 @@ import type {NativeMcpConfig} from "./openCodeMcpConfig";
 import {MAX_IMAGE_BYTES,MAX_SIDE} from "./visionInput";
 type Connection = { connection_id: string; display_name: string; provider_type: "ollama" | "openai_compatible"; base_url: string; credential_reference: string | null; enabled: boolean };
 type ModelProfile = { model_profile_id: string; connection_id: string; model_id: string; display_name: string; context_window?: number | null; max_output_tokens?: number | null; temperature?: number | null; tool_mode?: string; supports_vision?: boolean };
-type ModelCatalog = { connections: Connection[]; profiles: ModelProfile[] };
+export type ModelCatalog = { connections: Connection[]; profiles: ModelProfile[] };
 type TaskConfig = { roles?: Record<string, { model_profile_id?: string | null }>; budget?: Record<string, number | null> };
 
 export type OpenCodeProviderConfig = {
@@ -152,7 +152,8 @@ export function selectOpenCodeProfile(catalog: ModelCatalog, selection: string |
 export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConfig, credentials: Record<string, string>,
   profileId: string, globalUsage: {api_calls?:number; reserved_tokens?:number} = {},
   reserveOnline?: (inputBytes:number,maxOutput:number)=>Promise<void>,
-  skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: {minImages:number}, request?:typeof fetch) {
+  skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: {minImages:number}, request?:typeof fetch,
+  analysis?:{reserve:(inputBytes:number,maxOutput:number)=>Promise<void>}) {
   const spec = buildOpenCodeConfig({catalog, config, credentials, selectedProfileId:profileId,skillDirectories,mcp});
   const profile = catalog.profiles.find(item => item.model_profile_id === profileId)!;
   const connection = catalog.connections.find(item => item.connection_id === profile.connection_id)!;
@@ -176,17 +177,24 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   if (online && !reserveOnline) throw new Error("在线模型需要持久化预算服务");
   // Explicit source-run opt-in for a provider account with a hard free-quota stop.
   // Never infer free billing from the model name alone.
-  const providerQuotaOnly = online && profile.model_id === "qwen4-max" && process.env.LCA_QWEN4_MAX_PROVIDER_QUOTA_ONLY === "1";
+  const providerQuotaOnly = !analysis && online && profile.model_id === "qwen4-max" && process.env.LCA_QWEN4_MAX_PROVIDER_QUOTA_ONLY === "1";
   const requests = online && !providerQuotaOnly ? Math.min(budget.api_calls ?? 0, (budget.global_api_calls ?? 0) - (globalUsage.api_calls ?? 0), 32) : 32;
   const reserveTokens = providerQuotaOnly ? undefined : online ? Math.min(budget.api_tokens ?? 0, (budget.global_api_tokens ?? 0) - (globalUsage.reserved_tokens ?? 0)) : 2_000_000;
   if (requests < 1 || (reserveTokens !== undefined && reserveTokens <= maxOutput)) throw new Error("BUDGET_EXHAUSTED：执行预算耗尽");
   const durationMs = Math.min((budget.task_seconds ?? 600) * 1000, 600_000);
+  // Bounded read-only work needs visible output within the cap. Ollama's Gemma 4
+  // supports an explicit off mode without changing interactive profile settings.
+  const disableThinking=connection.provider_type==="ollama"&&
+    (profile.model_id==="qwen3:4b"||Boolean(analysis)&&/^gemma4(?::|$)/i.test(profile.model_id));
   const gateway = await startCompatibleGateway(profile.model_id, {baseUrl:provider.settings.baseURL, apiKey:provider.settings.apiKey}, {
     requests, reserveTokens, inputBytes:vision ? 18*1024*1024 : 2_000_000, maxOutput, durationMs, vision, request,
     requestMs:Math.min((budget.request_seconds ?? 120) * 1000,durationMs),
     temperature: profile.temperature ?? undefined, allowTools: profile.tool_mode !== "none",
-    reasoningEffort: connection.provider_type === "ollama" && profile.model_id === "qwen3:4b" ? "none" : undefined,
-    reserve:online && !providerQuotaOnly ? reserveOnline : undefined,
+    reasoningEffort:disableThinking?"none":undefined,
+    reserve:analysis?async(inputBytes,maxOutput)=>{
+      await analysis.reserve(inputBytes,maxOutput);
+      if(online)await reserveOnline!(inputBytes,maxOutput);
+    }:online && !providerQuotaOnly ? reserveOnline : undefined,
   });
   provider.settings = {baseURL:`http://127.0.0.1:${gateway.port}/v1`,apiKey:gateway.token};
   return {configContent:JSON.stringify(spec), model:{providerID,id:profile.model_id}, durationMs, close:gateway.close, usage:gateway.usage, online,

@@ -84,12 +84,14 @@ async def managed_workspace(service, task, project):
     return view
 
 
-def reserve_online_request(service, thread_id, payload):
+def reserve_online_request(service, thread_id, payload, *, background_owner=None):
     """Persist a conservative online reservation before the gateway dispatches."""
     runtime = service.runtime
     saved = service.settings()["budget"]
     task_id = payload.get("task_id")
-    if task_id:
+    if background_owner:
+        owner, limits, global_limits = background_owner, saved, saved
+    elif task_id:
         task = runtime.get(task_id)
         if task["thread_id"] != thread_id or task.get("engine") != "opencode" or task["status"] != "executing":
             raise ValueError("Online reservation requires an active owned task")
