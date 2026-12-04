@@ -133,9 +133,9 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
       <section className="scheduler-row">
         <button disabled={busy} onClick={()=>edit(blank())}>添加提醒</button>
         <button disabled={busy} onClick={()=>edit({...blank(),kind:"program",options:blankProgram()})}>添加本地任务</button>
-        <button disabled={busy} onClick={()=>edit({...blank(),kind:"smart"})}>添加 AI 任务</button>
+        <button disabled={busy} onClick={()=>edit({...blank(),kind:"smart",timeout:0})}>添加 AI 任务</button>
         <button disabled={busy} onClick={()=>edit({...blank(),kind:"smart",title:"网站 Skill 任务",body:"执行已授权的网站工作流",
-          timeout:900,options:{...blankProgram(),workflow:blankWorkflow()}})}>添加 Skill 任务</button>
+          timeout:0,options:{...blankProgram(),workflow:blankWorkflow()}})}>添加 Skill 任务</button>
       </section>
       <section className="scheduler-row">
         <button disabled={busy} onClick={()=>void act("paused",{value:!data.paused})}>{data.paused?"恢复调度":"暂停调度"}</button>
@@ -148,7 +148,7 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
         <div className="scheduler-row">
           <button onClick={()=>edit({...blank(),title:"工作日考勤提醒",body:"查看今日考勤记录。",rule:{type:"weekdays",time:"09:00"}})}>考勤提醒</button>
           <button onClick={()=>edit({...blank(),title:"下班前登记提醒",body:"如有加班，检查是否需要登记。",rule:{type:"weekdays",time:"17:30"}})}>登记提醒</button>
-          <button onClick={()=>edit({...blank(),kind:"smart",title:"每日项目进展",body:"读取进展文件并核验标记。"})}>只读项目检查</button>
+          <button onClick={()=>edit({...blank(),kind:"smart",timeout:0,title:"每日项目进展",body:"读取进展文件并核验标记。"})}>只读项目检查</button>
         </div>
         <label>描述<input value={natural} onChange={e=>setNatural(e.target.value)} placeholder="例如：每天 09:00 提醒我看进展" /></label>
         <label>草稿模型<select value={draftProfile} onChange={e=>setDraftProfile(e.target.value)}><option value="">仅解析固定提醒格式</option>{data.profiles.map(profile=><option key={profile.id} value={profile.id}>{profile.label}</option>)}</select></label>
@@ -159,7 +159,8 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
         {!workflow&&<label>类型<select value={draft.kind} onChange={e=>{
           const kind=e.target.value;
           set("kind",kind);
-          if(kind!=="program"&&(draft.timeout===0||draft.timeout>900))set("timeout",240);
+          if(kind==="smart")set("timeout",0);
+          else if(kind==="reminder"&&(draft.timeout===0||draft.timeout>900))set("timeout",240);
         }}><option value="reminder">本地提醒</option><option value="program">本地程序</option><option value="smart">AI 智能任务</option></select></label>}
         {draft.kind!=="program"&&!workflow&&<label className="scheduler-wide">内容<textarea required value={draft.body} onChange={e=>set("body",e.target.value)} /></label>}
         {draft.kind==="program"&&<>
@@ -329,7 +330,7 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
         {["daily","weekly","weekdays"].includes(draft.rule.type)&&<label className="scheduler-wide">排除日期（逗号分隔）<input key={draft.id??draft.title} defaultValue={(draft.rule.exclude??[]).join(", ")} onChange={e=>set("rule",{...draft.rule,exclude:e.target.value.split(",").map(s=>s.trim()).filter(Boolean)})}/></label>}
         <label>错过执行<select value={draft.missed} onChange={e=>set("missed",e.target.value)}><option value="skip">跳过</option><option value="coalesce">合并补一次</option></select></label>
         <label>超时（秒）<input type="number" min="5" max={draft.kind==="program"?86400:900} disabled={draft.timeout===0} required value={draft.timeout||""} onChange={e=>set("timeout",e.target.valueAsNumber)}/></label>
-        {draft.kind==="program"&&<label><input type="checkbox" checked={draft.timeout===0} onChange={e=>set("timeout",e.target.checked?0:240)}/>不限运行时间，授权后可手动取消</label>}
+        {draft.kind!=="reminder"&&<label><input type="checkbox" checked={draft.timeout===0} onChange={e=>set("timeout",e.target.checked?0:240)}/>不限运行时间，授权后可手动取消</label>}
         <label>安全重试次数<input type="number" min="0" max="3" required value={draft.retries} onChange={e=>set("retries",e.target.valueAsNumber)}/></label>
         {draft.kind!=="reminder"&&<>
           <label>重叠执行<select value={program.overlap??"skip"} onChange={e=>setProgram("overlap",e.target.value as "skip"|"coalesce")}>

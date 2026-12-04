@@ -16,6 +16,31 @@ const send=(gateway:{port:number;token:string},content="fixture")=>fetch(`http:/
 });
 const chunk=(delta:unknown)=>"data: "+JSON.stringify({choices:[{delta}]})+"\n\n";
 
+it("keeps provider-default thinking unless a compatible profile explicitly configures it",async()=>{
+  const observed:unknown[]=[];
+  for(const setting of [undefined,"auto","on","off"] as const){
+    const catalog:ModelCatalog={
+      connections:[{connection_id:"local",display_name:"Fixture",provider_type:"ollama",
+        base_url:"http://127.0.0.1:1",credential_reference:null,enabled:true}],
+      profiles:[{model_profile_id:"local",connection_id:"local",model_id:model,display_name:model,
+        max_output_tokens:4096,ollama_thinking:setting}],
+    };
+    const gateway=await startOpenCodeModel(catalog,{},{},"local",undefined,undefined,[],undefined,undefined,
+      async(_url,request)=>{
+        const body=JSON.parse(String(request?.body));
+        observed.push([body.reasoning_effort,body.max_tokens]);
+        return new Response("{}");
+      },{reserve:async()=>{}});
+    try{
+      const config=JSON.parse(gateway.configContent).providers.local.settings;
+      const response=await send({port:Number(new URL(config.baseURL).port),token:config.apiKey});
+      expect(response.ok).toBe(true);
+      await response.text();
+    }finally{await gateway.close();}
+  }
+  expect(observed).toEqual([[undefined,4096],[undefined,4096],["high",4096],["none",4096]]);
+});
+
 it("uses the production local policy beyond the former request, token estimate and turn limits",async()=>{
   const upstream=await listen(response=>response.end("{}"));
   const catalog:ModelCatalog={connections:[{connection_id:"local",display_name:"Local fixture",provider_type:"ollama",base_url:upstream.url,credential_reference:null,enabled:true}],

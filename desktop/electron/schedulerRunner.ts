@@ -6,7 +6,8 @@ export type ScheduledRun = {
     notify_success?:boolean;notify_failure?:boolean;workflow?:unknown;trial?:boolean};
 };
 export type ScheduledResult = {state:"succeeded"|"failed"|"partial"|"waiting_approval"|"interrupted"; code?:string; result?:string; model?:string; retryable?:boolean;
-  details?:{model_requests:number;reserved_requests?:number;attempts?:unknown[];output_file?:string;cwd?:string}};
+  details?:{model_requests:number;reserved_requests?:number;attempts?:unknown[];output_file?:string;cwd?:string;
+    reported_token_usage?:{requests:number;input:number;output:number;total:number}}};
 
 /** The data-service lock owns a profile; only it can atomically claim from SQLite. */
 export class SchedulerRunner {
@@ -66,7 +67,7 @@ export class SchedulerRunner {
       finally {this.active.delete(task.run_id);}
       return;
     }
-    const deadline=setTimeout(()=>controller.abort("TIMEOUT"),task.timeout*1000);
+    const deadline=task.timeout>0?setTimeout(()=>controller.abort("TIMEOUT"),task.timeout*1000):undefined;
     let result:ScheduledResult;
     try {result=await this.io.execute(task,controller.signal);}
     catch {result={state:"failed",code:"EXECUTION_FAILED"};}

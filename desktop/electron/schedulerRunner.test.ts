@@ -73,3 +73,31 @@ test("timeout aborts the operation and retries only the final database write on 
       details:{model_requests:2,attempts:[{id:"primary",status:"failed",reason:"connection"}]}}));
   } finally {await runner.stop();}
 });
+
+test("an unbounded schedule stays active until the user stops it",async()=>{
+  vi.useFakeTimers();
+  let claimed=false;
+  let executionSignal:AbortSignal|undefined;
+  const finish=vi.fn();
+  const runner=new SchedulerRunner({
+    ready:()=>true,smartAvailable:()=>true,reportError:()=>{},
+    request:async(operation,payload)=>{
+      if(operation==="claim"&&!claimed){claimed=true;return {run:{...job,timeout:0}};}
+      if(operation==="finish")finish(payload);
+      return {active:true};
+    },
+    execute:async(_job,signal)=>{
+      executionSignal=signal;
+      await new Promise<void>(resolve=>signal.addEventListener("abort",()=>resolve(),{once:true}));
+      return {state:"interrupted"};
+    },
+  });
+  try{
+    await runner.tick();
+    await vi.advanceTimersByTimeAsync(60*60_000);
+    expect(executionSignal?.aborted).toBe(false);
+    expect(finish).not.toHaveBeenCalled();
+  }finally{await runner.stop();}
+  expect(executionSignal?.aborted).toBe(true);
+  expect(finish).toHaveBeenCalledWith({id:job.run_id,state:"interrupted",code:"APP_QUIT"});
+});

@@ -362,7 +362,7 @@ class TaskSchedulerStore:
         rule = validate_rule(data.get("rule"))
         missed, retries, timeout = (data.get(key) for key in ("missed", "retries", "timeout"))
         valid_timeout = type(timeout) is int and (
-            (kind == "program" and timeout == 0) or 5 <= timeout <= (86400 if kind == "program" else 900)
+            (kind in ("program", "smart") and timeout == 0) or 5 <= timeout <= (86400 if kind == "program" else 900)
         )
         if missed not in ("skip", "coalesce") or type(retries) is not int or not 0 <= retries <= 3 or not valid_timeout:
             raise ValueError("无效错过、重试或超时设置")

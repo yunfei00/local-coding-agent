@@ -130,7 +130,7 @@ class SchedulerQueueTests(unittest.TestCase):
         program = self.scheduler.save({**base,"kind":"program","title":"program","body":"Convert the file","options":{
             "runtime":"python","program":script.name,"cwd":".","executable":sys.executable,
         }}, authorize=True)
-        task = self.scheduler.save({**base,"kind":"smart","title":"website","body":"Analyze","profile_id":"local",
+        task = self.scheduler.save({**base,"kind":"smart","title":"website","body":"Analyze","profile_id":"local","timeout":0,
             "options":{"report_dir":"out","workflow":{
                 "skill":"release-notes","scope":"global","digest":"a"*64,"credential_id":"a"*36,
                 "credential_revision":1,"profile_digest":"b"*64,"policy":{},
@@ -138,7 +138,9 @@ class SchedulerQueueTests(unittest.TestCase):
                          for step in ("convert","uncertain")],
             }}}, authorize=True)
         run = self.scheduler.run_now(task["id"])
-        self.assertEqual(self.scheduler.claim(smart_available=False)["run_id"], run)
+        claimed = self.scheduler.claim(smart_available=False)
+        self.assertEqual(claimed["run_id"], run)
+        self.assertEqual(claimed["timeout"], 0)
         digest = hashlib.sha256(b"verified-input").hexdigest()
         out = self.root / "out"
         out.mkdir()

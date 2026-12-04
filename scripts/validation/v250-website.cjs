@@ -24,6 +24,8 @@ const skillMock=process.argv.includes("--skill-mock");
 const parameters=process.argv.includes("--parameters");
 const steps=process.argv.includes("--steps");
 const slowLogin=process.argv.includes("--slow-login");
+const unbounded=process.argv.includes("--unbounded");
+assert(!unbounded||live&&liveFallback&&steps,"--unbounded is for the single live mixed-workflow validation");
 const sessionReuse=process.argv.includes("--session-reuse");
 const executable=process.argv.find(arg=>arg.startsWith("--exe="))?.slice(6);
 const report={status:"FAIL",live:live||skillOnly,modelRequests:0,checks:[]};
@@ -165,7 +167,7 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   },{skill,origin:site.origin,schema});
   assert((await scheduler("workflow_choices",{project_id:projectId})).skills.some(item=>item.name===skill&&item.scope==="project"));
   const draft={kind:"smart",title:"测试网站报告",body:"Analyze approved data",project_id:projectId,
-    zone:"UTC",rule:{type:"once",at:Date.now()+(tray?90000:86400000)},enabled:true,timeout:live?420:85,retries:0,missed:"skip",options:{report_dir:"reports",
+    zone:"UTC",rule:{type:"once",at:Date.now()+(tray?90000:86400000)},enabled:true,timeout:unbounded?0:live?420:85,retries:0,missed:"skip",options:{report_dir:"reports",
       workflow:{skill,scope:"project",credential_id:credential.id,parameters:inputs,policy:{mode:live&&!liveFallback?"fixed":"priority",profiles,requests:live?(liveFallback?3:2):4,tokens:50000,seconds:live?360:60,
         allowOnline:false,allowCharges:false}}}};
   await page.getByRole("button",{name:"Close",exact:true}).click();
@@ -209,16 +211,20 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   const local=new Date(tomorrow.getTime()-tomorrow.getTimezoneOffset()*60000).toISOString().slice(0,16);
   await center.getByLabel("开始时间（本地）",{exact:true}).fill(local);
   await center.getByText("调度高级设置",{exact:true}).click();
-  await center.getByLabel("超时（秒）",{exact:true}).fill(String(draft.timeout));
+  if(!unbounded){
+    await center.getByRole("checkbox",{name:"不限运行时间，授权后可手动取消"}).uncheck();
+    await center.getByLabel("超时（秒）",{exact:true}).fill(String(draft.timeout));
+  }
   await center.getByRole("button",{name:"授权并保存",exact:true}).click();
   await center.getByText(draft.title,{exact:true}).waitFor();
   const task=(await scheduler("list")).tasks.find(item=>item.title===draft.title);
   assert(task?.authorized);
+  assert.equal(task.timeout,draft.timeout);
   assert.deepEqual(task.options.workflow.policy.profiles,profiles);
   if(parameters)assert.deepEqual(task.options.workflow.parameters,inputs);
   report.checks.push("workflow_task_saved_via_desktop_form");
   async function terminal(id){
-    for(let attempt=0;attempt<(live?870:200);attempt++){
+    for(let attempt=0;attempt<(unbounded?1800:live?870:200);attempt++){
       const run=(await scheduler("list")).runs.find(item=>item.id===id);
       if(run&&!['queued','running','retry_wait'].includes(run.state))return run;
       await wait(500);
