@@ -107,6 +107,12 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
         <small>这是单次响应的输出上限，与 Task 累计 Token 预算不同。过小可能截断工具参数或最终报告；请按模型实际能力配置。</small>
         {profileConnection?.provider_type === 'openai_compatible' ? <button onClick={() => editProfile(codingOutputProfile(profile))}>Use coding output limit</button> : null}
         <label className="settings-field">Temperature<input aria-label="Profile temperature" type="number" step="0.1" value={profile.temperature ?? ""} onChange={e => editProfile({temperature:e.target.value ? Number(e.target.value) : null})} /></label>
+        {profileConnection?.provider_type==="ollama"&&<label className="settings-field">思考模式
+          <select value={profile.ollama_thinking??"auto"} onChange={e=>editProfile({ollama_thinking:e.currentTarget.value as ModelProfile["ollama_thinking"]})}>
+            <option value="auto">自动</option><option value="on">开启</option><option value="off">关闭</option>
+          </select>
+          <small>仅在确认模型支持 Ollama 的 reasoning_effort 参数后设置开启或关闭。自动使用提供商默认行为。</small>
+        </label>}
         <label className="settings-field">Tool compatibility<select value={profile.tool_mode ?? "auto"} onChange={e => editProfile({tool_mode:e.target.value})}><option value="auto">Auto</option><option value="native">Native tools</option><option value="json">JSON compatibility</option></select></label>
         <label className="settings-field"><span>Vision image input</span><input aria-label="Profile supports vision" type="checkbox" checked={profile.supports_vision ?? false} onChange={e => editProfile({supports_vision:e.target.checked})} /><small>仅为支持图像的模型启用。截图默认保存在本机；每次授权发送截图时，在线模型服务可能收到图像。</small></label>
         {(["input_price", "output_price"] as const).map(k => <label className="settings-field" key={k}>{k} per million tokens<input aria-label={"Profile " + k} type="number" step="0.01" value={profile.pricing?.[k] ?? ""} onChange={e => editProfile({pricing:{...profile.pricing, [k]:e.target.value ? Number(e.target.value) : undefined}})} /></label>)}

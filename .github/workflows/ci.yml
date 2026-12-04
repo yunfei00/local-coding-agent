@@ -172,9 +172,33 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/validation/v250-website.cjs --workflow
 
-      - name: Windows v2.5 conversation to native skill
+      - name: Windows conversation to native Skill with parameter trial
         if: runner.os == 'Windows'
-        run: node scripts/validation/v250-website.cjs --skill-mock
+        run: node scripts/validation/v250-website.cjs --skill-mock --native-parameters
+
+      - name: Windows v2.5.1 real Chromium download button and streaming verification
+        if: runner.os == 'Windows'
+        run: node scripts/validation/v251-download.cjs --resume
+
+      - name: Windows v2.5.1 typed Skill parameters and protected website sessions
+        if: runner.os == 'Windows'
+        run: node scripts/validation/v250-website.cjs --workflow --parameters --session-reuse
+
+      - name: Windows website workflow program and MCP steps
+        if: runner.os == 'Windows'
+        run: node scripts/validation/v250-website.cjs --workflow --parameters --steps
+
+      - name: Windows native OpenCode context compaction and continuation
+        if: runner.os == 'Windows'
+        run: node scripts/validation/v251-compaction.cjs --overflow
+
+      - name: Windows online unlimited settings consent and revocation
+        if: runner.os == 'Windows'
+        run: node scripts/validation/opencode/desktop-live.cjs --mock --online-approvals
+
+      - name: Windows authorized cross-origin website sign-in
+        if: runner.os == 'Windows'
+        run: node scripts/validation/v251-cross-login.cjs
 
       - name: Windows v2.5 project proxy inheritance and revocation
         if: runner.os == 'Windows'
@@ -248,6 +272,10 @@ jobs:
             validation-reports/v250-opencode-proxy-scope.json
             validation-reports/v250-website-*/report.json
             validation-reports/v250-model-transfer-*/report.json
+            validation-reports/v251-download-*/report.json
+            validation-reports/v251-compaction-*/report.json
+            validation-reports/v251-online-approvals.json
+            validation-reports/v251-cross-login-*/report.json
           if-no-files-found: ignore
 
       - name: Retain native MCP integration evidence

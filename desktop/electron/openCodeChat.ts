@@ -18,7 +18,6 @@ export class OpenCodeChat {
     const controller=new AbortController();
     const abort=()=>controller.abort();
     signal.addEventListener("abort",abort,{once:true});
-    const timer=setTimeout(abort,480000);
     const route="/api/session/"+id;
     let admitted=false;
     let hasText=false;
@@ -69,7 +68,7 @@ export class OpenCodeChat {
       }
       throw error;
     }finally{
-      clearTimeout(timer);signal.removeEventListener("abort",abort);controller.abort();this.active=false;
+      signal.removeEventListener("abort",abort);controller.abort();this.active=false;
     }
   }
 }

@@ -20,10 +20,17 @@ if (online !== undefined && !["kimi-k3.1-pro","qwen4-max","gemma4:31b","qwen3-co
   throw new Error("Select an explicitly authorized saved online model");
 }
 const mock = process.argv.includes("--mock");
+const onlineApprovals=process.argv.includes("--online-approvals");
+assert(!onlineApprovals||mock,"Approval UI must use an isolated model fixture");
+const analysis = process.argv.includes("--large-analysis");
+if(analysis){
+  assert.equal(online,"gemma4:31b");
+  assert.equal(process.env.LCA_TEST_OLLAMA_ORIGIN,"http://127.0.0.1:11435");
+}
 const proxyScope = process.argv.includes("--proxy-scope");
 assert(!proxyScope||mock,"Proxy scope acceptance requires a loopback mock provider");
 const modelLimits = mock && process.argv.includes("--model-limits");
-const model = online ?? (proxyScope ? "proxy-scope-fixture" : modelLimits ? "qwen4-max" : "qwen3:4b");
+const model = online ?? (onlineApprovals?"approval-runner-fixture":proxyScope ? "proxy-scope-fixture" : modelLimits ? "qwen4-max" : "qwen3:4b");
 const probeCommand = 'node -p "\'PROXY_SCOPE_ENV=\' + (process.env.HTTP_PROXY || \'NONE\')"';
 const fixtureProxy = "http://127.0.0.1:9";
 if (online && mock) throw new Error("Choose mock or online");
@@ -60,6 +67,7 @@ let application;
 let onlineProfile;
 let onlineState;
 const usage = new Map();
+let analysisMarkers;
 
 function seedOnlineProfile() {
   const source = path.join(testEnv.APPDATA, "local-coding-agent-desktop");
@@ -85,7 +93,10 @@ connection = dict(connections[profile["connection_id"]])
 if base_override:
     connection["base_url"] = base_override
 base = (connection.get("base_url") or "")
-if connection.get("provider_type") == "openai_compatible":
+if sys.argv[5]=="analysis":
+    assert connection.get("provider_type") == "ollama" and base=="http://127.0.0.1:11435"
+    secret_kind = "none"
+elif connection.get("provider_type") == "openai_compatible":
     if not base.startswith("https://") or not connection.get("credential_reference") or profile.get("tool_mode") == "none":
         print("NOT_RUN")
         sys.exit(0)
@@ -98,7 +109,8 @@ elif connection.get("provider_type") == "ollama":
 else:
     print("NOT_RUN")
     sys.exit(0)
-profile["max_output_tokens"] = min(profile.get("max_output_tokens") or 1024, 1024)
+if sys.argv[5]!="analysis":
+    profile["max_output_tokens"] = min(profile.get("max_output_tokens") or 1024, 1024)
 config = validate_config({"budget": {"api_calls": 8, "global_api_calls": 12, "api_tokens": 2000000, "global_api_tokens": 2000000, "request_seconds": 120, "task_seconds": 600}})
 config["roles"]["executor"]["model_profile_id"] = profile["model_profile_id"]
 with contextlib.closing(SQLiteStore(dest)) as store:
@@ -107,7 +119,8 @@ with contextlib.closing(SQLiteStore(dest)) as store:
     store.set_setting("chat.default_profile_id", profile["model_profile_id"])
 print(profile["model_profile_id"] + " " + secret_kind)
 `;
-  const selected = execFileSync("uv",["run","python","-c",seed,source,path.join(onlineState,"agent"),model,baseOverride],{cwd:root,env:testEnv,encoding:"utf8"}).trim();
+  const selected = execFileSync("uv",["run","--locked","python","-c",seed,source,path.join(onlineState,"agent"),model,baseOverride,analysis?"analysis":""],
+    {cwd:root,env:testEnv,encoding:"utf8"}).trim();
   if (selected === "NOT_RUN") return false;
   const [profile, type] = selected.split(" ");
   assert.match(profile,/^[A-Za-z0-9_-]{1,100}$/);
@@ -148,7 +161,8 @@ async function launch() {
 
 async function main() {
   if (online && !seedOnlineProfile()) return "NOT_RUN";
-  if (mock || liveTask) {
+  if(analysis)analysisMarkers=require("../../../manual-fixtures/v2.5.1-analysis/prepare.cjs").prepare(project);
+  if (mock || liveTask&&!analysis) {
     fs.writeFileSync(path.join(project,"calculator.py"),"def add(a, b):\n    return a - b\n");
     fs.writeFileSync(path.join(project,"test_calculator.py"),"import unittest\nfrom calculator import add\nclass CalculatorTest(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n");
     fs.writeFileSync(path.join(project,".gitignore"),"__pycache__/\n");
@@ -357,6 +371,66 @@ async function main() {
       if (e.type === "task.updated") window.openc.push({type:e.type,task:e.payload?.task});
     });
   },{online:Boolean(online),probeCommand:proxyScope?probeCommand:undefined});
+  if(onlineApprovals){
+    const fixture={connection_id:"approval-fixture",display_name:"Approval fixture",provider_type:"openai_compatible",
+      base_url:"https://provider.example.invalid/v1",credential_reference:null,enabled:true};
+    const profile={model_profile_id:"approval-fixture",connection_id:fixture.connection_id,model_id:"fixture-only",display_name:"Fee approval fixture"};
+    await page.evaluate(async({fixture,profile})=>{
+      const api=window.localAgent;
+      const before=(await api.taskRequest("","task.catalog.get")).payload.catalog;
+      await api.taskRequest("","task.catalog.update",{catalog:{
+        connections:[...before.connections,fixture],profiles:[...before.profiles,profile],
+      }});
+    },{fixture,profile});
+    await page.getByRole("button",{name:"Settings",exact:true}).click();
+    await page.getByRole("button",{name:"Models & Routing",exact:true}).click();
+    const section=page.locator(".settings-section").filter({has:page.getByRole("heading",{name:"Agent 执行策略",exact:true})});
+    await section.getByLabel("累计执行预算").selectOption("unlimited-online");
+    await section.getByRole("button",{name:"保存执行策略"}).click();
+    await section.getByLabel("在线模型",{exact:true}).selectOption(profile.model_profile_id);
+    const approval=section.getByRole("checkbox",{name:"聊天与自主任务"});
+    await application.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:0});});
+    await approval.click();
+    await page.waitForFunction(async id=>!(await window.localAgent.getOnlineExecutionApprovals()).profiles
+      .find(item=>item.id===id)?.scopes.length,profile.model_profile_id);
+    await application.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1});});
+    await approval.click();
+    await page.waitForFunction(async id=>(await window.localAgent.getOnlineExecutionApprovals()).profiles
+      .find(item=>item.id===id)?.scopes.includes("foreground"),profile.model_profile_id);
+    const approved=await page.evaluate(id=>window.localAgent.getOnlineExecutionApprovals()
+      .then(value=>value.profiles.find(item=>item.id===id)?.scopes),profile.model_profile_id);
+    assert.deepEqual(approved,["foreground"]);
+    await approval.click();
+    await page.waitForFunction(async id=>!(await window.localAgent.getOnlineExecutionApprovals()).profiles
+      .find(item=>item.id===id)?.scopes.length,profile.model_profile_id);
+    const revoked=await page.evaluate(id=>window.localAgent.getOnlineExecutionApprovals()
+      .then(value=>value.profiles.find(item=>item.id===id)?.scopes),profile.model_profile_id);
+    assert.deepEqual(revoked,[]);
+    assert.equal(modelRequests,0);
+    checks.push("Explicit consent and revocation through real Settings without any online model requests");
+    return;
+  }
+  if(analysis){
+    const settings=await page.evaluate(()=>window.localAgent.getExecutionSettings());
+    assert.equal(settings.mode,"unlimited");
+    await sendChat(page,"只使用工程内只读工具。分析这个订单工程，不修改文件，不运行命令。"+
+      "请读取 app.py、ingestion/orders.py、pricing/total.py、storage/cache.py、reports/summary.py。能并行时在同一轮发出这些文件的读取工具调用，然后写一份中文报告。"+
+      "报告包括各模块职责、实际调用链、会导致错误结果或隔离失败的缺陷和修复建议，并如实引用五个源码首行的 EVIDENCE_ 标记。"+
+      "请明确指出问题代码所在的路径、表达式、正确结果或预期行为。");
+    const report=await page.locator(".message.agent").last().innerText();
+    fs.writeFileSync(path.join(data,"analysis-report.md"),report,"utf8");
+    assert.match(report,/[\u4e00-\u9fff]{2,}/);
+    for(const marker of analysisMarkers)assert(report.includes(marker),"Missing independently read source marker "+marker);
+    assert.match(report,/quantity\s*-\s*unit_price/);
+    assert.match(report,/quantity\s*[*×]\s*unit_price/);
+    assert.match(report,/(?:data\[order_id\]|data\.get\(order_id\))/);
+    assert.match(report,/跨租户|租户隔离|不同租户/);
+    const calls=await page.evaluate(()=>window.openc.filter(event=>event.type==="tool.requested"&&event.name==="read").length);
+    assert(calls>=5,"Expected five genuine tool reads");
+    assert([...usage.values()].some(metric=>metric.model===model&&metric.requests>0));
+    checks.push("Real Chinese report verified against five independent source markers and two seeded issues");
+    return;
+  }
   if(proxyScope){
     const grant=async enabled=>page.evaluate(async({enabled,fixtureProxy})=>{
       const api=window.localAgent;
@@ -550,7 +624,7 @@ async function sendChat(page,prompt,answer,expected="turn.completed") {
   await input.fill(prompt);
   await page.waitForFunction(() => document.querySelector(".send-button")?.disabled === false);
   await input.press("Enter");
-  await page.waitForFunction(() => window.matrixEvents.length>0,null,{timeout:630_000});
+  await page.waitForFunction(() => window.matrixEvents.length>0,null,{timeout:analysis?1_800_000:630_000});
   const terminal=await page.evaluate(()=>window.matrixEvents[0]);
   assert.equal(terminal.type,expected,terminal.payload?.message);
   if (answer) await page.locator(".message.agent").last().filter({hasText:answer}).waitFor();
@@ -667,7 +741,7 @@ function write(status, error) {
     diagnostic:error ?? (status === "NOT_RUN" ? "No unique, enabled HTTPS profile with the exact authorized model and a protected credential reference" : undefined),
     elapsed_ms:Date.now()-started, evidence_dir:data, native_gateway_turns:[...usage.values()],
     ...(online ? {provider_requests:requests,token_usage:status==="NOT_RUN"?0:"UNKNOWN",cost:status==="NOT_RUN"?0:"UNKNOWN"} : {})};
-  const destination = path.join(reports, online ? `v2-opencode-online-${online}.json` : proxyScope ? "v250-opencode-proxy-scope.json" : modelLimits ? "v2-opencode-model-limits.json" : dropCompletion ? "v2-opencode-desktop-recovery.json" :
+  const destination = path.join(analysis?data:reports, analysis?"report.json":onlineApprovals?"v251-online-approvals.json":online ? `v2-opencode-online-${online}.json` : proxyScope ? "v250-opencode-proxy-scope.json" : modelLimits ? "v2-opencode-model-limits.json" : dropCompletion ? "v2-opencode-desktop-recovery.json" :
     dropText ? "v2-opencode-desktop-text-recovery.json" : mock ? "v2-opencode-desktop-mock.json" :
     chatMatrix ? "v2-opencode-desktop-chat-matrix.json" : liveTask ? "v2-opencode-desktop-live-task.json" : tunedOrigin ? "v2-opencode-desktop-alternate-ollama.json" :
     projectWrite ? "v2-opencode-desktop-live-tool.json" : "v2-opencode-desktop-live.json");

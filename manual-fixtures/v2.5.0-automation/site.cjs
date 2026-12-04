@@ -1,7 +1,7 @@
 const {createServer}=require("node:http");
 const {createHash,randomBytes}=require("node:crypto");
 
-async function startSite(){
+async function startSite(options={}){
   const username="fixture-"+randomBytes(8).toString("hex");
   const password=randomBytes(24).toString("base64url");
   const session=randomBytes(18).toString("hex");
@@ -35,6 +35,8 @@ async function startSite(){
     if(!signedIn){res.writeHead(302,{Location:"/login"}).end();return;}
     if(req.url==="/releases"){
       hits.lookups++;
+      if(options.firstPageDelayMs&&hits.lookups===1)
+        await new Promise(resolve=>setTimeout(resolve,options.firstPageDelayMs));
       return html('<main id="ready"><p id="version">2026.'+release.version+'</p><span id="sha">'+checksum()+'</span>'+
         '<a id="download" href="/artifact">Download</a></main>');
     }
@@ -50,7 +52,7 @@ async function startSite(){
     res.writeHead(404).end();
   });
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
-  return {origin:"http://127.0.0.1:"+server.address().port,username,password,hits,
+  return {origin:"http://127.0.0.1:"+server.address().port,username,password,session,hits,
     get marker(){return release.marker;},get sha256(){return checksum();},
     holdNextRelease(){release.version++;release.hold=true;release.marker=randomBytes(12).toString("hex");},
     close(){server.closeAllConnections();return new Promise(resolve=>server.close(resolve));}};

@@ -1,11 +1,14 @@
 import {randomUUID} from "node:crypto";
 import {existsSync} from "node:fs";
 import {readProtectedJSON,writeProtectedCipher} from "./vaultFile";
+import type {Cookie} from "electron";
 
 type CredentialType="password"|"token"|"app_password";
+type ReusableSession={path:string;expiresAt:number;cookies:Pick<Cookie,"name"|"value"|"path"|"secure"|"httpOnly"|"sameSite"|"expirationDate">[]};
 type Entry={
   id:string; revision:number; name:string; origin:string; kind:CredentialType;
   username:string; secret:string; createdAt:number; lastUsedAt?:number;
+  reuseSession?:boolean; session?:ReusableSession;
 };
 type Protection={available:()=>boolean;encrypt:(value:string)=>Buffer;decrypt:(value:Buffer)=>string};
 
@@ -18,7 +21,7 @@ export function websiteOrigin(value:unknown,allowTestLoopback=false) {
   return url.origin;
 }
 
-function publicEntry({username:_username,secret:_secret,...metadata}:Entry){return metadata;}
+function publicEntry({username:_username,secret:_secret,session,...metadata}:Entry){return {...metadata,sessionAvailable:!!session&&session.expiresAt>Date.now()};}
 
 export class WebsiteCredentialVault {
   constructor(private readonly file:string,private readonly protection:Protection,private readonly isolatedLoopback=false){}
@@ -41,7 +44,8 @@ export class WebsiteCredentialVault {
 
   list(){return this.read().map(publicEntry);}
   containsSecret(text:string){
-    return this.read().some(entry=>[entry.username,entry.secret].some(value=>value.length>=4&&text.includes(value)));
+    return this.read().some(entry=>[entry.username,entry.secret,...(entry.session?.cookies.map(cookie=>cookie.value)??[])]
+      .some(value=>value.length>=4&&text.includes(value)));
   }
 
   save(input:unknown){
@@ -60,8 +64,10 @@ export class WebsiteCredentialVault {
        (value.kind!=="token"&&!username))throw new Error("请输入有效的认证信息");
     if(previous&&previous.origin!==origin&&value.secret===undefined)
       throw new Error("目标站点改变后请重新输入凭据");
+    if(value.reuseSession!==undefined&&typeof value.reuseSession!=="boolean")throw new Error("无效的登录会话设置");
     const saved:Entry={id:previous?.id??randomUUID(),revision:(previous?.revision??0)+1,name:value.name.trim(), origin,
-      kind:value.kind as CredentialType,username,secret,createdAt:previous?.createdAt??Date.now(),lastUsedAt:previous?.lastUsedAt};
+      kind:value.kind as CredentialType,username,secret,createdAt:previous?.createdAt??Date.now(),lastUsedAt:previous?.lastUsedAt,
+      reuseSession:value.kind!=="token"&&(value.reuseSession??previous?.reuseSession??false)};
     this.write([...entries.filter(item=>item!==previous),saved]);
     return publicEntry(saved);
   }
@@ -71,6 +77,33 @@ export class WebsiteCredentialVault {
     const selected=entries.find(item=>item.id===id);
     if(!selected||selected.revision!==revision)throw new Error("凭据已更新，请刷新后重试");
     this.write(entries.filter(item=>item!==selected));
+  }
+
+  readSession(id:string,revision:number,origin:string){
+    const entry=this.read().find(item=>item.id===id&&item.revision===revision&&item.origin===origin);
+    if(!entry)throw new Error("站点凭据已更新或撤销");
+    return entry.reuseSession&&entry.session&&entry.session.expiresAt>Date.now()?entry.session:undefined;
+  }
+
+  clearSession(id:unknown,revision:unknown){
+    const entries=this.read();
+    const entry=entries.find(item=>item.id===id&&item.revision===revision);
+    if(!entry)throw new Error("凭据已更新或撤销");
+    if(entry.session){delete entry.session;this.write(entries);}
+  }
+
+  saveSession(id:string,revision:number,address:string,cookies:Cookie[]){
+    const url=new URL(address);
+    const entries=this.read();
+    const entry=entries.find(item=>item.id===id&&item.revision===revision&&item.origin===url.origin);
+    if(!entry?.reuseSession||url.search||url.hash||!/^[a-zA-Z0-9/_.-]{1,512}$/.test(url.pathname))return;
+    const approved=cookies.filter(cookie=>cookie.domain?.replace(/^\./,"")===url.hostname&&cookie.hostOnly&&
+      (cookie.secure||this.isolatedLoopback&&url.protocol==="http:")&&cookie.value.length<=8192&&
+      /^\/(?!\/)[^\r\n]*$/.test(cookie.path??"/")&&(cookie.expirationDate===undefined||cookie.expirationDate>Date.now()/1000));
+    if(!approved.length||approved.length>32)return;
+    entry.session={path:url.pathname,expiresAt:Date.now()+24*3_600_000,cookies:approved.map(
+      ({name,value,path,secure,httpOnly,sameSite,expirationDate})=>({name,value,path,secure,httpOnly,sameSite,expirationDate}))};
+    this.write(entries);
   }
 
   async authenticate<T>(id:string,revision:number,currentOrigin:string,consumer:(value:Pick<Entry,"username"|"secret"|"kind">)=>Promise<T>){

@@ -1,6 +1,6 @@
 export type ModelInterruption = {
   source: "provider" | "gateway";
-  category: "request_rate" | "token_rate" | "quota" | "unknown_rate" | "budget" | "time";
+  category: "request_rate" | "token_rate" | "quota" | "unknown_rate" | "budget" | "time" | "loop";
   status: number;
   message: string;
 };

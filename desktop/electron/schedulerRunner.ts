@@ -3,10 +3,12 @@ export type ScheduledRun = {
   project_id:string | null; profile_id:string | null; target_file:string; expected:string;
   scope:[string,{model_profile_id:string;model_id:string},{connection_id:string;base_url:string;provider_type:string}] | string | null;
   options?:{read_paths?:string[];report_dir?:string;include_git?:boolean;skills?:string[];mcp_actions?:string[];
+    native_skill?:{name:string;scope:string;digest?:string;parameters?:unknown};
     notify_success?:boolean;notify_failure?:boolean;workflow?:unknown;trial?:boolean};
 };
 export type ScheduledResult = {state:"succeeded"|"failed"|"partial"|"waiting_approval"|"interrupted"; code?:string; result?:string; model?:string; retryable?:boolean;
-  details?:{model_requests:number;reserved_requests?:number;attempts?:unknown[];output_file?:string;cwd?:string}};
+  details?:{model_requests:number;reserved_requests?:number;attempts?:unknown[];output_file?:string;cwd?:string;
+    reported_token_usage?:{requests:number;input:number;output:number;total:number}}};
 
 /** The data-service lock owns a profile; only it can atomically claim from SQLite. */
 export class SchedulerRunner {
@@ -66,14 +68,15 @@ export class SchedulerRunner {
       finally {this.active.delete(task.run_id);}
       return;
     }
-    const deadline=setTimeout(()=>controller.abort("TIMEOUT"),task.timeout*1000);
+    const deadline=task.timeout>0?setTimeout(()=>controller.abort("TIMEOUT"),task.timeout*1000):undefined;
     let result:ScheduledResult;
     try {result=await this.io.execute(task,controller.signal);}
     catch {result={state:"failed",code:"EXECUTION_FAILED"};}
     finally {clearTimeout(deadline);}
     if (controller.signal.aborted) {
       const reason=controller.signal.reason;
-      result={state:reason==="TIMEOUT"?"failed":"interrupted",code:typeof reason==="string"?reason:"INTERRUPTED"};
+      result={state:reason==="TIMEOUT"?"failed":"interrupted",code:typeof reason==="string"?reason:"INTERRUPTED",
+        ...(result.details?{details:result.details}:{})};
     }
     try {
       // A reconnect may permit a pending final write, but never re-executes its effect.

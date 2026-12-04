@@ -1,5 +1,5 @@
 import {useEffect,useState} from "react";
-type Credential={id:string;revision:number;name:string;origin:string;kind:string;lastUsedAt?:number};
+type Credential={id:string;revision:number;name:string;origin:string;kind:string;lastUsedAt?:number;reuseSession?:boolean;sessionAvailable?:boolean};
 const empty={name:"",origin:"",kind:"password"};
 const initialForm={page:"",username:"",password:"",submit:"",success:""};
 const labels={page:"登录页路径",username:"用户名元素",password:"密码元素",submit:"登录按钮",success:"登录成功标记"};
@@ -43,6 +43,8 @@ export function WebsiteCredentialSettings(){
         {editing.kind!=="token"&&<label>网站用户名<input autoComplete="off" value={username} onChange={event=>setUsername(event.target.value)}/></label>}
         <label>{editing.kind==="token"?"网站 Token":"网站密码"}<input type="password" autoComplete="new-password" value={secret}
           onChange={event=>setSecret(event.target.value)}/></label>
+        {editing.kind!=="token"&&<label><input type="checkbox" checked={editing.reuseSession??false}
+          onChange={event=>setEditing({...editing,reuseSession:event.target.checked})}/>复用受保护登录会话</label>}
       </div>
       <button type="button" disabled={!editing.name||!editing.origin||(!editing.id&&!secret)}
         onClick={()=>void action(async()=>{
@@ -58,6 +60,9 @@ export function WebsiteCredentialSettings(){
       {entry.lastUsedAt&&<p>最近尝试 {new Date(entry.lastUsedAt).toLocaleString()}</p>}
       <div className="scheduler-row">
         <button type="button" disabled={busy} onClick={()=>edit(entry)}>编辑凭据</button>
+        {entry.sessionAvailable&&<button type="button" disabled={busy} onClick={()=>void action(async()=>{
+          await request("clear_session",{id:entry.id,revision:entry.revision});setResult("已清除保存的登录会话");
+        })}>清除登录会话</button>}
         {entry.kind!=="token"&&<button type="button" disabled={busy} onClick={()=>{setTarget(entry);setForm(initialForm);}}>配置测试登录</button>}
         <button type="button" disabled={busy} onClick={()=>void action(async()=>{
           await request("remove",{id:entry.id,revision:entry.revision});if(editing.id===entry.id)edit(empty);

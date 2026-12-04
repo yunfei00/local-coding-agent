@@ -1,19 +1,20 @@
 import {createServer} from "node:http";
 import {createHash,randomBytes,timingSafeEqual} from "node:crypto";
 import {Readable,Transform} from "node:stream";
+import {StringDecoder} from "node:string_decoder";
 import {pipeline} from "node:stream/promises";
 import {setTimeout as delay} from "node:timers/promises";
 import {classifyProviderLimit,retryAfterMs,type ModelInterruption} from "./gatewayRateLimit";
 import {imageDataUri,MAX_CONTEXT_IMAGE_BYTES} from "./visionInput";
 
-export type GatewayLimits={requests:number;inputBytes:number;maxOutput:number;durationMs:number;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none";vision?:{minImages:number};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
+export type GatewayLimits={requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:{minImages:number};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
 export type CompatibleEndpoint = { baseUrl:string; apiKey?:string };
 const forwardedFields = ["top_p","stop","seed","presence_penalty","frequency_penalty","response_format",
   "parallel_tool_calls","reasoning_effort","thinking","reasoning","stream_options"] as const;
 const parameterNames = new Set(["model","temperature","top_p","n","presence_penalty","frequency_penalty","max_tokens",
   "max_completion_tokens","reasoning_effort","thinking","reasoning_content","tool_choice","tools","messages","stream_options"]);
 
-function providerError(payload: unknown, status: number): string {
+function providerError(payload: unknown, status: number) {
   const value = payload && typeof payload === "object" && "error" in payload ? payload.error : undefined;
   const error = value && typeof value === "object" ? value as Record<string, unknown> : {};
   const message = String(error.message ?? (typeof value === "string" ? value : "")).slice(0,8192);
@@ -27,7 +28,8 @@ function providerError(payload: unknown, status: number): string {
     /fixed|only .* supported|must (?:be|equal) /i.test(message) ? "供应商要求固定参数值或指定格式" :
     status === 401 || status === 403 ? "供应商拒绝凭据或模型权限" :
     status === 404 || code === "model_not_found" ? "供应商未找到模型或端点" : "供应商拒绝请求";
-  return [describe, code && `code=${code}`, param && `param=${param}`].filter(Boolean).join(" / ");
+  return {message:[describe, code && `code=${code}`, param && `param=${param}`].filter(Boolean).join(" / "),
+    ...(code?{code}:{}),...(param?{param}:{})};
 }
 
 async function readError(response: Response): Promise<unknown> {
@@ -52,7 +54,6 @@ async function readError(response: Response): Promise<unknown> {
 export async function startLocalModelGateway(model:string,upstreamPort:number,limits:GatewayLimits){
   if(!/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$/.test(model))throw new Error("Invalid model");
   if(!Number.isInteger(upstreamPort)||upstreamPort<1||upstreamPort>65535)throw new Error("Invalid upstream port");
-  for(const n of [limits.requests,limits.inputBytes,limits.maxOutput,limits.durationMs])if(!Number.isSafeInteger(n)||n<1)throw new Error("Invalid gateway limit");
   const upstreamUrl=new URL(limits.upstreamBaseUrl??('http://127.0.0.1:'+upstreamPort));
   if(upstreamUrl.protocol!=="http:"||upstreamUrl.username||upstreamUrl.password||upstreamUrl.search||upstreamUrl.hash||upstreamUrl.pathname!=="/"||! /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/.test(upstreamUrl.hostname))throw new Error("Invalid private Ollama address");
   return startCompatibleGateway(model,{baseUrl:upstreamUrl.origin+"/v1"},limits);
@@ -64,24 +65,30 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   if (!["http:", "https:"].includes(upstreamUrl.protocol) || upstreamUrl.username || upstreamUrl.password || upstreamUrl.search || upstreamUrl.hash) {
     throw new Error("Invalid configured provider address");
   }
-  for(const n of [limits.requests,limits.inputBytes,limits.maxOutput,limits.durationMs])if(!Number.isSafeInteger(n)||n<1)throw new Error("Invalid gateway limit");
+  for(const n of [limits.requests,limits.durationMs])if(n!==null&&(!Number.isSafeInteger(n)||n<1))throw new Error("Invalid gateway budget");
+  for(const n of [limits.inputBytes,limits.maxOutput])if(!Number.isSafeInteger(n)||n<1)throw new Error("Invalid gateway limit");
+  for(const n of [limits.requestMs,limits.firstActivityMs,limits.idleActivityMs])if(n!==undefined&&(!Number.isSafeInteger(n)||n<1||n>2_147_483_647))throw new Error("Invalid gateway timeout");
   const upstream = upstreamUrl.href.replace(/\/+$/,"") + "/chat/completions";
   const token=randomBytes(32).toString("hex");
-  const deadline=Date.now()+limits.durationMs;
+  const deadline=limits.durationMs===null?null:Date.now()+limits.durationMs;
   let requests=0,bytes=0,reserved=0,closed=false;
   let upstreamRequests=0;
   let providerRetries=0;
   let imageRequests=0;
+  let incompleteOutput=false;
+  let lastActivityAt:number|undefined;
+  const actualUsage={requests:0,input:0,output:0,total:0};
   let failedBody: string | undefined;
+  let previousExchange:{input:string;output:string;count:number}|undefined;
   let interruption: ModelInterruption | undefined;
   let lastStatus:number|undefined;
   let failure:string|undefined;
   const active=new Set<AbortController>();
   const server=createServer(async(req,res)=>{
-    const reject=(status:number,reason?:string)=>{
+    const reject=(status:number,reason?:string,metadata?:{code?:unknown;param?:unknown})=>{
       lastStatus=status;failure=reason;
       if(!res.headersSent)res.writeHead(status,{"content-type":"application/json"});
-      res.end(JSON.stringify({error:{message:reason ?? "Request rejected"}}));
+      res.end(JSON.stringify({error:{message:reason ?? "Request rejected",code:metadata?.code,param:metadata?.param}}));
     };
     const actual=Buffer.from(req.headers.authorization??"");
     const expected=Buffer.from("Bearer "+token);
@@ -89,18 +96,31 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
     if(req.method!=="POST"||req.url!=="/v1/chat/completions")return reject(404);
     const rejectLimit=()=>reject(interruption?.category==="quota"?402:403,interruption?.message);
     const stopLocal=(category:"budget"|"time",message:string)=>{
-      interruption={source:"gateway",category,status:429,message};
+      interruption={source:"gateway",category,status:category==="time"?504:429,message};
       return rejectLimit();
     };
     // Terminal limits are non-retryable to OpenCode. The original source and
     // status are retained separately for the desktop and subsequent relay calls.
     if(interruption)return rejectLimit();
     if(active.size){res.writeHead(409);res.end();return;}
-    if(closed||Date.now()>=deadline)return stopLocal("time","本地 Gateway 执行时间已到");
-    if(upstreamRequests>=limits.requests)return stopLocal("budget","本地 Gateway 的模型请求预算已用完");
+    if(closed||(deadline!==null&&Date.now()>=deadline))return stopLocal("time","本地 Gateway 执行时间已到");
+    const requestBudgetUsed=()=>limits.requests!==null&&upstreamRequests>=limits.requests;
+    if(requestBudgetUsed())return stopLocal("budget","本地 Gateway 的模型请求预算已用完");
     requests++;
     const controller=new AbortController();active.add(controller);
-    const timer=setTimeout(()=>controller.abort(),Math.max(1,Math.min(limits.requestMs ?? Infinity,deadline-Date.now())));
+    const started=Date.now();
+    const total=Math.min(limits.requestMs??Infinity,deadline===null?Infinity:deadline-started);
+    const totalTimer=Number.isFinite(total)?setTimeout(()=>expire("本地模型请求或执行期限已到"),Math.max(1,total)):undefined;
+    let activityTimer:NodeJS.Timeout|undefined;
+    function expire(message:string){
+      if(controller.signal.aborted)return;
+      interruption={source:"gateway",category:"time",status:504,message};
+      controller.abort();
+    }
+    function armActivity(timeout:number|undefined,message:string){
+      clearTimeout(activityTimer);
+      if(timeout!==undefined)activityTimer=setTimeout(()=>expire(message),timeout);
+    }
     const abortBody=()=>{if(!req.complete)req.destroy();};
     controller.signal.addEventListener("abort",abortBody,{once:true});
     res.once("close",()=>controller.abort());
@@ -167,10 +187,15 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       const billedInput = forwardedBytes - encodedImageBytes + imageCount*4096;
       const reservation = billedInput + max;
       const fingerprint=createHash("sha256").update(encoded).digest("hex");
-      const requestDeadline=Math.min(deadline,Date.now()+(limits.requestMs??Infinity));
+      if(previousExchange?.input===fingerprint&&previousExchange.count>=6){
+        interruption={source:"gateway",category:"loop",status:409,message:"模型反复发送相同请求并返回相同结果，已停止重复执行"};
+        return rejectLimit();
+      }
+      const requestDeadline=started+total;
       let response: Response;
+      let connectionRetries=0;
       for (;;) {
-        if (upstreamRequests>=limits.requests) return stopLocal("budget","本地 Gateway 的模型请求预算已用完");
+        if (requestBudgetUsed()) return stopLocal("budget","本地 Gateway 的模型请求预算已用完");
         if (limits.reserveTokens !== undefined && reserved + reservation > limits.reserveTokens)
           return stopLocal("budget","本地 Gateway 的 Token 预算不足");
         try { await limits.reserve?.(billedInput,max); }
@@ -181,21 +206,32 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         failedBody=fingerprint;
         upstreamRequests++;
         if(imageCount)imageRequests++;
-        response=await (limits.request??fetch)(upstream,{
-        method:"POST",headers:{"content-type":"application/json",...(endpoint.apiKey ? {authorization:"Bearer "+endpoint.apiKey} : {})},redirect:"error",signal:controller.signal,
-        body:encoded
-        });
+        armActivity(limits.firstActivityMs,"模型未在等待时间内返回有效内容");
+        try{
+          response=await (limits.request??fetch)(upstream,{
+            method:"POST",headers:{"content-type":"application/json",...(endpoint.apiKey ? {authorization:"Bearer "+endpoint.apiKey} : {})},
+            redirect:"error",signal:controller.signal,body:encoded,
+          });
+        }catch(error){
+          if(!limits.retryConnection||connectionRetries||controller.signal.aborted||requestBudgetUsed()||Date.now()+1000>=requestDeadline)throw error;
+          connectionRetries++;
+          clearTimeout(activityTimer);
+          await delay(1000,undefined,{signal:controller.signal});
+          continue;
+        }
         if(response.ok)break;
         const payload=await readError(response);
         const limit=classifyProviderLimit(response.status,payload);
         if(!limit){
           if(response.status<500)failedBody=undefined;
-          return reject(response.status,providerError(payload,response.status));
+          const failure=providerError(payload,response.status);
+          return reject(response.status,failure.message,failure);
         }
         const wait=retryAfterMs(response.headers.get("retry-after"),Date.now()) ??
           (response.headers.has("retry-after") ? Infinity : 1000);
         if ((limit.category==="request_rate"||limit.category==="token_rate") && providerRetries===0 &&
-            upstreamRequests<limits.requests && wait<=10_000 && Date.now()+wait<requestDeadline) {
+            !requestBudgetUsed() && wait<=10_000 && Date.now()+wait<requestDeadline) {
+          clearTimeout(activityTimer);
           await delay(wait,undefined,{signal:controller.signal});
           continue;
         }
@@ -204,27 +240,86 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       }
       lastStatus=response.status;
       failure=undefined;
+      incompleteOutput=false;
       res.writeHead(response.status,{"content-type":response.headers.get("content-type")??"application/json"});
       if(response.body){
         let outputBytes=0;
+        const isSse=(response.headers.get("content-type")??"").includes("text/event-stream");
+        const decoder=new StringDecoder("utf8");
+        const evidence=createHash("sha256");
+        let observed=false;
+        let pending="";
+        let requestUsage:ReturnType<typeof readUsage>;
         const bounded=new Transform({transform(chunk,_encoding,callback){
           outputBytes+=Buffer.byteLength(chunk);
-          if(outputBytes>2*1024*1024){controller.abort();callback(new Error("Gateway output exceeds byte limit"));return;}
+          if(outputBytes>2*1024*1024){incompleteOutput=true;controller.abort();callback(new Error("Gateway output exceeds byte limit"));return;}
+          if(isSse){
+            const lines=(pending+decoder.write(chunk)).split("\n");
+            pending=lines.pop()??"";
+            for(const line of lines){
+              const event=modelEvent(line);
+              if(event.usage)requestUsage=event.usage;
+              if(event.incomplete)incompleteOutput=true;
+              if(event.activity){
+                lastActivityAt=Date.now();
+                observed=true;
+                evidence.update(event.evidence);
+                if(limits.idleActivityMs!==undefined)armActivity(limits.idleActivityMs,"模型流长时间没有有效输出");
+              }
+            }
+          }
           callback(null,chunk);
         }});
         await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),bounded,res,{signal:controller.signal});
+        if(requestUsage){
+          actualUsage.requests++;
+          actualUsage.input+=requestUsage.input;
+          actualUsage.output+=requestUsage.output;
+          actualUsage.total+=requestUsage.total;
+        }
+        if(observed&&!incompleteOutput){
+          const output=evidence.digest("hex");
+          previousExchange={input:fingerprint,output,count:previousExchange?.input===fingerprint&&previousExchange.output===output?previousExchange.count+1:1};
+        }else previousExchange=undefined;
       }
       else res.end();
       failedBody=undefined;
-    }catch{if(!res.headersSent)reject(502,controller.signal.aborted ? "模型请求超时或已取消" : "无法连接配置的供应商");else res.destroy();}
-    finally{clearTimeout(timer);controller.signal.removeEventListener("abort",abortBody);active.delete(controller);}
+    }catch{if(!res.headersSent)reject(interruption?.category==="time"?504:502,interruption?.message??(controller.signal.aborted ? "模型请求已取消" : "无法连接配置的供应商"));else res.destroy();}
+    finally{clearTimeout(totalTimer);clearTimeout(activityTimer);controller.signal.removeEventListener("abort",abortBody);active.delete(controller);}
   });
-  server.requestTimeout=Math.min(limits.durationMs,30000);
+  server.requestTimeout=30000;
   await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",()=>{server.removeListener("error",reject);resolve();});});
   const address=server.address();
   if(!address||typeof address==="string")throw new Error("Gateway address unavailable");
-  return {port:address.port,token,usage:()=>({requests,upstreamRequests,providerRetries,imageRequests,bytes,reserved,lastStatus,failure,interruption}),close:async()=>{
+  return {port:address.port,token,usage:()=>({requests,upstreamRequests,providerRetries,imageRequests,bytes,reserved,lastStatus,
+    failure,interruption,incompleteOutput,lastActivityAt,actualUsage:{...actualUsage}}),close:async()=>{
     closed=true;for(const c of active)c.abort();
     await new Promise<void>((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();});
   }};
+}
+
+function readUsage(value:unknown){
+  if(!value||typeof value!=="object")return;
+  const usage=value as Record<string,unknown>;
+  const input=usage.prompt_tokens,output=usage.completion_tokens,total=usage.total_tokens;
+  if(typeof input!=="number"||typeof output!=="number"||!Number.isSafeInteger(input)||!Number.isSafeInteger(output)||input<0||output<0)return;
+  return {input,output,total:typeof total==="number"&&Number.isSafeInteger(total)&&total>=0?total:input+output};
+}
+
+function modelEvent(line:string){
+  const none={activity:false,incomplete:false,evidence:"",usage:undefined as ReturnType<typeof readUsage>};
+  if(!line.startsWith("data:"))return none;
+  try{
+    const value=JSON.parse(line.slice(5)) as {choices?:Array<{delta?:Record<string,unknown>;finish_reason?:string}>;usage?:unknown};
+    const usage=readUsage(value?.usage);
+    if(!Array.isArray(value?.choices))return {...none,usage};
+    const evidence=value.choices.flatMap(choice=>{
+      const delta=choice?.delta;
+      if(!delta)return [];
+      const text=[delta.content,delta.reasoning_content,delta.reasoning,delta.thinking].filter(item=>typeof item==="string"&&item.trim().length>0);
+      return [...text,...(Array.isArray(delta.tool_calls)?delta.tool_calls.flatMap(tool=>[tool?.function?.name,tool?.function?.arguments]
+        .filter(item=>typeof item==="string"&&item.length>0)):[])];
+    }).join("\0");
+    return {activity:!!evidence,evidence,incomplete:value.choices.some(choice=>choice?.finish_reason==="length"),usage};
+  }catch{return none;}
 }

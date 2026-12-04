@@ -1,10 +1,14 @@
 import sqlite3
+import asyncio
+import hashlib
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from agent.persistence.scheduler import TaskSchedulerStore, next_after, validate_rule
 from agent.persistence.store import SCHEMA_VERSION, SQLiteStore
@@ -110,6 +114,94 @@ class SchedulerQueueTests(unittest.TestCase):
             self.assertEqual(scheduler.workflow_checkpoint(replacement), verified)
             with self.assertRaisesRegex(ValueError, "已用尽"):
                 scheduler.reserve_workflow_model(replacement,"local",100,128,online=False)
+
+    def test_workflow_executes_real_script_and_never_replays_uncertain_or_completed_steps(self):
+        from agent.tools.scheduled_workflow import execute_step
+
+        with self.store.connection:
+            self.store.connection.execute("INSERT INTO projects(id,path,created_at,updated_at) VALUES(?,?,?,?)",
+                                          ("proj",str(self.root),"now","now"))
+        script = self.root / "process.py"
+        script.write_text("import os\nfrom pathlib import Path\np = Path(os.environ['LCA_WORKFLOW_ARTIFACT'])\n"
+                          "with p.with_name('runs.txt').open('a', encoding='utf8') as f:\n"
+                          "    f.write(p.read_text(encoding='utf8') + '\\n')\nprint('verified-program-output')\n", encoding="utf8")
+        base = {"zone":"UTC","rule":{"type":"interval","at":self.now+60_000,"minutes":1},
+                "enabled":True,"missed":"coalesce","retries":0,"timeout":45,"project_id":"proj"}
+        program = self.scheduler.save({**base,"kind":"program","title":"program","body":"Convert the file","options":{
+            "runtime":"python","program":script.name,"cwd":".","executable":sys.executable,
+        }}, authorize=True)
+        task = self.scheduler.save({**base,"kind":"smart","title":"website","body":"Analyze","profile_id":"local","timeout":0,
+            "options":{"report_dir":"out","workflow":{
+                "skill":"release-notes","scope":"global","digest":"a"*64,"credential_id":"a"*36,
+                "credential_revision":1,"profile_digest":"b"*64,"policy":{},
+                "steps":[{"id":step,"kind":"program","task":program["id"],"revision":program["revision"]}
+                         for step in ("convert","uncertain")],
+            }}}, authorize=True)
+        run = self.scheduler.run_now(task["id"])
+        claimed = self.scheduler.claim(smart_available=False)
+        self.assertEqual(claimed["run_id"], run)
+        self.assertEqual(claimed["timeout"], 0)
+        digest = hashlib.sha256(b"verified-input").hexdigest()
+        out = self.root / "out"
+        out.mkdir()
+        artifact = out / f"artifact-{digest}.txt"
+        artifact.write_bytes(b"verified-input")
+        checkpoint = {"version":"1","sha256":digest,"phase":"downloading"}
+        self.scheduler.workflow_checkpoint(run, checkpoint)
+        self.scheduler.workflow_checkpoint(run, {**checkpoint,"phase":"downloaded"})
+        context = self.scheduler.workflow_step(run, "convert")
+        self.scheduler.workflow_step(run, "convert", "begin")
+        result = asyncio.run(execute_step(self.scheduler, None, run, context, str(artifact), ()))
+        self.assertEqual(result["state"], "succeeded", result)
+        self.assertIn("verified-program-output", result["output"])
+        self.scheduler.workflow_step(run, "convert", "finish", result["output"])
+        self.scheduler.workflow_step(run, "uncertain", "begin")
+        with closing(SQLiteStore(self.root)) as reopened:
+            scheduler = self.new_scheduler(reopened)
+            scheduler.recover()
+            replacement = scheduler.run_now(task["id"])
+            self.assertEqual(scheduler.claim(smart_available=False)["run_id"], replacement)
+            self.assertEqual(scheduler.workflow_step(replacement, "convert")["record"]["evidence"], result["output"])
+            self.assertEqual(scheduler.workflow_step(replacement, "uncertain")["record"]["state"], "running")
+            for step in ("convert", "uncertain"):
+                with self.assertRaisesRegex(ValueError, "需要人工检查"):
+                    scheduler.workflow_step(replacement, step, "begin")
+        self.assertEqual((out / "runs.txt").read_text(encoding="utf8"), "verified-input\n")
+
+    def test_workflow_invokes_real_authorized_readonly_mcp(self):
+        from agent.mcp.settings import MCPSettingsManager
+        from agent.tools.scheduled_workflow import execute_step, mcp_target
+        from jsonschema import ValidationError
+
+        settings = MCPSettingsManager(self.store)
+        fixture = Path(__file__).parent / "fixtures" / "mcp_test_server.py"
+        config = {"name":"workflow-test","transport":"stdio","command":sys.executable,
+                  "args":[str(fixture)],"enabled":True,"trusted":True,"timeout_seconds":20}
+        server = settings.upsert(config)
+        runtime = SimpleNamespace(settings=settings, secret_env={})
+        _, fingerprint = mcp_target(runtime, "proj", server.id)
+        active = SimpleNamespace(active=lambda _run_id: True)
+        query = {"kind":"mcp","server":server.id,"fingerprint":fingerprint,
+                 "tool":"echo","arguments":{"message":"WORKFLOW_MCP_VERIFIED_MARKER"}}
+
+        async def invoke(step, previous=None):
+            return await execute_step(active, runtime, "test", {"step":step,"project_id":"proj","previous":previous}, "", ())
+
+        result = asyncio.run(invoke(query))
+        self.assertEqual(result["state"], "succeeded")
+        self.assertIn("WORKFLOW_MCP_VERIFIED_MARKER", result["output"])
+        reference = {**query,"arguments":{},"usePreviousOutput":"message","ifPreviousContains":"PROGRAM_OUTPUT"}
+        skipped = asyncio.run(invoke(reference, "different result"))
+        self.assertIn("已跳过", skipped["output"])
+        matched = asyncio.run(invoke(reference, "PROGRAM_OUTPUT verified"))
+        self.assertIn("PROGRAM_OUTPUT verified", matched["output"])
+        with self.assertRaises(ValidationError):
+            asyncio.run(invoke({**query,"arguments":{"message":123}}))
+        with self.assertRaisesRegex(ValueError, "未声明只读"):
+            asyncio.run(invoke({**query,"tool":"unknown_tool"}))
+        settings.upsert({**config,"id":server.id,"trusted":False})
+        with self.assertRaisesRegex(ValueError, "未在当前工程授权"):
+            asyncio.run(invoke(query))
 
     def test_concurrent_claims_followed_by_backwards_clock_do_not_duplicate(self):
         task = self.task()

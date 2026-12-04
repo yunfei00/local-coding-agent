@@ -56,7 +56,7 @@ def validate_catalog(raw):
             raise ValueError("Credential reference must belong to its connection")
     profile_ids = set()
     for p in profiles:
-        fields = {"model_profile_id", "connection_id", "model_id", "display_name", "context_window", "max_output_tokens", "temperature", "pricing", "tool_mode", "supports_vision"}
+        fields = {"model_profile_id", "connection_id", "model_id", "display_name", "context_window", "max_output_tokens", "temperature", "pricing", "tool_mode", "supports_vision", "ollama_thinking"}
         if not isinstance(p, dict) or set(p) - fields or not {"model_profile_id", "connection_id", "model_id", "display_name"}.issubset(p):
             raise ValueError("Invalid model profile fields")
         identifier(p["model_profile_id"])
@@ -74,6 +74,10 @@ def validate_catalog(raw):
         p.setdefault("tool_mode", "auto")
         if 'supports_vision' in p and not isinstance(p['supports_vision'], bool):
             raise ValueError('supports_vision must be an explicit boolean capability')
+        if p.get("ollama_thinking") not in (None, "auto", "on", "off") or (
+            not local and p.get("ollama_thinking") not in (None, "auto")
+        ):
+            raise ValueError("Ollama thinking mode must be auto, on, or off for a compatible connection")
         # Reuse the router's existing range/price validation.
         pricing = p["pricing"] or {}
         if not isinstance(pricing, dict) or set(pricing) - {"input_price", "output_price"}:

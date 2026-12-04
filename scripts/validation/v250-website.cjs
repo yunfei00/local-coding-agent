@@ -21,6 +21,14 @@ const tray=process.argv.includes("--tray");
 assert(!tray||liveFallback,"--tray requires the bounded live fallback scenario");
 const skillOnly=process.argv.includes("--skill-live");
 const skillMock=process.argv.includes("--skill-mock");
+const nativeParameters=process.argv.includes("--native-parameters");
+assert(!nativeParameters||skillMock,"Native parameters regression requires the isolated mock model");
+const parameters=process.argv.includes("--parameters");
+const steps=process.argv.includes("--steps");
+const slowLogin=process.argv.includes("--slow-login");
+const unbounded=process.argv.includes("--unbounded");
+assert(!unbounded||live&&liveFallback&&steps,"--unbounded is for the single live mixed-workflow validation");
+const sessionReuse=process.argv.includes("--session-reuse");
 const executable=process.argv.find(arg=>arg.startsWith("--exe="))?.slice(6);
 const report={status:"FAIL",live:live||skillOnly,modelRequests:0,checks:[]};
 let app,site,provider;
@@ -85,6 +93,8 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   const project=path.join(data,"fixture project");
   const output=path.join(project,"reports");
   fs.mkdirSync(output,{recursive:true});
+  const fixtureFile=path.join(project,"reference.txt");
+  if(parameters)fs.writeFileSync(fixtureFile,"isolated file parameter");
   const seen=[];
   const primary="workflow-primary-profile",fallback="workflow-fallback-profile",connection="workflow-test-connection";
   const primaryModel="synthetic-workflow-primary",fallbackModel="synthetic-workflow-fallback";
@@ -110,6 +120,30 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   const modelCatalog=(op,payload={})=>page.evaluate(({op,payload})=>window.localAgent.taskRequest("",op,payload),{op,payload});
   const projectId=(await scheduler("list")).projects.find(item=>path.normalize(item.path)===path.normalize(project))?.id;
   assert(projectId);
+  const stepHits=path.join(project,"program-calls.txt");
+  const mcpHits=path.join(project,"mcp-calls.jsonl");
+  let program,inspection;
+  if(steps){
+    fs.writeFileSync(path.join(project,"convert.py"),[
+      "from pathlib import Path","import hashlib, os",
+      "source = Path(os.environ['LCA_WORKFLOW_ARTIFACT']).read_bytes()",
+      "assert hashlib.sha256(source).hexdigest() == os.environ['LCA_WORKFLOW_SHA256']",
+      "with Path('program-calls.txt').open('a', encoding='utf8') as f:",
+      "    f.write('verified\\n')",
+      "print('PROGRAM_VERIFIED ' + source.decode())",
+    ].join("\n"));
+    program=(await scheduler("save",{authorize:true,task:{kind:"program",title:"工作流校验脚本",body:"核对下载内容",
+      project_id:projectId,enabled:true,zone:"UTC",rule:{type:"once",at:Date.now()+86400000},timeout:40,retries:0,missed:"skip",
+      options:{runtime:"python",program:"convert.py",cwd:".",executable:path.join(root,".venv","Scripts","python.exe")}}})).task;
+    assert(program.authorized);
+    await page.evaluate(server=>window.localAgent.upsertMcpServer(server),{
+      name:"Workflow test fixture",transport:"stdio",enabled:true,trusted:true,command:process.execPath,
+      args:[path.join(root,"scripts","validation","opencode","mcp-fixture-server.cjs")],scope:"project",project_id:projectId,
+      env:{LCA_MCP_CALL_LOG:mcpHits},
+    });
+    inspection=(await scheduler("workflow_choices",{project_id:projectId})).servers.find(server=>server.name==="Workflow test fixture");
+    assert(inspection);
+  }
   const base=(await modelCatalog("task.catalog.get")).payload.catalog;
   const profiles=live?(liveFallback?[primary,liveProfile]:[liveProfile]):[primary,fallback];
   if(live)assert.deepEqual(base.profiles.map(item=>item.model_id),["gemma4:31b"]);
@@ -121,16 +155,22 @@ async function verifyWorkflow(page,credential,liveProfile,env){
     display_name:model_id,max_output_tokens:256,
   }))]}});
   const skill="fixture-release-review";
-  await page.evaluate(async({skill,origin})=>{
+  const schema=parameters?{schema_version:1,fields:[
+    {id:"link",label:"下载元素参数",type:"enum",required:true,choices:["download","missing"],default:"download"},
+    {id:"reference",label:"工程参考文件",type:"file",required:true},
+    {id:"account",label:"额外授权引用",type:"credential",required:true},
+  ]}:undefined;
+  const inputs=parameters?{link:"download",reference:"reference.txt",account:credential.id}:undefined;
+  await page.evaluate(async({skill,origin,schema})=>{
     await window.localAgent.editSkill({name:skill,manifest:"---\nname: "+skill+"\ndescription: Fixture release review\n---\n\nRead release data.",edit:false,
       workflow:{schema_version:1,origin,login:{page:"/login",username:"#user",password:"#pass",submit:"#sign-in",success:"#ready"},
-        version:"#version",checksum:"#sha",download:"#download"}},"project");
+        version:"#version",checksum:"#sha",download:schema?"#{{link}}":"#download",...(schema?{parameters:schema}:{})}},"project");
     await window.localAgent.enableSkill(skill,true,"project");
-  },{skill,origin:site.origin});
+  },{skill,origin:site.origin,schema});
   assert((await scheduler("workflow_choices",{project_id:projectId})).skills.some(item=>item.name===skill&&item.scope==="project"));
   const draft={kind:"smart",title:"测试网站报告",body:"Analyze approved data",project_id:projectId,
-    zone:"UTC",rule:{type:"once",at:Date.now()+(tray?90000:86400000)},enabled:true,timeout:live?420:85,retries:0,missed:"skip",options:{report_dir:"reports",
-      workflow:{skill,scope:"project",credential_id:credential.id,policy:{mode:live&&!liveFallback?"fixed":"priority",profiles,requests:live?(liveFallback?3:2):4,tokens:50000,seconds:live?360:60,
+    zone:"UTC",rule:{type:"once",at:Date.now()+(tray?90000:86400000)},enabled:true,timeout:unbounded?0:live?420:85,retries:0,missed:"skip",options:{report_dir:"reports",
+      workflow:{skill,scope:"project",credential_id:credential.id,parameters:inputs,policy:{mode:live&&!liveFallback?"fixed":"priority",profiles,requests:live?(liveFallback?3:2):4,tokens:50000,seconds:live?360:60,
         allowOnline:false,allowCharges:false}}}};
   await page.getByRole("button",{name:"Close",exact:true}).click();
   await page.getByRole("button",{name:"任务中心",exact:true}).click();
@@ -140,6 +180,22 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   await center.getByLabel("工作流工程",{exact:true}).selectOption(projectId);
   await center.getByLabel("工作流技能",{exact:true}).selectOption("project:"+skill);
   await center.getByLabel("工作流凭据",{exact:true}).selectOption(credential.id);
+  if(parameters){
+    assert.equal(await center.getByLabel("下载元素参数",{exact:true}).inputValue(),"download");
+    await app.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},fixtureFile);
+    await center.getByRole("group",{name:"Skill 参数"}).getByRole("button",{name:"浏览",exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('input[aria-label="工程参考文件"]')?.value==="reference.txt");
+    await center.getByLabel("额外授权引用",{exact:true}).selectOption(credential.id);
+  }
+  if(steps){
+    await center.getByText("模型分析前的程序与只读 MCP 步骤",{exact:true}).click();
+    await center.getByRole("button",{name:"添加本地程序步骤"}).click();
+    await center.getByLabel("已授权程序",{exact:true}).selectOption(program.id);
+    await center.getByRole("button",{name:"添加只读 MCP 步骤"}).click();
+    await center.getByLabel("可信 MCP 服务",{exact:true}).selectOption(inspection.id);
+    await center.getByLabel("只读工具名称",{exact:true}).fill("echo");
+    await center.getByLabel("JSON 参数",{exact:true}).fill(JSON.stringify({text:"MCP_VERIFIED "+site.marker}));
+  }
   await center.getByLabel("报告目录（工程相对路径）",{exact:true}).fill(draft.options.report_dir);
   await center.getByLabel("模型策略",{exact:true}).selectOption(draft.options.workflow.policy.mode);
   const available=(await scheduler("list")).automationProfiles;
@@ -157,15 +213,20 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   const local=new Date(tomorrow.getTime()-tomorrow.getTimezoneOffset()*60000).toISOString().slice(0,16);
   await center.getByLabel("开始时间（本地）",{exact:true}).fill(local);
   await center.getByText("调度高级设置",{exact:true}).click();
-  await center.getByLabel("超时（秒）",{exact:true}).fill(String(draft.timeout));
+  if(!unbounded){
+    await center.getByRole("checkbox",{name:"不限运行时间，授权后可手动取消"}).uncheck();
+    await center.getByLabel("超时（秒）",{exact:true}).fill(String(draft.timeout));
+  }
   await center.getByRole("button",{name:"授权并保存",exact:true}).click();
   await center.getByText(draft.title,{exact:true}).waitFor();
   const task=(await scheduler("list")).tasks.find(item=>item.title===draft.title);
   assert(task?.authorized);
+  assert.equal(task.timeout,draft.timeout);
   assert.deepEqual(task.options.workflow.policy.profiles,profiles);
+  if(parameters)assert.deepEqual(task.options.workflow.parameters,inputs);
   report.checks.push("workflow_task_saved_via_desktop_form");
   async function terminal(id){
-    for(let attempt=0;attempt<(live?870:200);attempt++){
+    for(let attempt=0;attempt<(unbounded?1800:live?870:200);attempt++){
       const run=(await scheduler("list")).runs.find(item=>item.id===id);
       if(run&&!['queued','running','retry_wait'].includes(run.state))return run;
       await wait(500);
@@ -182,6 +243,10 @@ async function verifyWorkflow(page,credential,liveProfile,env){
     for(let attempt=0;;attempt++){
       try{await scheduler("list");break;}
       catch(error){if(attempt>=100)throw error;await wait(200);}
+    }
+    if(parameters){
+      assert.deepEqual((await scheduler("list")).tasks.find(value=>value.id===task.id).options.workflow.parameters,inputs);
+      report.checks.push("typed_parameters_picker_and_restart");
     }
   }
   let success;
@@ -206,7 +271,9 @@ async function verifyWorkflow(page,credential,liveProfile,env){
     }
   }else if(live)success=await runNow();
   if(success){
-    report.modelRequests=(success.details?.model_requests??0)-seen.length;
+    const total=success.details?.model_requests;
+    report.modelRequests=Number.isSafeInteger(total)&&total>=seen.length?total-seen.length:null;
+    report.mockModelRequests=seen.length;
     report.model="gemma4:31b";
     assert.equal(success.state,"succeeded",JSON.stringify(success));
     assert(report.modelRequests>=1&&report.modelRequests<=2);
@@ -226,6 +293,19 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   assert.equal(site.hits.download,1);
   assert.match((await runNow()).result,/无新增文件/);
   assert.equal(site.hits.download,1);
+  if(steps){
+    const result=fs.readFileSync(reportPath,"utf8");
+    const calls=fs.readFileSync(mcpHits,"utf8").trim().split("\n").map(line=>JSON.parse(line));
+    assert.equal(fs.readFileSync(stepHits,"utf8").replaceAll("\r\n","\n"),"verified\n");
+    assert.deepEqual(calls.map(item=>[item.tool,item.args?.text]),[
+      ["__tools_list__",undefined],["echo","MCP_VERIFIED "+site.marker],
+    ]);
+    assert(result.split("## 已核对的前序工具执行")[0].includes(site.marker),"The model report must independently cite the verified marker");
+    assert(result.includes("PROGRAM_VERIFIED "+artifact.toString().trim()));
+    assert(result.includes("MCP_VERIFIED "+site.marker));
+    report.checks.push("real_program_verified_input","actual_readonly_mcp_call","no_replay_after_model_retry");
+    return;
+  }
   if(!live){
     assert.deepEqual(seen,[primaryModel,fallbackModel,primaryModel,fallbackModel].map(model=>({model,containsArtifact:true,hasCredentials:false,tools:0})));
     report.mockModelRequests=seen.length;
@@ -281,7 +361,7 @@ async function verifyWorkflow(page,credential,liveProfile,env){
   report.checks.push("website_workflow_real_download","hash_verified","unchanged_skips_analysis");
 }
 
-async function verifyLiveSkillDraft(page,profile){
+async function verifyLiveSkillDraft(page,profile,env){
   const project=path.join(data,"skill fixture");
   fs.mkdirSync(project);
   fs.writeFileSync(path.join(project,"receipt.txt"),"VALID_FIXTURE_RECEIPT\n");
@@ -310,24 +390,97 @@ async function verifyLiveSkillDraft(page,profile){
   const manifest=await editor.locator("textarea").inputValue();
   assert(manifest.includes("receipt.txt"));
   assert(manifest.includes("VALID_FIXTURE_RECEIPT"));
+  if(nativeParameters){
+    await editor.getByRole("button",{name:"添加参数定义"}).click();
+    await editor.getByLabel("参数标识",{exact:true}).fill("review_marker");
+    await editor.getByLabel("显示名称",{exact:true}).fill("审阅标记");
+    await editor.getByLabel("默认值",{exact:true}).fill("NATIVE_PARAMETER_VERIFIED");
+  }
   await editor.getByRole("button",{name:"保存技能",exact:true}).click();
   await editor.waitFor({state:"hidden"});
   const skill=await page.evaluate(name=>window.localAgent.readSkill(name,"global"),name);
   assert.equal(skill.enabled,false);
   assert.equal(skill.manifest,manifest);
   report.checks.push("confirmed_native_manifest","saved_disabled");
+  if(nativeParameters){
+    assert.equal(skill.parameters.fields[0].default,"NATIVE_PARAMETER_VERIFIED");
+    await page.getByRole("button",{name:"启用",exact:true}).click();
+    await page.getByRole("button",{name:"添加到任务中心",exact:true}).click();
+    const center=page.getByRole("dialog",{name:"任务中心"});
+    assert.equal(await center.getByLabel("审阅标记",{exact:true}).inputValue(),"NATIVE_PARAMETER_VERIFIED");
+    await center.getByLabel("已保存的本地模型",{exact:true}).selectOption(profile);
+    await center.getByLabel("授权文件或目录（相对路径，每行一个）",{exact:true}).fill("receipt.txt");
+    await center.getByLabel("实际结果校验标记（可选）",{exact:true}).fill("VALID_FIXTURE_RECEIPT");
+    await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1});});
+    await center.getByRole("button",{name:"测试原生技能一次",exact:true}).click();
+    await center.getByLabel("测试运行结果",{exact:true}).getByRole("status").filter({hasText:/^成功 ·/}).waitFor({timeout:60_000});
+    assert.equal(nativeRequests,3);
+    const data=await page.evaluate(()=>window.localAgent.scheduler("list"));
+    assert.equal(data.tasks.length,0);
+    await center.getByRole("button",{name:"授权并保存",exact:true}).click();
+    await center.getByText("receipt-review",{exact:true}).waitFor();
+    const persisted=(await page.evaluate(()=>window.localAgent.scheduler("list"))).tasks.find(item=>item.title==="receipt-review");
+    assert.equal(persisted.options.native_skill.parameters.review_marker,"NATIVE_PARAMETER_VERIFIED");
+    await closeApp();
+    page=await launch(env);
+    const scheduler=(op,payload={})=>page.evaluate(({op,payload})=>window.localAgent.scheduler(op,payload),{op,payload});
+    for(let attempt=0;;attempt++){
+      try{await scheduler("list");break;}
+      catch(error){if(attempt>=100)throw error;await wait(200);}
+    }
+    const restored=(await scheduler("list")).tasks.find(item=>item.id===persisted.id);
+    assert.deepEqual(restored.options.native_skill,persisted.options.native_skill);
+    await page.evaluate(async({name,manifest,parameters})=>{
+      await window.localAgent.enableSkill(name,false,"global");
+      await window.localAgent.editSkill({name,manifest:manifest+"\nEdited after authorization.\n",edit:true,parameters},"global");
+      await window.localAgent.enableSkill(name,true,"global");
+    },{name,manifest,parameters:skill.parameters});
+    const {run_id}=await scheduler("run",{id:persisted.id});
+    let blocked;
+    for(let attempt=0;attempt<50;attempt++){
+      blocked=(await scheduler("list")).runs.find(item=>item.id===run_id);
+      if(blocked?.state==="waiting_approval")break;
+      await wait(200);
+    }
+    assert.equal(blocked?.code,"SKILL_AUTHORIZATION_CHANGED");
+    assert.equal(nativeRequests,3);
+    report.checks.push("native_schema_edit","native_skill_real_load_and_file_read","trial_keeps_schedule_unchanged","native_parameters_persisted");
+    report.checks.push("native_parameters_restored_after_restart","edited_skill_denied_without_reapproval");
+  }
 }
 
+let nativeRequests=0;
 async function seedMockSkill(env){
   provider=createServer(async(req,res)=>{
+    if(nativeParameters&&req.url==="/api/tags"){
+      res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({models:[{name:"skill-draft-fixture"}]}));return;
+    }
     if(req.url!=="/v1/chat/completions"){res.writeHead(404).end();return;}
     const chunks=[];
     for await(const chunk of req)chunks.push(chunk);
-    const {model}=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const body=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const {model}=body;
     if(model!=="skill-draft-fixture"){res.writeHead(400).end();return;}
     const content=JSON.stringify({name:"receipt-review",description:"Review the fixture receipt",instructions:"Read `receipt.txt` and check `VALID_FIXTURE_RECEIPT`."});
     const event=(delta,finish_reason)=>"data: "+JSON.stringify({id:"skill-draft-fixture",object:"chat.completion.chunk",created:1,
       model,choices:[{index:0,delta,finish_reason}]})+"\n\n";
+    if(nativeParameters&&JSON.stringify(body.messages).includes("Declared Skill inputs")){
+      const results=body.messages.filter(message=>message.role==="tool");
+      const next=results.length===0?"skill":results.length===1?"read":undefined;
+      if(!JSON.stringify(body.messages).includes("NATIVE_PARAMETER_VERIFIED"))return res.writeHead(400).end();
+      nativeRequests++;
+      res.writeHead(200,{"Content-Type":"text/event-stream"});
+      if(next){
+        const definition=body.tools.find(tool=>tool.function.name===next).function;
+        const arguments_=next==="skill"?{id:"receipt-review"}:{
+          [Object.keys(definition.parameters.properties).find(key=>/^(filePath|path|file_path)$/.test(key))]:"receipt.txt",
+        };
+        return res.end(event({role:"assistant",tool_calls:[{index:0,id:"call_"+next,type:"function",
+          function:{name:next,arguments:JSON.stringify(arguments_)}}]},"tool_calls")+"data: [DONE]\n\n");
+      }
+      if(!JSON.stringify(results.at(-1)).includes("VALID_FIXTURE_RECEIPT"))return res.destroy();
+      return res.end(event({role:"assistant",content:"VALID_FIXTURE_RECEIPT"},null)+event({},"stop")+"data: [DONE]\n\n");
+    }
     res.writeHead(200,{"Content-Type":"text/event-stream"}).end(event({role:"assistant",content},null)+event({},"stop")+"data: [DONE]\n\n");
   });
   await new Promise(resolve=>provider.listen(0,"127.0.0.1",resolve));
@@ -346,14 +499,14 @@ with closing(SQLiteStore()) as store:
 }
 
 async function run(){
-  site=await startSite();
+  site=await startSite(slowLogin?{firstPageDelayMs:13_000}:{});
   const env=Object.fromEntries(Object.entries(process.env).filter(([name])=>!name.startsWith("LCA_")&&name!=="ELECTRON_RUN_AS_NODE"));
   Object.assign(env,{LCA_DATA_DIR:path.join(data,"agent"),LCA_DESKTOP_DATA_DIR:path.join(data,"desktop"),
     LCA_PROVIDER:"ollama",LCA_OLLAMA_URL:"http://127.0.0.1:1",LCA_TEST_LOOPBACK_SITE:"1"});
   const liveProfile=live||skillOnly?seedLiveProfile(env):skillMock?await seedMockSkill(env):undefined;
   const page=await launch(env);
   await page.getByRole("button",{name:"Settings",exact:true}).click();
-  if(skillOnly||skillMock){await verifyLiveSkillDraft(page,liveProfile);report.status="PASS";return;}
+  if(skillOnly||skillMock){await verifyLiveSkillDraft(page,liveProfile,env);report.status="PASS";return;}
   await page.getByRole("button",{name:"凭据管理",exact:true}).click().catch(async error=>{
     report.settingsPanel=await page.locator(".settings-panel").innerText({timeout:1000}).catch(()=>"panel not mounted");
     throw error;
@@ -362,6 +515,7 @@ async function run(){
   await page.getByLabel("站点 Origin",{exact:true}).fill(site.origin);
   await page.getByLabel("网站用户名",{exact:true}).fill(site.username);
   await page.getByLabel("网站密码",{exact:true}).fill(site.password);
+  if(sessionReuse)await page.getByLabel("复用受保护登录会话",{exact:true}).check();
   await page.getByRole("button",{name:"保存凭据",exact:true}).click();
   await page.getByText("凭据已保存",{exact:true}).waitFor();
   const stored=fs.readFileSync(path.join(data,"desktop","website-credentials.json"),"utf8");
@@ -381,7 +535,14 @@ async function run(){
   assert.equal(site.hits.lookups,1);
   assert.equal(site.hits.download,0);
   report.checks.push("encrypted_at_rest","redacted_renderer","actual_chromium_post","authenticated_page");
+  if(slowLogin)report.checks.push("login_marker_returned_after_legacy_12_second_cutoff");
   if(live||process.argv.includes("--workflow"))await verifyWorkflow(page,result.entries[0],liveProfile,env);
+  if(sessionReuse){
+    assert.equal(site.hits.login,1);
+    const stored=fs.readFileSync(path.join(data,"desktop","website-credentials.json"),"utf8");
+    assert(!stored.includes(site.session));
+    report.checks.push("protected_cookie_reuse_without_repeated_login");
+  }
   report.hits=site.hits;
   report.status="PASS";
 }

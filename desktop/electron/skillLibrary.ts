@@ -86,7 +86,15 @@ export class SkillLibrary {
         throw new Error("技能工作流文件不可用");
       workflow=await readFile(workflowFile,"utf8");
     }
-    return {manifest:await readFile(manifest,"utf8"),folder,enabled:active,workflow};
+    const parameterFile=path.join(folder,"parameters.json");
+    let parameters:string|undefined;
+    if(!await absent(parameterFile)){
+      const parameterInfo=await lstat(parameterFile);
+      if(!parameterInfo.isFile()||parameterInfo.isSymbolicLink()||parameterInfo.size>64*1024||await realpath(parameterFile)!==parameterFile)
+        throw new Error("技能参数定义文件不可用");
+      parameters=await readFile(parameterFile,"utf8");
+    }
+    return {manifest:await readFile(manifest,"utf8"),folder,enabled:active,workflow,parameters};
   });}
   duplicate(name:string,newName:string){return this.serialize(async()=>{
     validateSkillName(newName);
@@ -122,7 +130,7 @@ export class SkillLibrary {
       return target;
     }finally{await rm(stage,{recursive:true,force:true});}
   });}
-  saveManifest(name:string,manifest:string,edit:boolean,workflow?:string){return this.serialize(async()=>{
+  saveManifest(name:string,manifest:string,edit:boolean,workflow?:string,parameters?:string){return this.serialize(async()=>{
     validateSkillName(name);validateManifest(name,manifest);
     const roots=await this.roots();
     const target=path.join(roots.disabled,name);
@@ -135,6 +143,7 @@ export class SkillLibrary {
         const folder=path.join(stage,"disabled",name);
         await writeFile(path.join(folder,"SKILL.md"),manifest,"utf8");
         if(workflow)await writeFile(path.join(folder,"workflow.json"),workflow,"utf8");
+        if(parameters)await writeFile(path.join(folder,"parameters.json"),parameters,"utf8");
         await this.replaceDisabled(roots,target,folder,name);
       }else{
         if(!await absent(target))throw new Error("技能名称已存在");
@@ -142,6 +151,7 @@ export class SkillLibrary {
         await mkdir(folder);
         await writeFile(path.join(folder,"SKILL.md"),manifest,{encoding:"utf8",flag:"wx"});
         if(workflow)await writeFile(path.join(folder,"workflow.json"),workflow,{encoding:"utf8",flag:"wx"});
+        if(parameters)await writeFile(path.join(folder,"parameters.json"),parameters,{encoding:"utf8",flag:"wx"});
         await rename(folder,target);
       }
     }finally{await rm(stage,{recursive:true,force:true});}

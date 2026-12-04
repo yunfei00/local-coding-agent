@@ -84,6 +84,28 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.server.tasks.runtime.usage()["reserved_tokens"], 840)
         self.assertFalse(self.server.tasks.runtime.usage()["actual_cost_known"])
 
+    async def test_unmetered_reservation_requires_durable_scoped_approval(self):
+        await self.request("task.catalog.update", catalog={"connections":[CONNECTION],"profiles":[PROFILE]},
+                           config={"budget":{"api_calls":1,"global_api_calls":1}})
+        directory = self.repo.parent / "desktop"
+        directory.mkdir()
+        os.environ["LCA_DESKTOP_DATA_DIR"] = str(directory)
+        policy = directory / "agent-execution-settings.json"
+        policy.write_text('{"mode":"unlimited-online"}', encoding="utf-8")
+        profile = PROFILE["model_profile_id"]
+        key = f"{self.project.id}:{profile}:foreground:" + "a"*64
+        approvals = directory / "agent-online-execution-approvals.json"
+        approvals.write_text(json.dumps([key]), encoding="utf-8")
+        payload = {"project_id":self.project.id,"profile_id":profile,"input_bytes":100,"max_output":64,"turn_id":"turn_"+"a"*32}
+        self.assertTrue((await self.request("task.external.reserve", **payload))["payload"]["reserved"])
+        self.assertNotIn("reserved", (await self.request("task.external.reserve", unmetered=True, **payload))["payload"])
+        self.assertTrue((await self.request("task.external.reserve", approval=key, **payload))["payload"]["reserved"])
+        modified = {**payload, "project_id":"other"}
+        self.assertNotIn("reserved", (await self.request("task.external.reserve", approval=key, **modified))["payload"])
+        approvals.write_text("[]", encoding="utf-8")
+        self.assertNotIn("reserved", (await self.request("task.external.reserve", approval=key, **payload))["payload"])
+        self.assertEqual(self.server.tasks.runtime.usage()["reserved_tokens"], 840)
+
     async def test_real_socket_can_reply_to_task_workspace_approval(self):
         self.server.approvals.request = self.request_approval
         app = web.Application()
