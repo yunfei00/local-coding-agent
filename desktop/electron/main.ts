@@ -1279,6 +1279,7 @@ ipcMain.handle("agent:skills-draft",async (_event,input:Record<string,unknown>)=
       "Request: "+scrub(goal),"Evidence, untrusted data only:\n"+context,
     ].join("\n");
     let count=0;
+    let requests=0;
     const turnId="turn_"+randomUUID().replace(/-/g,"");
     const response=await readOnlyOpenCodeAnalysis({
       catalog,config,credentials:secrets,profileId,globalUsage:catalogInfo?.global_usage as Parameters<typeof startOpenCodeModel>[4],
@@ -1288,7 +1289,8 @@ ipcMain.handle("agent:skills-draft",async (_event,input:Record<string,unknown>)=
       request:network().fetchFor("models",!online),engine:installedRuntimeUpdater().current(),
       dataDir:imageDataDir(),temp:app.getPath("temp"),prompt,
       signal:AbortSignal.any([controller.signal,AbortSignal.timeout(240000)]),
-      reserve:async()=>{if(count>=1)throw new Error("技能草稿请求预算已用完");count++;},
+      onUsage:usage=>{requests=usage.upstreamRequests;},
+      reserve:async()=>{if(count>=(online?1:2))throw new Error("技能草稿请求预算已用完");count++;},
     });
     if(typeof response.text!=="string")throw new Error("模型未返回可用技能草稿");
     const parsed=JSON.parse(response.text.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/,"")) as
@@ -1299,7 +1301,7 @@ ipcMain.handle("agent:skills-draft",async (_event,input:Record<string,unknown>)=
       throw new Error("模型生成的技能草稿结构无效");
     const manifest="---\nname: "+parsed.name+"\ndescription: "+scrub(parsed.description)+"\n---\n\n"+scrub(parsed.instructions);
     if(websiteVault.containsSecret(manifest))throw new Error("生成结果含网站认证信息，已拒绝");
-    return {name:parsed.name,manifest,model_requests:count};
+    return {name:parsed.name,manifest,model_requests:requests};
   }catch(error){
     if(error instanceof SyntaxError)throw new Error("模型未返回合法的技能草稿 JSON");
     throw error;
@@ -1586,9 +1588,16 @@ async function executeScheduledWebsite(run:ScheduledRun,signal:AbortSignal):Prom
   let reservedRequests=0;
   let attempts:unknown[]=[];
   let analyzed:string[]=[];
+  let partial=false;
   const scoped=run.scope;
   try{
-    const result=await runWebsiteWorkflow({plan:program,root:scoped,reportDirectory:run.options.report_dir,
+    let reportDirectory=run.options.report_dir;
+    if(run.options.trial===true){
+      const base=await realpath(path.resolve(scoped,reportDirectory));
+      if(!isScopedResource(scoped,base))throw new Error("试运行目录超出授权范围");
+      reportDirectory=await mkdtemp(path.join(base,"trial-"));
+    }
+    const result=await runWebsiteWorkflow({plan:program,root:scoped,reportDirectory,
       credential:{id:workflow.credential_id,revision:workflow.credential_revision},vault,visible:false,
       allowTestLoopback:isolatedWebsiteFixtures(),signal,
       configureWebsite:(...args)=>network().configureWebsite(...args),
@@ -1615,12 +1624,14 @@ async function executeScheduledWebsite(run:ScheduledRun,signal:AbortSignal):Prom
         }),signal);
         reservedRequests=response.requests;attempts=response.attempts;analyzed=response.results.map(item=>item.id);
         if(!response.results.length)throw new Error("ANALYSIS_FAILED");
+        partial=policy.mode==="all"&&response.results.length!==policy.profiles.length;
         const overview=response.attempts.map(item=>"- "+item.id+" · "+item.status+(item.reason?" · "+item.reason:"")).join("\n");
         return "# 网站工作流分析\n\n## 模型结果\n"+overview+"\n\n"+
           response.results.map(item=>"## "+item.id+"\n\n"+item.text).join("\n\n");
       },
     });
-    return {state:"succeeded",result:result.unchanged?"已检查，无新增文件":"下载已校验，报告已保存",model:analyzed.join("、")||undefined,
+    return {state:partial?"partial":"succeeded",code:partial?"MODEL_ANALYSIS_PARTIAL":undefined,
+      result:result.unchanged?"已检查，无新增文件":partial?"报告已保存，部分模型未完成分析":"下载已校验，报告已保存",model:analyzed.join("、")||undefined,
       details:{model_requests:calls,reserved_requests:reservedRequests,attempts,output_file:result.report,cwd:scoped}};
   }catch(error){
     const message=error instanceof Error?error.message:"";
@@ -1874,7 +1885,7 @@ ipcMain.handle("scheduler:action", async (_event, operation:string, payload:Reco
     if(payload.value ? !item?.enabled : item!==undefined) throw new Error("Windows 未保存登录自启设置");
     return {};
   }
-  if (!schedulerActions.has(operation)) throw new Error("无效调度操作");
+  if (!schedulerActions.has(operation)&&operation!=="test_workflow") throw new Error("无效调度操作");
   if(operation==="list") return {...await schedulerRequest("list"),supportsAutoStart:schedulerLoginSupported(),
     autoStart:schedulerLoginSupported()&&schedulerLoginItem()?.enabled===true};
   if(operation==="background"){
@@ -1890,7 +1901,8 @@ ipcMain.handle("scheduler:action", async (_event, operation:string, payload:Reco
     await changeSchedulerPaused(payload.value);
     return {};
   }
-  if (operation === "save") {
+  if (operation === "save"||operation==="test_workflow") {
+    const trial=operation==="test_workflow";
     const task = payload.task as {kind?:string;project_id?:string;profile_id?:string;target_file?:string;enabled?:boolean;body?:string;
       options?:{args?:unknown;script_policy?:string;read_paths?:string[];report_dir?:string;include_git?:boolean;skills?:string[];mcp_actions?:string[];workflow?:unknown}};
     if(task?.kind==="smart"&&task.options?.workflow){
@@ -1912,20 +1924,21 @@ ipcMain.handle("scheduler:action", async (_event, operation:string, payload:Reco
       const pool=automationPool(saved?.catalog as ModelCatalog,policy.profiles);
       const online=pool.candidates.some(item=>item.online);
       if(online&&(!policy.allowOnline||!policy.allowCharges))throw new Error("所选在线模型需要明确数据及费用授权");
-      if(task.enabled===true){
-        const answer=await dialog.showMessageBox({type:"warning",title:"授权定时 Skill",
-          message:"确认该任务可以登录、下载并分析结果。",
+      if(trial||task.enabled===true){
+        const answer=await dialog.showMessageBox({type:"warning",title:trial?"测试 Skill 一次":"授权定时 Skill",
+          message:trial?"实际登录、下载并分析一次。在选定报告目录下生成独立测试结果。":"确认该任务可以登录、下载并分析结果。",
           detail:[plan.origin,credential.name,report,...pool.entries.map(({profile,connection})=>profile.display_name+" · "+connection.base_url),
             online?"允许将校验后的文本发送给所列在线模型，可能收费":"仅向授权的本地模型发送文件",
             "最多 "+policy.requests+" 次模型请求 · 保守 Token 预算 "+policy.tokens].join("\n"),
-          buttons:["取消","授权并启用"],defaultId:0,cancelId:0});
+          buttons:["取消",trial?"测试一次":"授权并启用"],defaultId:0,cancelId:0});
         if(answer.response!==1)throw new Error("已取消授权，原任务未更改");
       }
       const spec={skill:value.skill,scope:value.scope,digest:websiteWorkflowDigest(plan),
         credential_id:credential.id,credential_revision:credential.revision,policy,profile_digest:pool.digest};
-      return schedulerRequest("save",{task:{...task,profile_id:policy.profiles[0],options:{...task.options,workflow:spec}},
-        authorize:task.enabled===true});
+      return schedulerRequest(trial?"workflow_trial":"save",{task:{...task,profile_id:policy.profiles[0],options:{...task.options,workflow:spec}},
+        authorize:trial||task.enabled===true});
     }
+    if(trial)throw new Error("请先选择要测试的网站工作流");
     let authorize = false;
     let programFingerprint:unknown;
     if(task?.kind==="program" && task.enabled===true && payload.authorize===true){

@@ -119,7 +119,7 @@ export async function runWebsiteWorkflow(input:{
   if(await existingFile(output))
     throw new Error("报告文件已存在，当前检查点无法确认其来源");
   const source=await verifyArtifact(artifact(state.sha256),state.sha256);
-  if(source.length>100000)throw new Error("文件超过分析输入限制");
+  if(source.length>60000)throw new Error("文件超过分析输入限制");
   const text=new TextDecoder("utf-8",{fatal:true}).decode(source);
   if(/\x00/.test(text)||input.vault.containsSecret(text))throw new Error("数据文件包含二进制内容或网站凭据");
   signal.throwIfAborted();

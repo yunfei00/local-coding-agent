@@ -15,9 +15,26 @@ const directory=path.join(root,"validation-reports");
 fs.mkdirSync(directory,{recursive:true});
 const data=fs.mkdtempSync(path.join(directory,"v250-website-"));
 const live=process.argv.includes("--live");
+const skillOnly=process.argv.includes("--skill-live");
 const executable=process.argv.find(arg=>arg.startsWith("--exe="))?.slice(6);
-const report={status:"FAIL",live,modelRequests:0,checks:[]};
+const report={status:"FAIL",live:live||skillOnly,modelRequests:0,checks:[]};
 let app,site,provider;
+
+async function launch(env){
+  app=executable?await launchPortable(executable,env,["--disable-gpu"]):
+    await _electron.launch({executablePath:require("../../desktop/node_modules/electron"),args:[path.join(root,"desktop"),"--disable-gpu"],env});
+  const page=await app.firstWindow();
+  page.setDefaultTimeout(20000);
+  return page;
+}
+
+async function closeApp(){
+  if(!app)return;
+  const instance=app;
+  app=null;
+  if(executable)await instance.close();
+  else assert(!(await closeOwnedApplication(instance,instance.process())).forced);
+}
 
 function seedLiveProfile(env){
   const python=path.join(root,".venv","Scripts","python.exe");
@@ -41,11 +58,13 @@ print(profile["model_profile_id"])
 `,existing],{env,cwd:root,encoding:"utf8"}).trim();
 }
 
-async function verifyWorkflow(page,credential,liveProfile){
+async function verifyWorkflow(page,credential,liveProfile,env){
   const project=path.join(data,"fixture project");
   const output=path.join(project,"reports");
   fs.mkdirSync(output,{recursive:true});
   const seen=[];
+  const primary="workflow-primary-profile",fallback="workflow-fallback-profile",connection="workflow-test-connection";
+  const primaryModel="synthetic-workflow-primary",fallbackModel="synthetic-workflow-fallback";
   if(!live)provider=createServer(async(req,res)=>{
     if(req.method!=="POST"||req.url!=="/v1/chat/completions"){res.writeHead(404).end();return;}
     const chunks=[];
@@ -53,7 +72,9 @@ async function verifyWorkflow(page,credential,liveProfile){
     const body=Buffer.concat(chunks).toString("utf8"),value=JSON.parse(body);
     seen.push({model:value.model,containsArtifact:body.includes(site.marker),
       hasCredentials:body.includes(site.password)||body.includes(site.username),tools:value.tools?.length??0});
-    if(seen.length===1){res.writeHead(400,{"Content-Type":"application/json"}).end('{"error":{"message":"controlled fixture rejection"}}');return;}
+    if(value.model===primaryModel||seen.filter(item=>item.model===fallbackModel).length===1){
+      res.writeHead(400,{"Content-Type":"application/json"}).end('{"error":{"message":"controlled fixture rejection"}}');return;
+    }
     const event=(delta,finish_reason)=>"data: "+JSON.stringify({id:"workflow-fixture",object:"chat.completion.chunk",
       created:1,model:value.model,choices:[{index:0,delta,finish_reason}]})+"\n\n";
     res.writeHead(200,{"Content-Type":"text/event-stream"}).end(event({role:"assistant",content:"核验标记 "+site.marker},null)+
@@ -67,13 +88,15 @@ async function verifyWorkflow(page,credential,liveProfile){
   const projectId=(await scheduler("list")).projects.find(item=>path.normalize(item.path)===path.normalize(project))?.id;
   assert(projectId);
   const base=(await modelCatalog("task.catalog.get")).payload.catalog;
-  const profile=liveProfile??"workflow-test-profile",connection="workflow-test-connection",model="synthetic-workflow-model";
+  const profiles=live?[liveProfile]:[primary,fallback];
   if(live)assert.deepEqual(base.profiles.map(item=>item.model_id),["gemma4:31b"]);
   else await modelCatalog("task.catalog.update",{catalog:{connections:[...base.connections,{
     connection_id:connection,display_name:"Workflow model fixture",provider_type:"ollama",enabled:true,
     base_url:"http://127.0.0.1:"+provider.address().port,credential_reference:null,
-  }],profiles:[...base.profiles,{model_profile_id:profile,connection_id:connection,model_id:model,
-    display_name:"Workflow model fixture",max_output_tokens:256}]}});
+  }],profiles:[...base.profiles,...[primaryModel,fallbackModel].map((model_id,index)=>({
+    model_profile_id:profiles[index],connection_id:connection,model_id,
+    display_name:model_id,max_output_tokens:256,
+  }))]}});
   const skill="fixture-release-review";
   await page.evaluate(async({skill,origin})=>{
     await window.localAgent.editSkill({name:skill,manifest:"---\nname: "+skill+"\ndescription: Fixture release review\n---\n\nRead release data.",edit:false,
@@ -82,12 +105,12 @@ async function verifyWorkflow(page,credential,liveProfile){
     await window.localAgent.enableSkill(skill,true,"project");
   },{skill,origin:site.origin});
   assert((await scheduler("workflow_choices",{project_id:projectId})).skills.some(item=>item.name===skill&&item.scope==="project"));
-  const {task}=await scheduler("save",{task:{kind:"smart",title:"测试网站报告",body:"Analyze approved data",project_id:projectId,
+  const draft={kind:"smart",title:"测试网站报告",body:"Analyze approved data",project_id:projectId,
     zone:"UTC",rule:{type:"once",at:Date.now()+86400000},enabled:true,timeout:live?420:85,retries:0,missed:"skip",options:{report_dir:"reports",
-      workflow:{skill,scope:"project",credential_id:credential.id,policy:{mode:"fixed",profiles:[profile],requests:2,tokens:50000,seconds:live?360:60,
-        allowOnline:false,allowCharges:false}}}}});
-  async function runNow(){
-    const {run_id:id}=await scheduler("run",{id:task.id});
+      workflow:{skill,scope:"project",credential_id:credential.id,policy:{mode:live?"fixed":"priority",profiles,requests:live?2:4,tokens:50000,seconds:live?360:60,
+        allowOnline:false,allowCharges:false}}}};
+  const {task}=await scheduler("save",{task:draft});
+  async function terminal(id){
     for(let attempt=0;attempt<(live?870:200);attempt++){
       const run=(await scheduler("list")).runs.find(item=>item.id===id);
       if(run&&!['queued','running','retry_wait'].includes(run.state))return run;
@@ -95,10 +118,17 @@ async function verifyWorkflow(page,credential,liveProfile){
     }
     throw new Error("工作流验收超时");
   }
+  async function runNow(){return terminal((await scheduler("run",{id:task.id})).run_id);}
   if(!live){
     const failure=await runNow();
     assert.equal(failure.state,"failed",JSON.stringify(failure));
     assert.equal(failure.code,"ANALYSIS_FAILED");
+    await closeApp();
+    page=await launch(env);
+    for(let attempt=0;;attempt++){
+      try{await scheduler("list");break;}
+      catch(error){if(attempt>=100)throw error;await wait(200);}
+    }
   }
   const success=live?await runNow():undefined;
   if(success){
@@ -117,11 +147,54 @@ async function verifyWorkflow(page,credential,liveProfile){
   assert.match((await runNow()).result,/无新增文件/);
   assert.equal(site.hits.download,1);
   if(!live){
-    assert.deepEqual(seen,Array.from({length:2},()=>({model,containsArtifact:true,hasCredentials:false,tools:0})));
+    assert.deepEqual(seen,[primaryModel,fallbackModel,primaryModel,fallbackModel].map(model=>({model,containsArtifact:true,hasCredentials:false,tools:0})));
     report.mockModelRequests=seen.length;
-    report.checks.push("analysis_resumes_without_download");
+    report.checks.push("priority_fallback","analysis_resumes_without_download_after_restart");
+    const originalTasks=(await scheduler("list")).tasks;
+    await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1});});
+    const {run_id}=await scheduler("test_workflow",{task:{...draft,enabled:false,options:{...draft.options,
+      workflow:{...draft.options.workflow,policy:{...draft.options.workflow.policy,mode:"fixed",profiles:[fallback],requests:1}},
+    }}});
+    const trial=await terminal(run_id);
+    assert.equal(trial.state,"succeeded",JSON.stringify(trial));
+    assert.match(path.relative(output,trial.details.output_file),/^trial-[a-z0-9]+[\\/]report-/i);
+    assert(fs.readFileSync(trial.details.output_file,"utf8").includes(site.marker));
+    assert.deepEqual((await scheduler("list")).tasks,originalTasks);
+    assert.equal(site.hits.download,2);
+    report.trial={mockModelRequests:seen.length-report.mockModelRequests,downloads:1};
+    report.checks.push("one_shot_trial_uses_own_output_and_leaves_schedule_unchanged");
   }
   report.checks.push("website_workflow_real_download","hash_verified","unchanged_skips_analysis");
+}
+
+async function verifyLiveSkillDraft(page,profile){
+  const project=path.join(data,"skill fixture");
+  fs.mkdirSync(project);
+  fs.writeFileSync(path.join(project,"receipt.txt"),"VALID_FIXTURE_RECEIPT\n");
+  await app.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},project);
+  await page.getByRole("button",{name:"Close",exact:true}).click();
+  assert.equal((await page.evaluate(()=>window.localAgent.openProject())).canceled,false);
+  await page.getByLabel("Chat model",{exact:true}).selectOption("profile:"+profile);
+  await page.locator(".composer textarea").fill("请把下面的流程保存为 Skill 草稿。步骤是读取当前工程 receipt.txt，检查文件是否包含 VALID_FIXTURE_RECEIPT 并报告结果。使用技能名称 receipt-review，保持简短。");
+  await page.locator(".send-button").click();
+  const accept=page.getByRole("button",{name:"编辑并确认技能",exact:true});
+  await accept.waitFor({timeout:260000});
+  const card=page.locator("[data-model-requests]").filter({has:accept});
+  report.modelRequests=Number(await card.getAttribute("data-model-requests"));
+  report.model="gemma4:31b";
+  assert(report.modelRequests>=1&&report.modelRequests<=2);
+  await accept.click();
+  const editor=page.getByRole("region",{name:"技能编辑器"});
+  const name=await editor.getByLabel("技能标识",{exact:true}).inputValue();
+  const manifest=await editor.getByLabel("SKILL.md",{exact:true}).inputValue();
+  assert(manifest.includes("receipt.txt"));
+  assert(manifest.includes("VALID_FIXTURE_RECEIPT"));
+  await editor.getByRole("button",{name:"保存技能",exact:true}).click();
+  await editor.waitFor({state:"hidden"});
+  const skill=await page.evaluate(name=>window.localAgent.readSkill(name,"global"),name);
+  assert.equal(skill.enabled,false);
+  assert.equal(skill.manifest,manifest);
+  report.checks.push("real_composer_skill_draft","confirmed_native_manifest","saved_disabled");
 }
 
 async function run(){
@@ -129,12 +202,10 @@ async function run(){
   const env=Object.fromEntries(Object.entries(process.env).filter(([name])=>!name.startsWith("LCA_")&&name!=="ELECTRON_RUN_AS_NODE"));
   Object.assign(env,{LCA_DATA_DIR:path.join(data,"agent"),LCA_DESKTOP_DATA_DIR:path.join(data,"desktop"),
     LCA_PROVIDER:"ollama",LCA_OLLAMA_URL:"http://127.0.0.1:1",LCA_TEST_LOOPBACK_SITE:"1"});
-  const liveProfile=live?seedLiveProfile(env):undefined;
-  app=executable?await launchPortable(executable,env,["--disable-gpu"]):
-    await _electron.launch({executablePath:require("../../desktop/node_modules/electron"),args:[path.join(root,"desktop"),"--disable-gpu"],env});
-  const page=await app.firstWindow();
-  page.setDefaultTimeout(20000);
+  const liveProfile=live||skillOnly?seedLiveProfile(env):undefined;
+  const page=await launch(env);
   await page.getByRole("button",{name:"Settings",exact:true}).click();
+  if(skillOnly){await verifyLiveSkillDraft(page,liveProfile);report.status="PASS";return;}
   await page.getByRole("button",{name:"凭据管理",exact:true}).click().catch(async error=>{
     report.settingsPanel=await page.locator(".settings-panel").innerText({timeout:1000}).catch(()=>"panel not mounted");
     throw error;
@@ -162,18 +233,13 @@ async function run(){
   assert.equal(site.hits.lookups,1);
   assert.equal(site.hits.download,0);
   report.checks.push("encrypted_at_rest","redacted_renderer","actual_chromium_post","authenticated_page");
-  if(live||process.argv.includes("--workflow"))await verifyWorkflow(page,result.entries[0],liveProfile);
+  if(live||process.argv.includes("--workflow"))await verifyWorkflow(page,result.entries[0],liveProfile,env);
   report.hits=site.hits;
   report.status="PASS";
 }
 
 run().catch(error=>{report.error=String(error.stack||error).slice(0,1600);process.exitCode=1;}).finally(async()=>{
-  if(app){
-    try{
-      if(executable)await app.close();
-      else assert(!(await closeOwnedApplication(app,app.process())).forced);
-    }catch{report.status="FAIL";process.exitCode=1;}
-  }
+  try{await closeApp();}catch{report.status="FAIL";process.exitCode=1;}
   if(site)await site.close();
   if(provider){provider.closeAllConnections();await new Promise(resolve=>provider.close(resolve));}
   fs.writeFileSync(path.join(data,"report.json"),JSON.stringify(report,null,2));

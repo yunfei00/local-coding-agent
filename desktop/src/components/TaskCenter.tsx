@@ -86,7 +86,7 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
         setRecommendation(found.warning??"已识别可用运行环境，保存前可检查或修改。");
       }
       if(op==="pick_working_directory"&&typeof result.cwd==="string")setProgram("cwd",result.cwd);
-      if(op==="test_program"&&typeof result.run_id==="string")setTrialId(result.run_id);
+      if((op==="test_program"||op==="test_workflow")&&typeof result.run_id==="string")setTrialId(result.run_id);
       setData(await window.localAgent.scheduler("list") as Data);
       if(saved) edit(null);
     } catch(cause){setError(cause instanceof Error?cause.message:"任务中心操作失败");}
@@ -259,13 +259,16 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
         <div className="scheduler-row scheduler-wide"><button disabled={busy||Boolean(workflow&&!workflow.policy.profiles.length)} type="submit">{draft.kind!=="reminder"&&draft.enabled?"授权并保存":"保存任务"}</button>
           {draft.kind==="program"&&<button disabled={busy||!draft.title.trim()||!program.program||Boolean(trial&&active.has(trial.state))} type="button"
             onClick={()=>void act("test_program",{task:{...draft,options:program,body:draft.body||"运行本地脚本"}})}>测试运行</button>}
+          {workflow&&<button disabled={busy||!draft.title.trim()||!chosenSkill||!workflow.credential_id||!workflow.policy.profiles.length||
+            !program.report_dir||Boolean(trial&&active.has(trial.state))} type="button"
+            onClick={()=>void act("test_workflow",{task:draft})}>测试 Skill 一次</button>}
           <button type="button" onClick={()=>void act("preview",{task:draft})}>预览下次时间</button><button type="button" onClick={()=>edit(null)}>取消编辑</button>
           {preview!==null&&<output>{format(preview)}</output>}
         </div>
-        {draft.kind==="program"&&trial&&<div className="scheduler-wide" aria-label="测试运行结果">
+        {(draft.kind==="program"||workflow)&&trial&&<div className="scheduler-wide" aria-label="测试运行结果">
           <p role="status">{states[trial.state]??trial.state} · {trial.code||trial.result||"等待执行结果"}</p>
           {trial.details&&<>
-            <p>{trial.details.cwd} · 退出码 {trial.details.exit_code??"—"} · {trial.details.duration_ms} ms</p>
+            {draft.kind==="program"&&<p>{trial.details.cwd} · 退出码 {trial.details.exit_code??"—"} · {trial.details.duration_ms} ms</p>}
             {trial.details.stdout&&<pre>{trial.details.stdout}</pre>}
             {trial.details.stderr&&<pre>{trial.details.stderr}</pre>}
             {trial.details.output_file&&<p>{trial.details.output_file}</p>}

@@ -14,7 +14,7 @@ export async function readOnlyOpenCodeAnalysis(input:{
   onUsage?:(usage:ReturnType<Awaited<ReturnType<typeof startOpenCodeModel>>["usage"]>)=>void;
   engine:{binary:string;version:string;sha256:string};temp:string;dataDir:string;prompt:string;signal:AbortSignal;
 }){
-  if(!input.prompt||Buffer.byteLength(input.prompt)>131072)throw new Error("分析输入超过限制");
+  if(!input.prompt||Buffer.byteLength(input.prompt)>65536)throw new Error("分析输入超过限制");
   input.signal.throwIfAborted();
   const release=await acquireEngineLease(input.dataDir);
   const supervisor=new OpenCodeSupervisor();

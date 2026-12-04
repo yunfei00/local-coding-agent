@@ -375,7 +375,7 @@ class AgentServer:
             elif kind == "save":
                 result = {"task": scheduler.save(payload["task"], payload.get("authorize") is True,
                     program_fingerprint=payload.get("program_fingerprint"))}
-            elif kind == "program_trial":
+            elif kind in ("program_trial", "workflow_trial"):
                 if self.store.get_setting("scheduler.paused") == "1":
                     raise ValueError("调度已暂停，请先恢复调度")
                 result = scheduler.save(payload["task"], payload.get("authorize") is True,

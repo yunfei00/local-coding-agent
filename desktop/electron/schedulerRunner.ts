@@ -3,7 +3,7 @@ export type ScheduledRun = {
   project_id:string | null; profile_id:string | null; target_file:string; expected:string;
   scope:[string,{model_profile_id:string;model_id:string},{connection_id:string;base_url:string;provider_type:string}] | string | null;
   options?:{read_paths?:string[];report_dir?:string;include_git?:boolean;skills?:string[];mcp_actions?:string[];
-    notify_success?:boolean;notify_failure?:boolean;workflow?:unknown};
+    notify_success?:boolean;notify_failure?:boolean;workflow?:unknown;trial?:boolean};
 };
 export type ScheduledResult = {state:"succeeded"|"failed"|"partial"|"waiting_approval"|"interrupted"; code?:string; result?:string; model?:string; retryable?:boolean;
   details?:{model_requests:number;reserved_requests?:number;attempts?:unknown[];output_file?:string;cwd?:string}};

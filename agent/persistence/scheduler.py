@@ -288,14 +288,14 @@ class TaskSchedulerStore:
         kind, zone = data.get("kind"), data.get("zone")
         if kind not in ("reminder", "smart", "program"):
             raise ValueError("无效任务类型")
-        if trial and (kind != "program" or not authorize or not program_fingerprint):
-            raise ValueError("试运行需要确认本地程序授权")
         options = {}
         if kind == "program":
             from agent.tools.scheduled_program import validate_program
             options = validate_program(data.get("options"))
         if kind == "smart" and data.get("options"):
             options=smart_options(data["options"])
+        if trial and (not authorize or not (kind == "program" and program_fingerprint or kind == "smart" and options.get("workflow"))):
+            raise ValueError("试运行需要确认程序或工作流授权")
         if kind != "reminder" and isinstance(data.get("options"),dict):
             for name in ("notify_success","notify_failure"):
                 if name in data["options"]:
@@ -339,7 +339,7 @@ class TaskSchedulerStore:
             if trial and self.db.execute("""SELECT 1 FROM scheduled_runs r
                     JOIN scheduled_tasks t ON t.id=r.task_id
                     WHERE r.state IN ('queued','running','retry_wait') AND json_extract(t.options,'$.trial')=1""").fetchone():
-                raise ValueError("已有测试程序正在运行或排队")
+                raise ValueError("已有测试任务正在运行或排队")
             previous = self._task(data["id"]) if data.get("id") else None
             if previous and data.get("revision") != previous["revision"]:
                 raise ValueError("任务已更新，请刷新后再编辑")
