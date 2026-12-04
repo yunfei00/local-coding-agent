@@ -156,6 +156,22 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/p1-skills-discovery.cjs
 
+      - name: Windows v2.5 local program editor and tray execution
+        if: runner.os == 'Windows'
+        run: node scripts/validation/scheduler-desktop.cjs --local-task-ui
+
+      - name: Windows v2.5 image import compatibility
+        if: runner.os == 'Windows'
+        run: node scripts/validation/opencode/vision-input.cjs --mock --compatibility --cpu
+
+      - name: Windows v2.5 protected model configuration migration
+        if: runner.os == 'Windows'
+        run: node scripts/validation/v250-model-transfer.cjs
+
+      - name: Windows v2.5 isolated website authentication
+        if: runner.os == 'Windows'
+        run: node scripts/validation/v250-website.cjs
+
       - name: Native MCP stdio and Streamable HTTP integration
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/p2-mcp-native.cjs

@@ -1,21 +1,61 @@
 import { nativeImage, type NativeImage } from "electron";
+import { execFile } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { lstat, mkdir, open, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { checkImageDimensions, fittedImageSize, imageHeader, MAX_IMAGE_BYTES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS,
+import { checkImageDimensions, fittedImageSize, pngHeader, MAX_IMAGE_BYTES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS,
   MAX_SOURCE_SIDE, type ImageMeta, type ImageMime } from "./visionInput";
 
 type SourceInfo = { width:number; height:number; size:number };
+type ImageDecoder = { executable:string; args:string[]; cwd:string };
 const draftKey = randomBytes(32);
+let decoding = false;
 
-export function decodeImage(bytes: Buffer, originalName: string) {
-  if (!bytes.length || bytes.length > MAX_SOURCE_BYTES) throw new Error("原始图片不得超过 50 MiB");
-  const {mime,width,height}=imageHeader(bytes);
+function normalizePixels(bytes:Buffer, decoder:ImageDecoder) {
+  if(decoding)throw new Error("正在处理图片，请稍后重新添加");
+  decoding=true;
+  return new Promise<{data:Buffer;width:number;height:number}>((resolve,reject)=>{
+    const child=execFile(decoder.executable,decoder.args,{
+      cwd:decoder.cwd,windowsHide:true,timeout:30000,maxBuffer:70*1024*1024,encoding:"buffer",
+    },(error,stdout,stderr)=>{
+      decoding=false;
+      if(error){
+        const reason=stderr.toString("utf8").trim();
+        const messages:Record<string,string>={
+          FORMAT:"图片格式不支持，请选择 PNG、JPEG、静态 WebP 或 BMP",
+          PIXELS:"图片超过安全解码上限（6400 万像素，单边 32768）",
+          BYTES:"原始图片不得超过 50 MiB",
+          ANIMATED:"暂不支持动态图片",
+          DAMAGED:"图片已截断或损坏，无法解码",
+        };
+        reject(new Error(messages[reason]??"图片解码器未完成，请检查应用或尝试较小的图片"));
+        return;
+      }
+      try {
+        const end=stdout.indexOf(10);
+        if(end<1||end>128)throw new Error();
+        const {width,height}=JSON.parse(stdout.toString("ascii",0,end));
+        if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height))throw new Error();
+        resolve({width,height,data:stdout.subarray(end+1)});
+      } catch {reject(new Error("图片解码器返回的数据无效"));}
+    });
+    child.stdin?.on("error",()=>{}).end(bytes);
+  });
+}
+
+export async function decodeImage(bytes:Buffer, originalName:string, decoder:ImageDecoder) {
+  if (!bytes.length) throw new Error("图片文件为空");
+  if (bytes.length > MAX_SOURCE_BYTES) throw new Error("原始图片不得超过 50 MiB");
+  const jpeg=bytes[0]===0xff && bytes[1]===0xd8;
+  const png=bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
+  const {width,height,data}=png ? {...pngHeader(bytes),data:bytes} : await normalizePixels(bytes,decoder);
   if (!width || !height || width > MAX_SOURCE_SIDE || height > MAX_SOURCE_SIDE || width * height > MAX_SOURCE_PIXELS)
     throw new Error("图片超过安全解码上限（6400 万像素，单边 32768）");
-  const name=path.basename(originalName).replace(/[\x00-\x1f\x7f]/g,"").slice(0,140);
-  if (mime==="image/png" ? !/\.png$/i.test(name) : !/\.jpe?g$/i.test(name)) throw new Error("图片名称与真实格式不一致");
-  const image=nativeImage.createFromBuffer(bytes);
+  const mime=jpeg?"image/jpeg":"image/png";
+  const original=path.basename(originalName).replace(/[\x00-\x1f\x7f]/g,"").slice(0,134);
+  const name=(mime==="image/jpeg"?/\.jpe?g$/i:/\.png$/i).test(original)
+    ? original : (path.parse(original).name || "图片")+(jpeg?".jpg":".png");
+  const image=nativeImage.createFromBuffer(data);
   if (image.isEmpty()) throw new Error("图片无法解码");
   return encodeWithin(image,name,mime,{width,height,size:bytes.length},MAX_IMAGE_BYTES);
 }
@@ -92,7 +132,7 @@ export function fitImagesToTurn(files:PreparedImage[],limit:number) {
   });
 }
 
-export async function readSelectedImage(file:string) {
+export async function readSelectedImage(file:string, decoder:ImageDecoder) {
   const info=await lstat(file);
   if (!info.isFile() || !info.size || info.size>MAX_SOURCE_BYTES) throw new Error("请选择不超过 50 MiB 的本地图片文件");
   const handle=await open(file,"r");
@@ -100,7 +140,7 @@ export async function readSelectedImage(file:string) {
     const buffer=Buffer.alloc(info.size+1);
     const {bytesRead}=await handle.read(buffer,0,buffer.length,0);
     if (bytesRead!==info.size) throw new Error("图片在读取时发生变化");
-    return decodeImage(buffer.subarray(0,bytesRead),path.basename(file));
+    return decodeImage(buffer.subarray(0,bytesRead),path.basename(file),decoder);
   } finally {await handle.close();}
 }
 

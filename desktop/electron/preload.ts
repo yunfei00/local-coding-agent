@@ -5,6 +5,7 @@ type AgentEventHandler = (event: unknown) => void;
 
 contextBridge.exposeInMainWorld("localAgent", {
   scheduler: (operation:string,payload:Record<string,unknown>={}) => ipcRenderer.invoke("scheduler:action", operation,payload),
+  websiteCredential:(operation:string,payload:Record<string,unknown>={})=>ipcRenderer.invoke("agent:website-credential",operation,payload),
   auditSkill:(name:string,scope?:string)=>ipcRenderer.invoke("agent:skills-audit",name,scope),
   installSkillZip:(name:string,scope:string)=>ipcRenderer.invoke("agent:skills-zip",name,scope),
   installGitHubSkill:(name:string,repo:string,revision:string,scope:string)=>ipcRenderer.invoke("agent:skills-github",name,repo,revision,scope),
@@ -14,6 +15,11 @@ contextBridge.exposeInMainWorld("localAgent", {
   discardSkillBackup:(name:string,scope:string)=>ipcRenderer.invoke("agent:skills-discard-backup",name,scope),
   rollbackSkill:(name:string,scope:string)=>ipcRenderer.invoke("agent:skills-rollback",name,scope),
   listSkills:(scope?:string)=>ipcRenderer.invoke("agent:skills-list",scope),
+  readSkill:(name:string,scope?:string)=>ipcRenderer.invoke("agent:skills-read",name,scope),
+  draftSkill:(payload:Record<string,unknown>)=>ipcRenderer.invoke("agent:skills-draft",payload),
+  cancelSkillDraft:()=>ipcRenderer.invoke("agent:skills-draft-cancel"),
+  editSkill:(input:{name:string;manifest:string;edit:boolean},scope?:string)=>ipcRenderer.invoke("agent:skills-edit",input,scope),
+  openSkillFolder:(name:string,scope?:string)=>ipcRenderer.invoke("agent:skills-open-folder",name,scope),
   installSkill:(name:string,scope?:string)=>ipcRenderer.invoke("agent:skills-install",name,scope),
   enableSkill:(name:string,enabled:boolean,scope?:string)=>ipcRenderer.invoke("agent:skills-enable",name,enabled,scope),
   uninstallSkill:(name:string,scope?:string)=>ipcRenderer.invoke("agent:skills-uninstall",name,scope),

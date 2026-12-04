@@ -15,6 +15,9 @@ const thin=process.argv.includes("--thin");
 const compressed=process.argv.includes("--compressed");
 const cpu=process.argv.includes("--cpu");
 const processing=process.argv.includes("--processing");
+const compatibility=process.argv.includes("--compatibility");
+const converted=process.argv.includes("--converted");
+assert(!converted || (live && !large && !compressed && !compatibility), "--converted requires a dedicated live run");
 const sendPolicy=process.argv.includes("--policy");
 const executable=process.argv.find(arg=>arg.startsWith("--exe="))?.slice(6);
 const evidenceRoot=path.join(root,"validation-reports");
@@ -28,7 +31,7 @@ const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.st
 Object.assign(env,{LCA_DATA_DIR:path.join(reportDir,"agent"),LCA_DESKTOP_DATA_DIR:path.join(reportDir,"desktop"),
   LCA_PROVIDER:"ollama",LCA_OLLAMA_URL:"http://127.0.0.1:1"});
 const py=(code,...args)=>execFileSync(path.join(root,".venv","Scripts","python.exe"),["-X","utf8","-c",code,...args],{cwd:root,env,encoding:"utf8"}).trim();
-const images=["a.png","b.jpg"].map(name=>path.join(project,name));
+const images=(converted?["a.webp","b.bmp"]:["a.png","b.jpg"]).map(name=>path.join(project,name));
 const codes=JSON.parse(py(`
 import io, json, sys
 from pathlib import Path
@@ -58,6 +61,8 @@ for filename, color, shape in zip(sys.argv[4:],["blue","red"],["rectangle","elli
         noise=Image.frombytes("RGB",(1500,1200),Random(29).randbytes(5400000))
         picture.paste(noise,(w-1650,h-1250))
         picture.save(filename,quality=98)
+    elif filename.endswith((".webp",".bmp")):
+        Image.open(io.BytesIO(pixels)).convert("RGB").save(filename)
     elif filename.endswith(".jpg"):
         Image.open(io.BytesIO(pixels)).save(filename,format="JPEG",quality=97)
     else:
@@ -182,6 +187,51 @@ async function until(fn,timeout=30000){
   }
   throw Error("Timed out waiting for the vision acceptance condition");
 }
+async function checkCompatibility(){
+  const fixtures=["portrait.png","alpha.webp","sample.bmp","damaged.jpg","animation.webp"].map(name=>path.join(project,name));
+  py(`
+from io import BytesIO
+from pathlib import Path
+from random import Random
+import sys
+from PIL import Image
+source=Image.frombytes("RGB",(1700,1500),Random(28).randbytes(1700*1500*3))
+orientation=Image.Exif()
+orientation[274]=6
+source.save(sys.argv[1],format="JPEG",quality=100,subsampling=0,exif=orientation)
+with open(sys.argv[1],"ab") as image:
+    image.write(b"controlled trailer")
+assert Path(sys.argv[1]).stat().st_size>9_000_000
+alpha=Image.new("RGBA",(36,24),(33,71,109,127))
+alpha.save(sys.argv[2],lossless=True)
+alpha.convert("RGB").save(sys.argv[3])
+small=BytesIO()
+alpha.convert("RGB").save(small,"JPEG")
+Path(sys.argv[4]).write_bytes(small.getvalue()[:-8])
+first=alpha.convert("RGB")
+first.save(sys.argv[5],save_all=True,append_images=[Image.new("RGB",first.size,"red")],duration=50)
+`,...fixtures);
+  await app.evaluate(({dialog},files)=>{
+    dialog.showOpenDialog=async()=>({canceled:false,filePaths:files});
+  },fixtures.slice(0,3));
+  const images=await page.evaluate(async()=>{
+    const selected=await window.localAgent.selectChatImages();
+    return selected.map(({width,height,mime,name,source,bytes})=>({width,height,mime,name,source,size:bytes.length}));
+  });
+  assert.deepEqual(images.map(image=>[image.name,image.width,image.height,image.mime]),[
+    ["portrait.jpg",1500,1700,"image/jpeg"],["alpha.png",36,24,"image/png"],["sample.png",36,24,"image/png"],
+  ]);
+  assert(images[0].source.size>9_000_000 && images[0].size<=3*1024*1024);
+  for(const [file,message] of [[fixtures[3],/损坏/],[fixtures[4],/动态/]]){
+    await app.evaluate(({dialog},filename)=>{
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[filename]});
+    },file);
+    await assert.rejects(()=>page.evaluate(()=>window.localAgent.selectChatImages()),message);
+  }
+  assert.equal(report.requests.length,0);
+  report.evidence.compatibility=images;
+  report.status="PASS";
+}
 async function launch(){
   const flags=cpu?["--disable-gpu"]:[];
   app=executable && /-Portable\.exe$/i.test(executable)?await launchPortable(path.resolve(executable),env,flags):
@@ -271,6 +321,7 @@ async function main(){
   if(live)Object.assign(env,{LCA_OLLAMA_URL:"http://127.0.0.1:11435",LCA_OLLAMA_MODEL:"gemma4:31b"});
   else env.LCA_OLLAMA_URL=`http://${hostname}:${port}`;
   await launch();
+  if(compatibility){await checkCompatibility();return;}
   if(processing){await checkProcessing();return;}
   await app.evaluate(({dialog},folder)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[folder]});},project);
   const opened=await page.evaluate(model=>window.localAgent.openProject(model),selected);
@@ -283,7 +334,7 @@ async function main(){
   assert.equal(await visionState(selected,true),"supported");
   await page.getByText("支持图片识别",{exact:true}).waitFor();
   let drafts=page.getByRole("region",{name:"待发送图片"});
-  if(large||compressed){
+  if(large||compressed||converted){
     await app.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},images[0]);
     await page.getByRole("button",{name:"添加图片"}).click();
   }else await paste(images[0]);
@@ -370,6 +421,10 @@ async function main(){
   await until(async()=>await page.locator(".message.user .chat-image-list img").count()===2);
   const historical=(await page.evaluate(thread=>window.localAgent.getThread(thread),thread)).payload.messages.find(message=>message.attachments?.length).attachments;
   assert.equal(historical.length,2);
+  if(converted){
+    assert.deepEqual(historical.map(image=>[image.name,image.mime]),[["a.png","image/png"],["b.png","image/png"]]);
+    report.evidence.convertedFormats=["WebP","BMP"];
+  }
   if(live&&(large||compressed)){
     if(large)assert(historical.every(image=>image.width<(thin?9200:7680)&&image.height<(thin?1350:4320)));
     const originals=images.map(file=>fs.statSync(file).size);

@@ -15,6 +15,7 @@ const project = path.join(data,"验证 工程");
 fs.mkdirSync(project);
 const live = process.argv.includes("--live");
 const v240 = process.argv.includes("--v240");
+const localTaskUi = process.argv.includes("--local-task-ui");
 const testLogin = process.argv.includes("--login");
 const executable = process.argv.find(value=>value.startsWith("--exe="))?.slice(6);
 const marker = "SCHED_"+randomBytes(8).toString("hex");
@@ -87,7 +88,7 @@ async function localUi() {
   await modal.getByRole("button",{name:"预览下次时间"}).click();
   await modal.locator("output").waitFor();
   await modal.getByRole("button",{name:"取消编辑"}).click();
-  await modal.getByRole("button",{name:"新建任务"}).click();
+  await modal.getByRole("button",{name:"添加提醒"}).click();
   await modal.getByLabel("标题",{exact:true}).fill("界面增删验收");
   await modal.getByLabel("内容",{exact:true}).fill("本地保存验证");
   await modal.getByRole("button",{name:"保存任务"}).click();
@@ -96,6 +97,7 @@ async function localUi() {
   await modal.getByLabel("标题",{exact:true}).fill("界面更新验收");
   await modal.getByRole("button",{name:"保存任务"}).click();
   const updated=modal.locator("article").filter({hasText:"界面更新验收"});
+  await updated.getByRole("button",{name:"停用",exact:true}).click();
   await updated.getByRole("button",{name:"启用",exact:true}).click();
   await until(async()=>Boolean((await call("list")).tasks.find(task=>task.title==="界面更新验收")?.next_run_at));
   await updated.getByRole("button",{name:"停用",exact:true}).click();
@@ -105,6 +107,55 @@ async function localUi() {
   await until(async()=>!(await call("list")).tasks.some(task=>task.title==="界面更新验收"));
   report.evidence.S02=true;
   await modal.getByRole("button",{name:"Close dialog"}).click();
+}
+
+async function validateProgramEditor(){
+  const script=path.join(project,"receipt.py"), output=path.join(project,"结果 文件.txt");
+  fs.writeFileSync(path.join(project,"pyproject.toml"),"[project]\nname = 'receipt-fixture'\nversion = '0.1.0'\n");
+  fs.copyFileSync(path.join(root,"manual-fixtures","v2.4.0-scheduler","receipt.py"),script);
+  await app.evaluate(({dialog},filename)=>{
+    dialog.showOpenDialog=async()=>({canceled:false,filePaths:[filename]});
+    dialog.showMessageBox=async()=>({response:1});
+  },script);
+  await page.getByRole("button",{name:"任务中心"}).click();
+  const modal=page.getByRole("dialog",{name:"任务中心"});
+  await modal.getByRole("button",{name:"添加本地任务"}).click();
+  await modal.getByRole("button",{name:"浏览脚本"}).click();
+  await until(async()=>await modal.getByLabel("标题",{exact:true}).inputValue()==="receipt");
+  assert.equal(await modal.getByLabel("程序或脚本").inputValue(),"receipt.py");
+  assert.equal(await modal.getByLabel("运行环境",{exact:true}).inputValue(),"python");
+  assert.equal(await modal.getByLabel("指定解释器").isVisible(),false);
+  await modal.getByText("程序高级设置",{exact:true}).click();
+  assert.equal(path.normalize(await modal.getByLabel("工作目录",{exact:true}).inputValue()),path.normalize(project));
+  await modal.getByLabel("指定解释器").fill(python);
+  await modal.getByLabel("启动参数").fill("结果 文件.txt\n"+marker);
+  await modal.getByLabel("结果文件（可选）").fill("结果 文件.txt");
+  await modal.getByText("调度高级设置",{exact:true}).click();
+  await modal.getByLabel("超时（秒）").fill("3600");
+  await modal.getByRole("button",{name:"测试运行",exact:true}).click();
+  const trial=modal.getByLabel("测试运行结果");
+  await trial.getByText(marker,{exact:false}).first().waitFor({timeout:30000});
+  await trial.getByText(/退出码 0/).waitFor();
+  assert.equal(fs.readFileSync(output,"utf8").trim(),marker);
+  assert.equal((await call("list")).tasks.length,0);
+  fs.unlinkSync(output);
+  const instant=new Date(Date.now()+90000);
+  const local=new Date(instant.getTime()-instant.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  await modal.getByLabel("规则",{exact:true}).selectOption("once");
+  await modal.getByLabel("开始时间（本地）").fill(local);
+  await modal.getByRole("button",{name:"授权并保存"}).click();
+  const saved=await until(async()=> (await call("list")).tasks.find(task=>task.title==="receipt"));
+  assert(saved.enabled&&saved.authorized&&saved.timeout===3600);
+  await call("background",{value:true});
+  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].close());
+  await until(async()=>!(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length)));
+  const final=await until(()=>evidenceFromDatabase().find(run=>run.task_id===saved.id&&run.state==="succeeded"),110000);
+  assert.equal(fs.readFileSync(output,"utf8").trim(),marker);
+  const details=JSON.parse(final.details);
+  assert.equal(details.exit_code,0);
+  assert(details.stdout.includes(marker)&&details.stderr.includes("fixture stderr"));
+  assert.equal(final.model,null);
+  report.evidence.localProgram={trial:true,scheduled:true,timeout:saved.timeout,exit:details.exit_code,model:final.model};
 }
 
 async function run() {
@@ -118,6 +169,7 @@ async function run() {
     if(status.state==="error")throw Error(status.error);
     return status.state==="ready";
   });
+  if(localTaskUi){await validateProgramEditor();await app.close();app=null;return;}
   const before=await page.evaluate(()=>window.localAgent.getProject());
   if(!live&&!v240) await localUi();
   if(testLogin) {
@@ -160,6 +212,7 @@ async function run() {
         assert.equal(await modal.locator('select:has(option[value="program"]):has(option[value="smart"]):not(:has(option[value="all"]))').inputValue(),"program");
         assert.equal(await modal.getByLabel("间隔（分钟）").inputValue(),"30");
         await modal.getByLabel("程序或脚本").fill("receipt.py");
+        await modal.getByText("程序高级设置",{exact:true}).click();
         await modal.getByLabel("指定解释器").fill(python);
         await modal.getByRole("button",{name:"授权并保存"}).click();
         await until(async()=> (await call("list")).tasks.find(task=>task.kind==="program"&&task.enabled&&task.authorized&&task.source_thread_id));

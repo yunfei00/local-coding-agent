@@ -1,6 +1,7 @@
 import {UpdateSettings} from './UpdateSettings';
 import {OpenCodeUpdateSettings} from './OpenCodeUpdateSettings';
 import { SkillsSettingsSection } from "./SkillsSettingsSection";
+import { WebsiteCredentialSettings } from "./WebsiteCredentialSettings";
 import { MCPSettingsSection } from "./MCPSettingsSection";
 import { ModelSettingsSection } from "./ModelSettingsSection";
 import { VisionSettings } from "./VisionSettings";
@@ -49,6 +50,7 @@ type PromptRulesPayload = {
 };
 
 type Tab =
+  | "credentials"
   | "about"
   | "general"
   | "network"
@@ -66,6 +68,7 @@ type Props = {
   threadId?: string;
   permissionMode: PermissionMode;
   running: boolean;
+  agentReady: boolean;
   onClose: () => void;
   onProviderChanged: (event: AgentEnvelope) => void;
   onPermissionChanged: (mode: PermissionMode) => void;
@@ -80,6 +83,7 @@ const tabs: Array<{ id: Tab; label: string }> = [
   { id: "agent", label: "Agent" },
   { id: "context", label: "Context" },
   { id: "skills", label: "Skills 技能" },
+  { id: "credentials", label: "凭据管理" },
   { id: "mcp", label: "MCP" },
   { id: "prompt_rules", label: "Prompt Rules" },
   { id: "safety", label: "Safety" }
@@ -134,6 +138,7 @@ export function SettingsPanel({
   threadId,
   permissionMode,
   running,
+  agentReady,
   onClose,
   onProviderChanged,
   onPermissionChanged
@@ -185,6 +190,7 @@ export function SettingsPanel({
   };
 
   useEffect(() => {
+    if (!agentReady) return;
     let active = true;
     const load = async () => {
       setError(null);
@@ -208,11 +214,11 @@ export function SettingsPanel({
     return () => {
       active = false;
     };
-  }, []);
+  }, [agentReady]);
 
   useEffect(() => {
-    void loadRules();
-  }, [projectId, threadId]);
+    if (agentReady) void loadRules();
+  }, [agentReady, projectId, threadId]);
 
   const activeContextWindow = useMemo(() => {
     if (!settings) {
@@ -662,6 +668,7 @@ export function SettingsPanel({
 
           {tab === "models" ? <ModelSettingsSection threadId={threadId} running={running} /> : null}
           {tab === "skills" ? <SkillsSettingsSection running={running} /> : null}
+          {tab === "credentials" ? <WebsiteCredentialSettings /> : null}
           {tab === "mcp" ? (
             <MCPSettingsSection running={running} projectId={projectId} />
           ) : null}

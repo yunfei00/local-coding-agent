@@ -1,6 +1,6 @@
 import {createServer} from "node:http";
 import {expect,test} from "vitest";
-import {checkImageDimensions,confirmVisionSend,fittedImageSize,imageDataUri,imageHeader,ollamaVision,parseVisionSettings} from "./visionInput";
+import {checkImageDimensions,confirmVisionSend,fittedImageSize,imageDataUri,pngHeader,ollamaVision,parseVisionSettings} from "./visionInput";
 import {startCompatibleGateway} from "./localModelGateway";
 
 test("Ollama vision uses explicit exact-model metadata and treats offline/incomplete responses as unknown",async()=>{
@@ -30,7 +30,7 @@ test("images allow only bounded PNG and JPEG data URIs and check decoded dimensi
   expect(imageDataUri("data:image/svg+xml;base64,eA==")).toBeUndefined();
   expect(imageDataUri("data:image/jpeg;base64,eA==")?.bytes).toBe(1);
   expect(()=>checkImageDimensions(4096,4096)).toThrow(/像素/);
-  expect(()=>imageHeader(Buffer.from("broken"))).toThrow(/PNG/);
+  expect(()=>pngHeader(Buffer.from("broken"))).toThrow(/PNG/);
 });
 
 test("8K and tall images fit without changing aspect ratio or enlarging small images",()=>{

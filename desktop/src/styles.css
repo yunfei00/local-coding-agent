@@ -3566,6 +3566,8 @@ summary:focus-visible {
 .scheduler-form input, .scheduler-form select, .scheduler-form textarea { width:100%; min-width:0; }
 .scheduler-form input[type="checkbox"] { width:auto; }
 .scheduler-form textarea { min-height:52px; }
+.scheduler-path { display:flex; flex-wrap:wrap; gap:8px; align-items:end; }
+.scheduler-path > label { display:grid; gap:4px; flex:1 1 180px; min-width:0; }
 .scheduler-wide { grid-column:1/-1; }
 .scheduler-item { border-top:1px solid var(--border, #7776); padding:8px 0; }
 .scheduler-item p { margin:6px 0; overflow-wrap:anywhere; }

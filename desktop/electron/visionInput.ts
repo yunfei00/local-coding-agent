@@ -54,7 +54,7 @@ export function imageDataUri(uri: unknown) {
   return { mime: match[1] as ImageMime, data: match[2], bytes };
 }
 
-export function imageHeader(data: Buffer): {mime: ImageMime; width: number; height: number} {
+export function pngHeader(data: Buffer): {width: number; height: number} {
   if (data.length >= 33 && data.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])) &&
       data.readUInt32BE(8) === 13 && data.toString("ascii",12,16) === "IHDR") {
     let offset = 8;
@@ -64,30 +64,16 @@ export function imageHeader(data: Buffer): {mime: ImageMime; width: number; heig
       const end = offset + size + 12;
       if (end > data.length) break;
       const chunk = data.toString("ascii", offset + 4, offset + 8);
-      if (chunk === "acTL") throw new Error("仅支持静态 PNG 和 JPEG 图片");
+      if (chunk === "acTL") throw new Error("暂不支持动态 PNG 图片");
       if (chunk === "IDAT" && size) pixels = true;
       if (chunk === "IEND" && size === 0 && end === data.length && pixels) {
-        return {mime:"image/png", width:data.readUInt32BE(16), height:data.readUInt32BE(20)};
+        return {width:data.readUInt32BE(16), height:data.readUInt32BE(20)};
       }
       offset = end;
     }
     throw new Error("PNG 图片不完整或已损坏");
   }
-  if (data.length >= 8 && data.readUInt16BE(0) === 0xffd8 && data.readUInt16BE(data.length-2) === 0xffd9) {
-    for (let i=2; i+9<=data.length && data[i]===0xff;) {
-      while (data[i]===0xff) i++;
-      const marker=data[i++];
-      if (marker===0xda || marker===0xd9 || i+2>data.length) break;
-      const length=data.readUInt16BE(i);
-      if (length<2 || i+length>data.length) break;
-      if ([0xc0,0xc1,0xc2,0xc3].includes(marker) && length>=8) {
-        return {mime:"image/jpeg",width:data.readUInt16BE(i+5),height:data.readUInt16BE(i+3)};
-      }
-      i+=length;
-    }
-    throw new Error("JPEG 图片不完整或已损坏");
-  }
-  throw new Error("仅支持有效的 PNG、JPEG 和 JPG 图片");
+  throw new Error("PNG 图片头无效");
 }
 
 export function checkImageDimensions(width: number, height: number) {

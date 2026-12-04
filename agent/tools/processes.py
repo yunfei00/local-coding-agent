@@ -137,7 +137,7 @@ class ProcessSession:
     shell: str
     command: str
     cwd: str
-    timeout: int
+    timeout: int | None
     directory: Path
     started: float = field(default_factory=time.monotonic)
     started_at: float = field(default_factory=time.time)
@@ -277,12 +277,13 @@ class ProcessManager:
                 break
 
     async def launch(self, arguments, *, owner="", on_output=None, on_raw_output=None, environment=None, argv=None, reuse_running=False,
-                     verification_guard=None, owned_environment=None):
+                     verification_guard=None, owned_environment=None, allow_unbounded=False):
         command = arguments.get("command")
         if not isinstance(command, str) or not command.strip() or len(command) > 32768:
             raise ToolError("INVALID_COMMAND", "Provide a nonempty command of at most 32768 characters")
         timeout = arguments.get("timeout_seconds", 120)
-        if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= MAX_SECONDS:
+        bounded = type(timeout) is int and 1 <= timeout <= MAX_SECONDS
+        if not bounded and not (allow_unbounded and timeout is None):
             raise ToolError("INVALID_TIMEOUT", "timeout_seconds must be 1..86400")
         try:
             cwd = self.workspace.resolve(arguments.get("cwd") or ".", must_exist=True)

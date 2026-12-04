@@ -23,11 +23,12 @@ import { MessageContent } from "./components/MessageContent";
 import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
 import { GitPanel } from "./components/GitPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
+import { SkillsSettingsSection } from "./components/SkillsSettingsSection";
 import { ThreadItem } from "./components/ThreadItem";
 import { RenameThreadDialog } from "./components/RenameThreadDialog";
 import { NewProjectDialog } from "./components/NewProjectDialog";
 import { Modal } from "./components/Modal";
-import { TaskCenter, type Task as ScheduledTask } from "./components/TaskCenter";
+import { blankProgram, blankWorkflow, TaskCenter, type Task as ScheduledTask } from "./components/TaskCenter";
 import { ActionMenu } from "./components/ActionMenu";
 import { Icon } from "./components/Icon";
 import {
@@ -134,6 +135,7 @@ type ChatItem = {
   trace?: TurnTrace;
   images?: (DraftImage|HistoryImage)[];
   schedule?:Partial<ScheduledTask>;
+  skillDraft?:{name:string;manifest:string;model_requests:number};
   scheduleRequests?:number;
 };
 
@@ -241,8 +243,11 @@ function resultObject(value: unknown): Record<string, unknown> {
 
 function App() {
   const [taskCenterOpen, setTaskCenterOpen] = useState(false);
+  const [skillsCenterOpen,setSkillsCenterOpen]=useState(false);
+  const [skillEditorDraft,setSkillEditorDraft]=useState<{name:string;manifest:string}>();
   const [scheduleEdit,setScheduleEdit]=useState<Partial<ScheduledTask>>();
   const [scheduleDraftBusy,setScheduleDraftBusy]=useState(false);
+  const [skillDraftBusy,setSkillDraftBusy]=useState(false);
   const [projectDiffOpen,setProjectDiffOpen]=useState(false);
   const [projectSearchOpen,setProjectSearchOpen]=useState(false);
   const [engineStatus, setEngineStatus] = useState<Awaited<ReturnType<NonNullable<Window["localAgent"]["getEngineStatus"]>>> | null>(null);
@@ -1489,6 +1494,21 @@ function App() {
     const attached=draftImages;
     const original=input.trim();
     const prompt = original || (attached.length ? IMAGE_PROMPT : "");
+    if(/(?:保存|整理|封装|生成|制作).{0,32}(?:技能|\bSkill\b)/i.test(original)&&workspace&&
+      !attached.length&&!runningTurnId&&!conversationTasks.active&&!sendingRef.current){
+      if(skillDraftBusy||scheduleDraftBusy)return;
+      setSkillDraftBusy(true);
+      try{
+        const thread=await ensureConversation(prompt);
+        const result=await window.localAgent.draftSkill({goal:prompt,profileId:selectedModel,projectId:workspace.id,threadId:thread.id});
+        if(activeInputOwner.current!==workspace.id+":"+thread.id)return;
+        setItems(previous=>[...previous,{id:crypto.randomUUID(),role:"user",text:prompt},
+          {id:crypto.randomUUID(),role:"agent",text:"技能草稿待确认",skillDraft:result}]);
+        setInput("");inputDrafts.current.delete(inputOwner);
+      }catch(error){setUiError(String(error));}
+      finally{setSkillDraftBusy(false);}
+      return;
+    }
     if(isScheduleIntent(original)&&workspace&&!attached.length&&!runningTurnId&&!conversationTasks.active&&!sendingRef.current){
       if(scheduleDraftBusy)return;
       setScheduleDraftBusy(true);
@@ -1591,6 +1611,13 @@ function App() {
 
   return (
     <div className={"app-shell" + (sidebarCollapsed ? " sidebar-collapsed" : "")}>
+      {skillsCenterOpen&&<Modal title="技能中心" className="task-center" onClose={()=>{setSkillsCenterOpen(false);setSkillEditorDraft(undefined);}}>
+        <SkillsSettingsSection running={runningTurnId!==null} initialDraft={skillEditorDraft} onAddTask={(name,scope)=>{
+          setScheduleEdit({title:name,kind:"smart",body:"执行已授权的网站工作流",timeout:900,project_id:workspace?.id,
+            source_thread_id:activeThread?.id,options:{...blankProgram(),workflow:blankWorkflow(name,scope)}});
+          setSkillsCenterOpen(false);setSkillEditorDraft(undefined);setTaskCenterOpen(true);
+        }} />
+      </Modal>}
       {taskCenterOpen && <TaskCenter initialTask={scheduleEdit}
         onNavigate={async(projectId,threadId)=>{
           if(runningTurnId)throw new Error("请先结束当前聊天回合");
@@ -1651,6 +1678,7 @@ function App() {
 
         <div className="sidebar-scroll">
           <button className="scheduler-entry" onClick={()=>setTaskCenterOpen(true)}>任务中心</button>
+          <button className="scheduler-entry" onClick={()=>setSkillsCenterOpen(true)}>技能中心</button>
           <div className="projects-heading">
             <span>Projects</span>
             <ActionMenu label="Add project" className="icon-button" disabled={status.state !== "ready" || Boolean(runningTurnId)}
@@ -1815,6 +1843,12 @@ function App() {
                   <div key={item.id} className={"message " + item.role}>
                     <div className="message-role">{item.role}</div>
                     <MessageContent text={item.text} markdown={item.role === "agent"} />
+                    {item.skillDraft&&<section className="scheduler-item" data-model-requests={item.skillDraft.model_requests}>
+                      <strong>{item.skillDraft.name}</strong>
+                      <details><summary>查看生成的 SKILL.md</summary><pre>{item.skillDraft.manifest}</pre></details>
+                      <button type="button" onClick={()=>{setSkillEditorDraft(item.skillDraft);setSkillsCenterOpen(true);}}>编辑并确认技能</button>
+                      <button type="button" onClick={()=>setItems(previous=>previous.filter(value=>value.id!==item.id))}>取消技能草稿</button>
+                    </section>}
                     {item.schedule&&<section className="scheduler-item" data-model-requests={item.scheduleRequests}>
                       <strong>{item.schedule.title}</strong><p>{item.schedule.body}</p>
                       <p>{item.schedule.rule?.time??(item.schedule.rule?.minutes?item.schedule.rule.minutes+" 分钟间隔":"")}
@@ -1957,7 +1991,7 @@ function App() {
           <textarea
             value={input}
             onPaste={event=>{
-              const images=Array.from(event.clipboardData.files).filter(file=>file.type.startsWith("image/") || /\.(?:png|jpg|jpeg)$/i.test(file.name));
+              const images=Array.from(event.clipboardData.files).filter(file=>file.type.startsWith("image/") || /\.(?:png|jpg|jpeg|webp|bmp)$/i.test(file.name));
               if(images.length){event.preventDefault();void addImageFiles(images);}
             }}
             onChange={(event) => {setInput(event.target.value); inputDrafts.current.set(inputOwner, event.target.value);}}
@@ -2052,6 +2086,8 @@ function App() {
                 Stop
               </button>
               </>
+            ) : skillDraftBusy ? (
+              <button type="button" className="stop-button" onClick={()=>void window.localAgent.cancelSkillDraft()}>取消技能草稿</button>
             ) : (
               <button
                 type="submit"
@@ -2073,6 +2109,7 @@ function App() {
 
         {settingsOpen ? (
           <SettingsPanel
+            agentReady={status.state === "ready"}
             projectId={workspace?.id}
             threadId={activeThread?.id}
             permissionMode={permissionMode}

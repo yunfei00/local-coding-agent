@@ -61,6 +61,20 @@ CREATE TABLE IF NOT EXISTS scheduled_runs (
 );
 CREATE INDEX IF NOT EXISTS scheduled_runs_queue ON scheduled_runs(state, queued_at);
 CREATE INDEX IF NOT EXISTS scheduled_runs_history ON scheduled_runs(task_id, queued_at DESC);
+CREATE TABLE IF NOT EXISTS scheduled_workflow_checkpoints (
+    task_id TEXT NOT NULL REFERENCES scheduled_tasks(id),
+    revision INTEGER NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY(task_id, revision)
+);
+CREATE TABLE IF NOT EXISTS scheduled_workflow_budget (
+    task_id TEXT NOT NULL REFERENCES scheduled_tasks(id),
+    revision INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    calls INTEGER NOT NULL,
+    tokens INTEGER NOT NULL,
+    PRIMARY KEY(task_id, revision, sha256)
+);
 """
 
 
@@ -181,8 +195,22 @@ def smart_options(raw):
         raise ValueError("无效的 MCP 工具授权")
     if output and not valid_relative(output,root=True) or not isinstance(output,str) or type(git) is not bool:
         raise ValueError("报告目录必须在工程内")
-    return {"read_paths":list(dict.fromkeys(reads)),"report_dir":output,"include_git":git,"skills":list(dict.fromkeys(skills)),
-            "mcp_actions":list(dict.fromkeys(mcp))}
+    result = {"read_paths":list(dict.fromkeys(reads)),"report_dir":output,"include_git":git,"skills":list(dict.fromkeys(skills)),
+              "mcp_actions":list(dict.fromkeys(mcp))}
+    workflow = raw.get("workflow")
+    if workflow is not None:
+        if (not isinstance(workflow, dict) or set(workflow) != {
+                "skill", "scope", "digest", "credential_id", "credential_revision", "policy", "profile_digest"} or
+                not isinstance(workflow["skill"], str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", workflow["skill"]) or
+                workflow["scope"] not in ("global", "project") or
+                any(not isinstance(workflow[key], str) or not re.fullmatch(r"[a-f0-9]{64}", workflow[key])
+                    for key in ("digest", "profile_digest")) or
+                not isinstance(workflow["credential_id"], str) or not re.fullmatch(r"[a-f0-9-]{36}", workflow["credential_id"]) or
+                type(workflow["credential_revision"]) is not int or workflow["credential_revision"] < 1 or
+                not isinstance(workflow["policy"], dict) or len(json.dumps(workflow["policy"])) > 5000 or not output):
+            raise ValueError("无效的已授权工作流")
+        result["workflow"] = workflow
+    return result
 
 
 class TaskSchedulerStore:
@@ -204,6 +232,8 @@ class TaskSchedulerStore:
         if not row or self.store.get_setting("project.hidden:" + task["project_id"]) == "1" or not os.path.isdir(row["path"]):
             raise ValueError("已授权工程不可用")
         if task["kind"] == "program":
+            return os.path.realpath(row["path"])
+        if json.loads(task["options"]).get("workflow"):
             return os.path.realpath(row["path"])
         catalog = self.catalog()
         profile = next((p for p in catalog["profiles"] if p["model_profile_id"] == task["profile_id"]), None)
@@ -234,7 +264,7 @@ class TaskSchedulerStore:
 
     def _task(self, task_id):
         task = self.db.execute("SELECT * FROM scheduled_tasks WHERE id=? AND deleted=0", (task_id,)).fetchone()
-        if not task:
+        if not task or json.loads(task["options"]).get("trial"):
             raise ValueError("任务不存在")
         return dict(task)
 
@@ -251,13 +281,15 @@ class TaskSchedulerStore:
         self.db.execute("""UPDATE scheduled_runs SET state='cancelled', code='CONFIG_CHANGED', finished_at=?
                         WHERE task_id=? AND state IN ('queued','running','retry_wait')""", (now, task_id))
 
-    def save(self, data, authorize=False, *, program_fingerprint=None):
+    def save(self, data, authorize=False, *, program_fingerprint=None, trial=False):
         title, body, expected, target = (data.get(key, "") for key in ("title", "body", "expected", "target_file"))
         if not all(isinstance(value, str) for value in (title, body, expected, target)) or not title.strip() or len(title) > 120 or not body.strip() or len(body) > 6000:
             raise ValueError("标题或内容不符合长度要求")
         kind, zone = data.get("kind"), data.get("zone")
         if kind not in ("reminder", "smart", "program"):
             raise ValueError("无效任务类型")
+        if trial and (kind != "program" or not authorize or not program_fingerprint):
+            raise ValueError("试运行需要确认本地程序授权")
         options = {}
         if kind == "program":
             from agent.tools.scheduled_program import validate_program
@@ -275,9 +307,9 @@ class TaskSchedulerStore:
                 raise ValueError("无效的重叠执行策略")
             if overlap=="coalesce":
                 options["overlap"]=overlap
-        if kind == "smart" and not options.get("read_paths") and not re.fullmatch(r"[A-Za-z0-9_.:-]{6,80}", expected):
+        if kind == "smart" and not options.get("workflow") and not options.get("read_paths") and not re.fullmatch(r"[A-Za-z0-9_.:-]{6,80}", expected):
             raise ValueError("智能任务需要由用户指定的可验证结果标记（6–80 个 ASCII 字符）")
-        if kind == "smart" and not options.get("read_paths") and not valid_relative(target):
+        if kind == "smart" and not options.get("workflow") and not options.get("read_paths") and not valid_relative(target):
             raise ValueError("请输入相对于工程根目录的单个文件路径")
         source=data.get("source_thread_id")
         if source is not None:
@@ -290,12 +322,24 @@ class TaskSchedulerStore:
         zone_info(zone)
         rule = validate_rule(data.get("rule"))
         missed, retries, timeout = (data.get(key) for key in ("missed", "retries", "timeout"))
-        if missed not in ("skip", "coalesce") or type(retries) is not int or not 0 <= retries <= 3 or type(timeout) is not int or not 5 <= timeout <= 900:
+        valid_timeout = type(timeout) is int and (
+            (kind == "program" and timeout == 0) or 5 <= timeout <= (86400 if kind == "program" else 900)
+        )
+        if missed not in ("skip", "coalesce") or type(retries) is not int or not 0 <= retries <= 3 or not valid_timeout:
             raise ValueError("无效错过、重试或超时设置")
         if type(data.get("enabled")) is not bool or (kind == "smart" and not all(isinstance(data.get(key), str) and data[key] for key in ("project_id", "profile_id"))):
             raise ValueError("缺少启用状态、工程或模型")
+        if trial:
+            options["trial"] = True
+            data = {**data, "id": None, "enabled": False}
+            title = f"【测试】{title.strip()}"[:120]
+            retries = 0
         now = self.clock()
         with self.transaction():
+            if trial and self.db.execute("""SELECT 1 FROM scheduled_runs r
+                    JOIN scheduled_tasks t ON t.id=r.task_id
+                    WHERE r.state IN ('queued','running','retry_wait') AND json_extract(t.options,'$.trial')=1""").fetchone():
+                raise ValueError("已有测试程序正在运行或排队")
             previous = self._task(data["id"]) if data.get("id") else None
             if previous and data.get("revision") != previous["revision"]:
                 raise ValueError("任务已更新，请刷新后再编辑")
@@ -330,6 +374,8 @@ class TaskSchedulerStore:
                 self._stop_task_runs(task["id"], now)
             if fingerprint and authorize:
                 self.db.execute("INSERT INTO scheduled_grants VALUES(?,?,?,?,NULL)", (task["id"], task["revision"], fingerprint, now))
+            if trial:
+                return {"run_id": self._queue(task, now)}
         return self._public(task)
 
     def _public(self, task):
@@ -402,14 +448,17 @@ class TaskSchedulerStore:
             rows = self.db.execute("""SELECT r.id AS run_id,r.attempt,r.revision AS run_revision,t.*
                 FROM scheduled_runs r JOIN scheduled_tasks t ON t.id=r.task_id
                 WHERE (r.state='queued' OR (r.state='retry_wait' AND r.retry_at<=?)) AND t.deleted=0
-                AND (t.kind!='smart' OR ?) ORDER BY r.queued_at,r.id""", (now, smart_available)).fetchall()
-            running = self.db.execute("""SELECT t.id,t.kind,t.project_id FROM scheduled_runs r
+                AND (t.kind!='smart' OR ? OR json_extract(t.options,'$.workflow') IS NOT NULL) ORDER BY r.queued_at,r.id""",
+                (now, smart_available)).fetchall()
+            running = self.db.execute("""SELECT t.id,t.kind,t.options,t.project_id FROM scheduled_runs r
                 JOIN scheduled_tasks t ON t.id=r.task_id WHERE r.state='running'""").fetchall()
             occupied_projects = set(busy_projects) | {r["project_id"] for r in running if r["project_id"]}
             for row in rows:
+                workflow = bool(json.loads(row["options"]).get("workflow"))
                 if (row["id"] in finishing_tasks or any(r["id"] == row["id"] for r in running) or
                         row["project_id"] in occupied_projects or
-                        sum(r["kind"] == row["kind"] for r in running) >= (3 if row["kind"] == "program" else 1)):
+                        sum(r["kind"] == row["kind"] and bool(json.loads(r["options"]).get("workflow")) == workflow
+                            for r in running) >= (3 if row["kind"] == "program" else 1)):
                     continue
                 if row["revision"] != row["run_revision"] or not self._authorized(row):
                     self.db.execute("UPDATE scheduled_runs SET state='waiting_approval',code='AUTHORIZATION_REQUIRED',finished_at=? WHERE id=?", (now, row["run_id"]))
@@ -432,6 +481,69 @@ class TaskSchedulerStore:
         with self.transaction():
             self.db.execute("""UPDATE scheduled_runs SET state='cancelled',code='USER_CANCELLED',finished_at=?
                 WHERE id=? AND state IN ('queued','running','retry_wait')""", (self.clock(), run_id))
+
+    def program_progress(self, run_id, details):
+        with self.transaction():
+            self.db.execute("UPDATE scheduled_runs SET details=? WHERE id=? AND state='running'",
+                            (json.dumps(details, ensure_ascii=False), run_id))
+
+    def workflow_checkpoint(self, run_id, value=None):
+        with self.transaction():
+            run = self.db.execute("""SELECT t.id,t.options,t.revision
+                FROM scheduled_runs r JOIN scheduled_tasks t ON t.id=r.task_id
+                WHERE r.id=? AND r.state='running' AND t.revision=r.revision AND t.deleted=0""", (run_id,)).fetchone()
+            if not run or not json.loads(run["options"]).get("workflow"):
+                raise ValueError("工作流运行已失效")
+            identity = (run["id"], run["revision"])
+            record = self.db.execute("SELECT value FROM scheduled_workflow_checkpoints WHERE task_id=? AND revision=?", identity).fetchone()
+            previous = json.loads(record[0]) if record else None
+            if value is not None:
+                if (not isinstance(value, dict) or set(value) != {"version","sha256","phase"}
+                    or not isinstance(value["version"], str) or not 1 <= len(value["version"]) <= 120
+                    or not isinstance(value["sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", value["sha256"])
+                    or value["phase"] not in ("downloading","downloaded","reported")):
+                    raise ValueError("无效的工作流检查点")
+                if value == previous:
+                    return value
+                if previous is None or previous["sha256"] != value["sha256"]:
+                    allowed = (previous is None or previous["phase"] == "reported") and value["phase"] in ("downloading", "downloaded")
+                else:
+                    allowed = previous["version"] == value["version"] and (previous["phase"], value["phase"]) in (
+                        ("downloading", "downloaded"), ("downloaded", "reported"),
+                    )
+                if not allowed:
+                    raise ValueError("工作流检查点顺序无效")
+                self.db.execute("""INSERT INTO scheduled_workflow_checkpoints VALUES(?,?,?)
+                    ON CONFLICT(task_id,revision) DO UPDATE SET value=excluded.value""",
+                    (*identity, json.dumps(value, ensure_ascii=False)))
+                return value
+            return previous
+
+    def reserve_workflow_model(self, run_id, profile_id, input_bytes, max_output, *, online):
+        if type(input_bytes) is not int or not 1 <= input_bytes <= 2_000_000 or type(max_output) is not int or not 1 <= max_output <= 32768:
+            raise ValueError("无效工作流模型预算参数")
+        with self.transaction():
+            row = self.db.execute("""SELECT t.id,t.revision,t.options,c.value FROM scheduled_runs r
+                JOIN scheduled_tasks t ON r.task_id=t.id
+                JOIN scheduled_workflow_checkpoints c ON c.task_id=t.id AND c.revision=t.revision
+                WHERE r.id=? AND r.state='running' AND r.revision=t.revision AND t.deleted=0""", (run_id,)).fetchone()
+            if not row or json.loads(row["value"]).get("phase") != "downloaded":
+                raise ValueError("工作流没有可分析的已核验文件")
+            policy = json.loads(row["options"])["workflow"]["policy"]
+            if profile_id not in policy.get("profiles", []) or (online and not policy.get("allowOnline") is True) or (online and not policy.get("allowCharges") is True):
+                raise ValueError("模型未获当前工作流授权")
+            cap_calls, cap_tokens = policy.get("requests"), policy.get("tokens")
+            if type(cap_calls) is not int or not 1 <= cap_calls <= 32 or type(cap_tokens) is not int or not 128 <= cap_tokens <= 2_000_000:
+                raise ValueError("工作流预算配置无效")
+            identity = (row["id"], row["revision"], json.loads(row["value"])["sha256"])
+            previous = self.db.execute("SELECT calls,tokens FROM scheduled_workflow_budget WHERE task_id=? AND revision=? AND sha256=?", identity).fetchone()
+            calls, tokens = previous if previous else (0, 0)
+            needed = input_bytes + max_output
+            if calls >= cap_calls or tokens + needed > cap_tokens:
+                raise ValueError("工作流文件的请求或 Token 预算已用尽")
+            self.db.execute("""INSERT INTO scheduled_workflow_budget VALUES(?,?,?,?,?)
+                ON CONFLICT(task_id,revision,sha256) DO UPDATE SET calls=excluded.calls,tokens=excluded.tokens""",
+                (*identity, calls+1, tokens+needed))
 
     def finish(self, run_id, state, code=None, result=None, *, retryable=False, model=None, details=None):
         if state not in TERMINAL_STATES:
@@ -458,9 +570,13 @@ class TaskSchedulerStore:
     def recover(self):
         with self.transaction():
             self.db.execute("""UPDATE scheduled_runs SET state='interrupted',code='SERVICE_INTERRUPTED',finished_at=? WHERE state='running'""", (self.clock(),))
+            self.db.execute("""UPDATE scheduled_runs SET state='interrupted',code='SERVICE_INTERRUPTED',finished_at=?
+                WHERE state='queued' AND task_id IN (SELECT id FROM scheduled_tasks WHERE json_extract(options,'$.trial')=1)""",
+                (self.clock(),))
 
     def list(self):
-        tasks = [self._public(dict(row)) for row in self.db.execute("SELECT * FROM scheduled_tasks WHERE deleted=0 ORDER BY title,id")]
+        tasks = [self._public(dict(row)) for row in self.db.execute(
+            "SELECT * FROM scheduled_tasks WHERE deleted=0 AND COALESCE(json_extract(options,'$.trial'),0)=0 ORDER BY title,id")]
         runs = [{**dict(row),"details":json.loads(row["details"]) if row["details"] else None} for row in self.db.execute("""SELECT r.*,t.title FROM scheduled_runs r JOIN scheduled_tasks t ON r.task_id=t.id
             ORDER BY r.queued_at DESC,r.id LIMIT 200""")]
         return {"tasks": tasks, "runs": runs, "history_days": int(self.store.get_setting("scheduler.history_days") or "0")}

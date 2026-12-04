@@ -76,6 +76,41 @@ class SchedulerQueueTests(unittest.TestCase):
             "enabled":True,"missed":"coalesce","retries":1,"timeout":60, **changes,
         })
 
+    def test_workflow_reopen_preserves_verified_artifact_and_budget(self):
+        with self.store.connection:
+            self.store.connection.execute("INSERT INTO projects(id,path,created_at,updated_at) VALUES(?,?,?,?)",
+                                          ("proj",str(self.root),"now","now"))
+        policy = {"mode":"fixed","profiles":["local"],"requests":1,"tokens":512,"seconds":30,
+                  "allowOnline":False,"allowCharges":False}
+        task = self.scheduler.save({"title":"website","body":"Analyze the download","kind":"smart","zone":"UTC",
+            "rule":{"type":"interval","at":self.now,"minutes":1},"enabled":False,"missed":"coalesce",
+            "retries":0,"timeout":60,"project_id":"proj","profile_id":"local","options":{"report_dir":"out","workflow":{
+                "skill":"release-notes","scope":"global","digest":"a"*64,"credential_id":"a"*36,
+                "credential_revision":1,"profile_digest":"b"*64,"policy":policy,
+            }}}, authorize=True)
+        run = self.scheduler.run_now(task["id"])
+        self.assertEqual(self.scheduler.claim(smart_available=False)["run_id"], run)
+        artifact = {"version":"1","sha256":"b"*64,"phase":"downloading"}
+        with self.assertRaisesRegex(ValueError, "顺序"):
+            self.scheduler.workflow_checkpoint(run, {**artifact,"phase":"reported"})
+        self.scheduler.workflow_checkpoint(run, artifact)
+        with self.assertRaisesRegex(ValueError, "已核验"):
+            self.scheduler.reserve_workflow_model(run,"local",100,128,online=False)
+        verified = {**artifact,"phase":"downloaded"}
+        self.scheduler.workflow_checkpoint(run, verified)
+        with self.assertRaisesRegex(ValueError, "授权"):
+            self.scheduler.reserve_workflow_model(run,"local",100,128,online=True)
+        self.scheduler.reserve_workflow_model(run,"local",100,128,online=False)
+        with closing(SQLiteStore(self.root)) as reopened:
+            scheduler = self.new_scheduler(reopened)
+            scheduler.recover()
+            self.assertIsNone(scheduler.claim(smart_available=False))
+            replacement = scheduler.run_now(task["id"])
+            self.assertEqual(scheduler.claim(smart_available=False)["run_id"], replacement)
+            self.assertEqual(scheduler.workflow_checkpoint(replacement), verified)
+            with self.assertRaisesRegex(ValueError, "已用尽"):
+                scheduler.reserve_workflow_model(replacement,"local",100,128,online=False)
+
     def test_concurrent_claims_followed_by_backwards_clock_do_not_duplicate(self):
         task = self.task()
         def worker():

@@ -340,7 +340,8 @@ class AgentServer:
         identifier = run["run_id"]
         try:
             result = await run_program(run, lambda:self.scheduler.active(identifier), proxy,
-                remain_active=lambda:self.scheduler.active(identifier,validate_scope=False))
+                remain_active=lambda:self.scheduler.active(identifier,validate_scope=False),
+                on_progress=lambda details:self.scheduler.program_progress(identifier,details))
         except asyncio.CancelledError:
             result = {"state":"interrupted","code":"APP_QUIT"}
         except Exception:
@@ -363,18 +364,54 @@ class AgentServer:
                 catalog = self._scheduler_catalog()
                 connections = {c["connection_id"] for c in catalog["connections"] if c["provider_type"] == "ollama" and c["enabled"]}
                 result["profiles"] = [{"id": p["model_profile_id"], "label": p["display_name"]} for p in catalog["profiles"] if p["connection_id"] in connections]
+                enabled = {c["connection_id"]: c for c in catalog["connections"] if c["enabled"]}
+                result["automationProfiles"] = [
+                    {"id": p["model_profile_id"], "label": p["display_name"],
+                     "online": enabled[p["connection_id"]]["provider_type"] != "ollama"}
+                    for p in catalog["profiles"] if p["connection_id"] in enabled
+                ]
                 result["background"] = self.store.get_setting("scheduler.background") == "1"
                 result["paused"] = self.store.get_setting("scheduler.paused") == "1"
             elif kind == "save":
                 result = {"task": scheduler.save(payload["task"], payload.get("authorize") is True,
                     program_fingerprint=payload.get("program_fingerprint"))}
+            elif kind == "program_trial":
+                if self.store.get_setting("scheduler.paused") == "1":
+                    raise ValueError("调度已暂停，请先恢复调度")
+                result = scheduler.save(payload["task"], payload.get("authorize") is True,
+                    program_fingerprint=payload.get("program_fingerprint"), trial=True)
+            elif kind == "workflow_checkpoint":
+                result = {"checkpoint": scheduler.workflow_checkpoint(identifier, payload.get("checkpoint"))}
+            elif kind == "workflow_reserve":
+                profile_id = payload.get("profile_id")
+                catalog = self._scheduler_catalog()
+                profile = next((p for p in catalog["profiles"] if p["model_profile_id"] == profile_id), None)
+                connection = next((c for c in catalog["connections"] if profile and c["connection_id"] == profile["connection_id"]), None)
+                if not connection or not connection["enabled"]:
+                    raise ValueError("已授权模型不可用")
+                online = connection["provider_type"] != "ollama"
+                scheduler.reserve_workflow_model(identifier, profile_id, payload.get("input_bytes"), payload.get("max_output"), online=online)
+                if online:
+                    from agent.core.opencode_tasks import reserve_online_request
+                    try:
+                        reserve_online_request(self.tasks, "", payload, background_owner="scheduled:"+identifier)
+                    except ProviderError as exc:
+                        raise ValueError("在线模型全局预算或调用授权不足") from exc
+                result = {"reserved": True}
             elif kind == "program_preview":
                 from agent.tools.scheduled_program import resolve_program
                 task = payload["task"]
                 root = scheduler._scope({"kind":"program","project_id":task.get("project_id")})
                 program = resolve_program(task.get("options"),root)
                 result = {"program":str(program.target),"cwd":str(program.cwd),"executable":program.fingerprint[1],
-                          "fingerprint":program.fingerprint}
+                          "fingerprint":program.fingerprint,"argv":program.argv,"command":program.cmd}
+            elif kind == "program_detect":
+                from agent.tools.scheduled_program import suggest_program
+                file = payload.get("file")
+                if not isinstance(file, str) or not file or len(file) > 32768:
+                    raise ValueError("无效脚本路径")
+                root = scheduler._scope({"kind": "program", "project_id": payload.get("project_id")})
+                result = suggest_program(file, root)
             elif kind == "settings":
                 result = {name: self.store.get_setting("scheduler." + name) == "1" for name in ("background", "paused")}
             elif kind == "local_profile":
