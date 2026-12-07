@@ -3697,18 +3697,24 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           return text.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/g, "Bearer <REDACTED>")
             .replace(/data:image\/[^;,]+;base64,[A-Za-z0-9+/=]*/gi,"<REDACTED_IMAGE>").slice(0, 300);
         };
-        const toolFailureCount = [...toolCalls.values()].filter(tool => tool.status === "failed").length;
+        const failedTools = [...toolCalls.values()].filter(tool => tool.status === "failed");
+        const toolFailureCount = failedTools.length;
+        const failedToolDetails = failedTools.slice(-3).map(tool=>`${tool.name??"unknown"}: ${redactDiagnostic(tool.message??(tool.exitCode!==undefined?`exit=${tool.exitCode}`:"未提供错误详情"))}`).join("; ");
         const diagnostic = [
           terminalError,
           terminalErrorDetail && redactDiagnostic(terminalErrorDetail),
           usage.lastStatus !== undefined && `model relay HTTP ${usage.lastStatus}`,
           usage.failure && redactDiagnostic(usage.failure),
           `requests=${usage.upstreamRequests}`,
+          usage.lastRequestedOutput!==undefined && `max_output_tokens=${usage.lastRequestedOutput}`,
+          usage.lastFinishReason && `finish_reason=${usage.lastFinishReason}`,
+          usage.truncatedRequests>0 && `truncated_requests=${usage.truncatedRequests}`,
           usage.requests !== usage.upstreamRequests && `relay_attempts=${usage.requests}`,
           !finished && `finished=false`,
           bridgeFailed && `bridge_failed=true`,
           recovered?.outcome && `recovered=${recovered.outcome}`,
           toolFailureCount > 0 && `tool_failures=${toolFailureCount}`,
+          failedToolDetails && `tool_errors=${failedToolDetails}`,
         ].filter(Boolean).join(" / ");
         const timeoutMsg = Date.now() >= timeoutAt && !finished ? "OpenCode 执行超时" : undefined;
         const bridgeMsg = bridgeFailed && !finished ? "OpenCode 连接中断或状态无法确认" : undefined;
