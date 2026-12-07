@@ -1,5 +1,6 @@
 import type {NativeMcpConfig} from "./openCodeMcpConfig";
 import {MAX_IMAGE_BYTES,MAX_SIDE} from "./visionInput";
+import {resolveLocalModelLimits} from "./sharedLocalProfiles";
 type Connection = { connection_id: string; display_name: string; provider_type: "ollama" | "openai_compatible"; base_url: string; credential_reference: string | null; enabled: boolean };
 type ModelProfile = { model_profile_id: string; connection_id: string; model_id: string; display_name: string; context_window?: number | null; max_output_tokens?: number | null; temperature?: number | null; tool_mode?: string; supports_vision?: boolean; ollama_thinking?:"auto"|"on"|"off" };
 export type ModelCatalog = { connections: Connection[]; profiles: ModelProfile[] };
@@ -56,7 +57,10 @@ export function buildOpenCodeConfig(options: {
     provider.models[sanitizeModelKey(profile.model_id)] = {
       name: profile.display_name || profile.model_id,
       capabilities: { tools: profile.tool_mode !== "none" },
-      limit: {
+      limit: connection.provider_type === "ollama" ? (() => {
+        const {context,maxOutput}=resolveLocalModelLimits(profile.context_window,profile.max_output_tokens);
+        return {context,output:maxOutput};
+      })() : {
         ...(typeof profile.context_window === "number" ? { context: profile.context_window } : {}),
         ...(typeof profile.max_output_tokens === "number" ? { output: profile.max_output_tokens } : {}),
       },
