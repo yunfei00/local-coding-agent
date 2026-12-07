@@ -3,6 +3,34 @@ import {randomUUID} from "node:crypto";
 import {createServer} from "node:http";
 import {startCompatibleGateway,startLocalModelGateway} from "./localModelGateway";
 describe("local model gateway",()=>{
+  it("records effective output limits and upstream truncations without replaying requests",async()=>{
+    const caps:number[]=[];
+    const gateway=await startCompatibleGateway("gemma4:31b",{baseUrl:"http://127.0.0.1:1/v1"},{
+      requests:null,inputBytes:4096,maxOutput:8192,durationMs:5000,
+      request:async(_url,init)=>{
+        const body=JSON.parse(String(init?.body));
+        caps.push(body.max_tokens);
+        const reason=caps.length===1?"length":"stop";
+        return new Response("data: "+JSON.stringify({choices:[{delta:{content:"fixture"},finish_reason:reason}]})+"\n\ndata: [DONE]\n\n",
+          {headers:{"content-type":"text/event-stream"}});
+      }
+    });
+    const call=async(max_tokens:number)=>{
+      const response=await fetch("http://127.0.0.1:"+gateway.port+"/v1/chat/completions",{
+        method:"POST",headers:{authorization:"Bearer "+gateway.token},
+        body:JSON.stringify({model:"gemma4:31b",messages:[{role:"user",content:"fixture"}],stream:true,max_tokens})
+      });
+      expect(response.status).toBe(200);
+      await response.text();
+    };
+    try{
+      await call(16384);
+      await expect.poll(()=>gateway.usage()).toMatchObject({lastRequestedOutput:8192,lastFinishReason:"length",truncatedRequests:1,incompleteOutput:true});
+      await call(4096);
+      await expect.poll(()=>gateway.usage()).toMatchObject({lastRequestedOutput:4096,lastFinishReason:"stop",truncatedRequests:1,incompleteOutput:false});
+      expect(caps).toEqual([8192,4096]);
+    }finally{await gateway.close();}
+  });
   it("authenticates, restricts model and tools, and enforces request budget",async()=>{
     let forwarded=0;
     const upstream=createServer(async(req,res)=>{
