@@ -7,7 +7,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {classifyProviderLimit,retryAfterMs,type ModelInterruption} from "./gatewayRateLimit";
 import {imageDataUri,MAX_CONTEXT_IMAGE_BYTES} from "./visionInput";
 
-export type GatewayLimits={requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:{minImages:number};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
+export type GatewayLimits={requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:{minImages:number;authorize?:()=>Promise<boolean>};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
 export type CompatibleEndpoint = { baseUrl:string; apiKey?:string };
 const forwardedFields = ["top_p","stop","seed","presence_penalty","frequency_penalty","response_format",
   "parallel_tool_calls","reasoning_effort","thinking","reasoning","stream_options"] as const;
@@ -75,6 +75,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   let upstreamRequests=0;
   let providerRetries=0;
   let imageRequests=0;
+  let imageAuthorized=false;
   let incompleteOutput=false;
   let truncatedRequests=0;
   let lastRequestedOutput:number|undefined;
@@ -150,7 +151,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         if(!Array.isArray(message?.content))continue;
         for(const item of message.content){
           if(item?.type!=="image_url")continue;
-          if(!limits.vision) return reject(403,"当前模型未获准接收图片");
+          if(!limits.vision) return reject(403,"本地 Gateway：当前模型视觉能力未确认或本轮不允许图片，请检查模型的视觉输入设置");
           const image=imageDataUri(item.image_url?.url);
           if(!image) return reject(400,"OpenCode 返回了非法或超限的图片负载");
           imageCount++;
@@ -161,6 +162,12 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       }
       if(limits.vision && imageCount < limits.vision.minImages)
         return reject(400,"OpenCode 未保留所需图片上下文，请新建会话重试");
+      if(imageCount && limits.vision?.authorize && !imageAuthorized){
+        let allowed=false;
+        try { allowed=await limits.vision.authorize(); } catch { /* Fail closed before upstream. */ }
+        if(!allowed || controller.signal.aborted)return reject(403,"本地 Gateway：图片发送未授权或已取消");
+        imageAuthorized=true;
+      }
       if(!limits.allowTools && ((body.tools!==undefined && (!Array.isArray(body.tools)||body.tools.length!==0)) || (body.tool_choice!==undefined && body.tool_choice!=="none" && body.tool_choice!=="auto")))return reject(403);
       if(limits.allowTools && body.tools!==undefined && (!Array.isArray(body.tools)||body.tools.length>64))return reject(400,"Tool schema exceeds relay limits");
       for(const key of ["max_tokens","max_completion_tokens"]){
