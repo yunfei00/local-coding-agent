@@ -3208,11 +3208,14 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       const expectedImages=[...history.flatMap(message=>message.attachments??[]),...images.map(image=>image.meta)];
       if(expectedImages.length>16 || expectedImages.reduce((sum,image)=>sum+image.size,0)>MAX_CONTEXT_IMAGE_BYTES)
         throw new Error("会话图片上下文超限，请新建会话");
-      const visionBinding=visual ? visionIdentity(connection,profile) : undefined;
+      const currentVisionIdentity=visionIdentity(connection,profile);
+      const visionBinding=visual ? currentVisionIdentity : undefined;
       if(history.some(message=>message.vision_binding!==visionBinding) || (history.length && (task || resumePlanId)))
         throw new Error("此会话包含绑定到原模型的图片。请恢复原模型，或新建纯文本会话。");
+      // Native read/MCP tools can return images even when the user prompt is text-only.
+      // Capability and transfer consent are separate, and unattended tasks remain blocked.
+      const ability=scheduled?"unknown":visual?await queryVision(connection,profile):await queryVision(connection,profile).catch(()=>"unknown" as VisionState);
       if(visual){
-        const ability=await queryVision(connection,profile);
         if(ability!=="supported") throw new Error(ability==="unsupported"?"当前模型不支持图片输入，请移除图片或选择支持视觉的模型。":"尚未确认当前模型是否支持图片输入，请先检测模型能力。");
         const endpoint=new URL(connection.base_url);
         if(scheduled) throw new Error("后台任务不能发送历史图片");
@@ -3258,6 +3261,20 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       const nativeMcp=buildNativeMcpConfig(scheduled?scopedMcp.filter(server=>scheduledApprovedServers.has(server.id)):scopedMcp,mcpSecrets,process.env);
       const execution=await executionSettings();
       const approval=await permitsUnmeteredOnline(projectId,"foreground",profile,connection,mode);
+      const bindingKey = task ? "task:" + task.id : threadId;
+      const authorizeToolImages=async()=>{
+        entry.controller.signal.throwIfAborted();
+        const binding=await openCodeRuntime.bindings().get(bindingKey);
+        if(!binding || binding.sessionId!==entry.sessionId || (binding.visionBinding && binding.visionBinding!==currentVisionIdentity))return false;
+        // Bind before approval: the native session may already contain the image.
+        if(!binding.visionBinding)await openCodeRuntime.bindings().rebind({...binding,visionBinding:currentVisionIdentity});
+        if(!visual && confirmVisionSend(visionSettings(),new URL(connection.base_url))){
+          const answer=await dialog.showMessageBox({type:"warning",title:"发送工具读取的图片",message:"本轮工具读取了图片，将发送给选定模型。",detail:new URL(connection.base_url).origin,
+            buttons:["取消","允许本轮发送"],defaultId:0,cancelId:0});
+          if(answer.response!==1)return false;
+        }
+        return !entry.controller.signal.aborted;
+      };
       gateway = await startOpenCodeModel(catalog, config, credentials, selectedProfileId,
         catalogRes.payload?.global_usage as {api_calls?:number; reserved_tokens?:number} | undefined,
         async (input_bytes, max_output) => {
@@ -3268,7 +3285,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
             project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,approval,
           }, {threadId});
         }, scheduled && !allowedSkillIds.size ? [] : [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()],undefined,
-        visual?{minImages:expectedImages.length}:undefined,network().fetchFor("models",connection.provider_type==="ollama"),undefined,
+        !scheduled&&ability==="supported"?{minImages:expectedImages.length,authorize:authorizeToolImages}:undefined,network().fetchFor("models",connection.provider_type==="ollama"),undefined,
         {customBudget:execution.mode==="custom",unlimitedOnline:Boolean(approval),
           firstActivityMs:execution.firstResponseSeconds*1000,idleActivityMs:execution.idleSeconds*1000});
       const toolProxy=projectId&&!scheduled?await network().scriptEnvironment(projectId):undefined;
@@ -3287,8 +3304,9 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         .filter(server=>connected.has(server.serverId))
         .flatMap(server=>server.tools.filter(tool=>!scheduled||tool.readOnly&&scheduledMcp.includes(tool.action)).map(tool=>tool.action));
       const grantedMcp=new Set(mcpActions);
-      const bindingKey = task ? "task:" + task.id : threadId;
       const binding = await openCodeRuntime.bindings().get(bindingKey);
+      if(binding?.visionBinding && binding.visionBinding!==currentVisionIdentity)
+        throw new Error("此会话中的工具图片已绑定原模型，请恢复原模型或新建会话。");
       if (binding && (binding.engine !== "opencode" || path.relative(binding.projectRoot, projectPath) !== "")) throw new Error("会话与当前工程不匹配");
       let sessionId = binding?.sessionId;
       let newSession = false;
