@@ -7,7 +7,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {classifyProviderLimit,retryAfterMs,type ModelInterruption} from "./gatewayRateLimit";
 import {imageDataUri,MAX_CONTEXT_IMAGE_BYTES} from "./visionInput";
 
-export type GatewayLimits={requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:{minImages:number};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
+export type GatewayLimits={requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:{minImages:number;authorize?:()=>Promise<boolean>};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
 export type CompatibleEndpoint = { baseUrl:string; apiKey?:string };
 const forwardedFields = ["top_p","stop","seed","presence_penalty","frequency_penalty","response_format",
   "parallel_tool_calls","reasoning_effort","thinking","reasoning","stream_options"] as const;
@@ -75,7 +75,11 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   let upstreamRequests=0;
   let providerRetries=0;
   let imageRequests=0;
+  let imageAuthorized=false;
   let incompleteOutput=false;
+  let truncatedRequests=0;
+  let lastRequestedOutput:number|undefined;
+  let lastFinishReason:string|undefined;
   let lastActivityAt:number|undefined;
   const actualUsage={requests:0,input:0,output:0,total:0};
   let failedBody: string | undefined;
@@ -147,7 +151,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         if(!Array.isArray(message?.content))continue;
         for(const item of message.content){
           if(item?.type!=="image_url")continue;
-          if(!limits.vision) return reject(403,"当前模型未获准接收图片");
+          if(!limits.vision) return reject(403,"本地 Gateway：当前模型视觉能力未确认或本轮不允许图片，请检查模型的视觉输入设置");
           const image=imageDataUri(item.image_url?.url);
           if(!image) return reject(400,"OpenCode 返回了非法或超限的图片负载");
           imageCount++;
@@ -158,6 +162,12 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       }
       if(limits.vision && imageCount < limits.vision.minImages)
         return reject(400,"OpenCode 未保留所需图片上下文，请新建会话重试");
+      if(imageCount && limits.vision?.authorize && !imageAuthorized){
+        let allowed=false;
+        try { allowed=await limits.vision.authorize(); } catch { /* Fail closed before upstream. */ }
+        if(!allowed || controller.signal.aborted)return reject(403,"本地 Gateway：图片发送未授权或已取消");
+        imageAuthorized=true;
+      }
       if(!limits.allowTools && ((body.tools!==undefined && (!Array.isArray(body.tools)||body.tools.length!==0)) || (body.tool_choice!==undefined && body.tool_choice!=="none" && body.tool_choice!=="auto")))return reject(403);
       if(limits.allowTools && body.tools!==undefined && (!Array.isArray(body.tools)||body.tools.length>64))return reject(400,"Tool schema exceeds relay limits");
       for(const key of ["max_tokens","max_completion_tokens"]){
@@ -205,6 +215,8 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         if(failedBody===fingerprint)providerRetries++;
         failedBody=fingerprint;
         upstreamRequests++;
+        lastRequestedOutput=max;
+        lastFinishReason=undefined;
         if(imageCount)imageRequests++;
         armActivity(limits.firstActivityMs,"模型未在等待时间内返回有效内容");
         try{
@@ -259,6 +271,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
             for(const line of lines){
               const event=modelEvent(line);
               if(event.usage)requestUsage=event.usage;
+              if(event.finishReason)lastFinishReason=event.finishReason;
               if(event.incomplete)incompleteOutput=true;
               if(event.activity){
                 lastActivityAt=Date.now();
@@ -271,6 +284,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
           callback(null,chunk);
         }});
         await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),bounded,res,{signal:controller.signal});
+        if(incompleteOutput)truncatedRequests++;
         if(requestUsage){
           actualUsage.requests++;
           actualUsage.input+=requestUsage.input;
@@ -292,7 +306,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   const address=server.address();
   if(!address||typeof address==="string")throw new Error("Gateway address unavailable");
   return {port:address.port,token,usage:()=>({requests,upstreamRequests,providerRetries,imageRequests,bytes,reserved,lastStatus,
-    failure,interruption,incompleteOutput,lastActivityAt,actualUsage:{...actualUsage}}),close:async()=>{
+    failure,interruption,incompleteOutput,truncatedRequests,lastRequestedOutput,lastFinishReason,lastActivityAt,actualUsage:{...actualUsage}}),close:async()=>{
     closed=true;for(const c of active)c.abort();
     await new Promise<void>((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();});
   }};
@@ -307,7 +321,7 @@ function readUsage(value:unknown){
 }
 
 function modelEvent(line:string){
-  const none={activity:false,incomplete:false,evidence:"",usage:undefined as ReturnType<typeof readUsage>};
+  const none={activity:false,incomplete:false,evidence:"",finishReason:undefined as string|undefined,usage:undefined as ReturnType<typeof readUsage>};
   if(!line.startsWith("data:"))return none;
   try{
     const value=JSON.parse(line.slice(5)) as {choices?:Array<{delta?:Record<string,unknown>;finish_reason?:string}>;usage?:unknown};
@@ -320,6 +334,7 @@ function modelEvent(line:string){
       return [...text,...(Array.isArray(delta.tool_calls)?delta.tool_calls.flatMap(tool=>[tool?.function?.name,tool?.function?.arguments]
         .filter(item=>typeof item==="string"&&item.length>0)):[])];
     }).join("\0");
-    return {activity:!!evidence,evidence,incomplete:value.choices.some(choice=>choice?.finish_reason==="length"),usage};
+    const finishReason=value.choices.find(choice=>choice?.finish_reason==="length")?.finish_reason??value.choices.find(choice=>typeof choice?.finish_reason==="string")?.finish_reason;
+    return {activity:!!evidence,evidence,incomplete:finishReason==="length",finishReason,usage};
   }catch{return none;}
 }

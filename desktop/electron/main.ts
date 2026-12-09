@@ -25,14 +25,14 @@ import { mkdtemp, open, readFile, realpath, stat, rm, writeFile } from "node:fs/
 import { SidecarHttpError } from "./openCodeSupervisor";
 import { OpenCodeRuntime } from "./openCodeRuntime";
 import { decodeImage, fitImagesToTurn, persistImage, readHistoryImage, readSelectedImage, rendererImage, verifiedDraft } from "./imageFiles";
-import { confirmVisionSend, DEFAULT_IMAGE_PROMPT, MAX_CONTEXT_IMAGE_BYTES, MAX_IMAGES, MAX_SOURCE_BYTES, MAX_TURN_SOURCE_BYTES, MAX_TURN_IMAGE_BYTES, ollamaVision, parseVisionSettings, visionIdentity,
+import { confirmVisionSend, DEFAULT_IMAGE_PROMPT, MAX_CONTEXT_IMAGE_BYTES, MAX_IMAGES, MAX_SOURCE_BYTES, MAX_TURN_SOURCE_BYTES, MAX_TURN_IMAGE_BYTES, ollamaVision, parseVisionSettings, resolveVisionInput, visionIdentity,
   type ImageMeta, type VisionState } from "./visionInput";
 import { buildDiagnosticOpenCodeConfig, selectOpenCodeProfile, startOpenCodeModel, type ModelCatalog } from "./openCodeConfig";
 import {decryptTransfer,encryptTransfer,MAX_MODEL_PACKAGE_BYTES,mergeModelPackage,readModelPackage,selectTransferModels,
   type ModelPackage} from "./modelTransfer";
 import {OpenCodeUpdateManager} from "./openCodeUpdateManager";
 import {probeOpenCodeCompatibility} from "./openCodeCompatibility";
-import { isScopedResource, type OpenCodePermissionMode } from "./openCodePermissions";
+import { isScopedResource, isFullAccessReadResource, isExternalDirectoryBoundary, type OpenCodePermissionMode } from "./openCodePermissions";
 import { recoverCompletedExchange } from "./openCodeRecovery";
 import { OpenCodeAnswer } from "./openCodeAnswer";
 import {recoverOpenCodeTools,redactToolData,type NativeToolEvent} from "./toolEventSummary";
@@ -3020,12 +3020,15 @@ type VisionProfile = {model_profile_id:string;model_id:string;supports_vision?:b
 const visionCache=new Map<string,{state:VisionState;expires:number}>();
 const imageDataDir=()=>process.env.LCA_DATA_DIR||app.getPath("userData");
 async function queryVision(connection:VisionConnection,profile:VisionProfile,refresh=false):Promise<VisionState> {
+  return resolveVisionInput(profile.supports_vision,()=>detectVision(connection,profile,refresh));
+}
+async function detectVision(connection:VisionConnection,profile:VisionProfile,refresh=false):Promise<VisionState> {
   if(connection.provider_type!=="ollama"){
     const result=await sendRequest("model.capabilities","model.capabilities.loaded");
     const entry=(result.payload?.models as {model_profile_id:string;capabilities:{vision:{state:string}}}[]|undefined)
       ?.find(model=>model.model_profile_id===profile.model_profile_id);
     return entry?.capabilities.vision.state==="SUPPORTED"?"supported":
-      entry?.capabilities.vision.state==="UNSUPPORTED" || profile.supports_vision===false?"unsupported":"unknown";
+      entry?.capabilities.vision.state==="UNSUPPORTED"?"unsupported":"unknown";
   }
   const key=visionIdentity(connection,profile);
   const cached=visionCache.get(key);
@@ -3208,11 +3211,14 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       const expectedImages=[...history.flatMap(message=>message.attachments??[]),...images.map(image=>image.meta)];
       if(expectedImages.length>16 || expectedImages.reduce((sum,image)=>sum+image.size,0)>MAX_CONTEXT_IMAGE_BYTES)
         throw new Error("会话图片上下文超限，请新建会话");
-      const visionBinding=visual ? visionIdentity(connection,profile) : undefined;
+      const currentVisionIdentity=visionIdentity(connection,profile);
+      const visionBinding=visual ? currentVisionIdentity : undefined;
       if(history.some(message=>message.vision_binding!==visionBinding) || (history.length && (task || resumePlanId)))
         throw new Error("此会话包含绑定到原模型的图片。请恢复原模型，或新建纯文本会话。");
+      // Native read/MCP tools can return images even when the user prompt is text-only.
+      // Capability and transfer consent are separate, and unattended tasks remain blocked.
+      const ability=scheduled?"unknown":visual?await queryVision(connection,profile):await queryVision(connection,profile).catch(()=>"unknown" as VisionState);
       if(visual){
-        const ability=await queryVision(connection,profile);
         if(ability!=="supported") throw new Error(ability==="unsupported"?"当前模型不支持图片输入，请移除图片或选择支持视觉的模型。":"尚未确认当前模型是否支持图片输入，请先检测模型能力。");
         const endpoint=new URL(connection.base_url);
         if(scheduled) throw new Error("后台任务不能发送历史图片");
@@ -3258,6 +3264,20 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       const nativeMcp=buildNativeMcpConfig(scheduled?scopedMcp.filter(server=>scheduledApprovedServers.has(server.id)):scopedMcp,mcpSecrets,process.env);
       const execution=await executionSettings();
       const approval=await permitsUnmeteredOnline(projectId,"foreground",profile,connection,mode);
+      const bindingKey = task ? "task:" + task.id : threadId;
+      const authorizeToolImages=async()=>{
+        entry.controller.signal.throwIfAborted();
+        const binding=await openCodeRuntime.bindings().get(bindingKey);
+        if(!binding || binding.sessionId!==entry.sessionId || (binding.visionBinding && binding.visionBinding!==currentVisionIdentity))return false;
+        // Bind before approval: the native session may already contain the image.
+        if(!binding.visionBinding)await openCodeRuntime.bindings().rebind({...binding,visionBinding:currentVisionIdentity});
+        if(!visual && confirmVisionSend(visionSettings(),new URL(connection.base_url))){
+          const answer=await dialog.showMessageBox({type:"warning",title:"发送工具读取的图片",message:"本轮工具读取了图片，将发送给选定模型。",detail:new URL(connection.base_url).origin,
+            buttons:["取消","允许本轮发送"],defaultId:0,cancelId:0});
+          if(answer.response!==1)return false;
+        }
+        return !entry.controller.signal.aborted;
+      };
       gateway = await startOpenCodeModel(catalog, config, credentials, selectedProfileId,
         catalogRes.payload?.global_usage as {api_calls?:number; reserved_tokens?:number} | undefined,
         async (input_bytes, max_output) => {
@@ -3268,7 +3288,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
             project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,approval,
           }, {threadId});
         }, scheduled && !allowedSkillIds.size ? [] : [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()],undefined,
-        visual?{minImages:expectedImages.length}:undefined,network().fetchFor("models",connection.provider_type==="ollama"),undefined,
+        !scheduled&&ability==="supported"?{minImages:expectedImages.length,authorize:authorizeToolImages}:undefined,network().fetchFor("models",connection.provider_type==="ollama"),undefined,
         {customBudget:execution.mode==="custom",unlimitedOnline:Boolean(approval),
           firstActivityMs:execution.firstResponseSeconds*1000,idleActivityMs:execution.idleSeconds*1000});
       const toolProxy=projectId&&!scheduled?await network().scriptEnvironment(projectId):undefined;
@@ -3287,8 +3307,9 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         .filter(server=>connected.has(server.serverId))
         .flatMap(server=>server.tools.filter(tool=>!scheduled||tool.readOnly&&scheduledMcp.includes(tool.action)).map(tool=>tool.action));
       const grantedMcp=new Set(mcpActions);
-      const bindingKey = task ? "task:" + task.id : threadId;
       const binding = await openCodeRuntime.bindings().get(bindingKey);
+      if(binding?.visionBinding && binding.visionBinding!==currentVisionIdentity)
+        throw new Error("此会话中的工具图片已绑定原模型，请恢复原模型或新建会话。");
       if (binding && (binding.engine !== "opencode" || path.relative(binding.projectRoot, projectPath) !== "")) throw new Error("会话与当前工程不匹配");
       let sessionId = binding?.sessionId;
       let newSession = false;
@@ -3331,7 +3352,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       if (lastMessage?.role === "assistant" && String(lastMessage.content).startsWith("部分完成（未验收）")) {
         effectivePrompt += "\n上一轮的部分操作已完成。先读取现有工程状态和差异，再继续未完成的步骤。保留已有文件，避免重放已成功的操作，按实际结果验证。";
       }
-      const bridge = openCodeRuntime.bridge(0,visual);
+      const bridge = openCodeRuntime.bridge(2,visual);
       let streamReady!: () => void;
       const ready = new Promise<void>(resolve => { streamReady = resolve; });
       let finished = false;
@@ -3395,6 +3416,8 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       };
       emitMetrics();
       let bridgeFailed = false;
+      let bridgeFailureReason = "";
+      let recoveryFailureReason = "";
       let terminalError = "";
       let terminalErrorDetail = "";
       const captureTerminalError = (error: unknown) => {
@@ -3550,17 +3573,23 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
               }});
               return;
             }
+            if (action === "external_directory") {
+              const allowed=mode==="full_access"&&!sensitive&&resources.length>0&&resources.length<=20&&
+                resources.every(resource=>isExternalDirectoryBoundary(projectPath,resource));
+              void openCodeRuntime.replyPermission(sessionId,requestId,allowed?"once":"reject").catch(()=>entry.controller.abort());
+              return;
+            }
             if (["read","edit","grep","glob"].includes(action)) {
               const metadata = p.metadata && typeof p.metadata === "object" ? p.metadata : undefined;
               const targets = ["grep","glob"].includes(action) ? (metadata && metadata.hidden !== true ? [metadata.path ?? metadata.root] : []) : resources;
-              const scoped = !sensitive && targets.length > 0 && targets.length <= 20 && targets.every(target=>isScopedResource(projectPath,target));
+              const scoped = !sensitive && targets.length > 0 && targets.length <= 20 && targets.every(target=>mode==="full_access"&&action==="read"?isFullAccessReadResource(projectPath,target):isScopedResource(projectPath,target));
               if (!scoped || action !== "edit" || mode === "full_access") {
                 void openCodeRuntime.replyPermission(sessionId,requestId,scoped ? "once" : "reject").catch(() => entry.controller.abort());
                 return;
               }
             }
             // Full access is explicit per-turn consent for shell execution.
-            // Keep native external-directory denial and scoped file checks above.
+            // External directory decisions and scoped native edit checks remain separate.
             if (mode === "full_access" && action === "shell") {
               void openCodeRuntime.replyPermission(sessionId,requestId,!sensitive && resources.length > 0 ? "once" : "reject").catch(() => entry.controller.abort());
               return;
@@ -3589,7 +3618,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           captureTerminalError((event.payload as {error?:unknown}).error);
           entry.controller.abort();
         }
-      }).catch(() => { bridgeFailed = true; });
+      }).catch((error:unknown) => { bridgeFailed = true; bridgeFailureReason=error instanceof Error?error.message:"Event recovery exhausted"; });
       await Promise.race([ready, follow]);
       entry.controller.signal.throwIfAborted();
       if (bridgeFailed) throw new Error("OpenCode 事件流未连接");
@@ -3618,10 +3647,14 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       const recover = async () => {
         try {
           const context = await openCodeRuntime.sessionContext(sessionId);
+          recoveryFailureReason="";
           const appended = new Set([...entry.appended].map(id=>"msg_"+id));
           for(const tool of recoverOpenCodeTools(context,messageId,appended))updateTool(tool);
           return recoverCompletedExchange(context,messageId,appended,text=>new OpenCodeAnswer(taggedThinking).push(text,true).text);
-        } catch { return undefined; }
+        } catch (error) {
+          recoveryFailureReason=error instanceof Error&&error.message==="OpenCode context exceeds recovery size limit"?"会话恢复数据超限":"无法取得有效会话快照";
+          return undefined;
+        }
       };
       while (!finished && Date.now() < timeoutAt && !entry.controller.signal.aborted) {
         if (bridgeFailed && reconnectDeadline === Infinity) {
@@ -3697,21 +3730,30 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           return text.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/g, "Bearer <REDACTED>")
             .replace(/data:image\/[^;,]+;base64,[A-Za-z0-9+/=]*/gi,"<REDACTED_IMAGE>").slice(0, 300);
         };
-        const toolFailureCount = [...toolCalls.values()].filter(tool => tool.status === "failed").length;
+        const failedTools = [...toolCalls.values()].filter(tool => tool.status === "failed");
+        const toolFailureCount = failedTools.length;
+        const failedToolDetails = failedTools.slice(-3).map(tool=>`${tool.name??"unknown"}: ${redactDiagnostic(tool.message??(tool.exitCode!==undefined?`exit=${tool.exitCode}`:"未提供错误详情"))}`).join("; ");
         const diagnostic = [
           terminalError,
           terminalErrorDetail && redactDiagnostic(terminalErrorDetail),
           usage.lastStatus !== undefined && `model relay HTTP ${usage.lastStatus}`,
           usage.failure && redactDiagnostic(usage.failure),
           `requests=${usage.upstreamRequests}`,
+          `vision=${ability}`,
+          `model=${String(profile.model_id).slice(0,128)}`,
+          `vision_declared=${profile.supports_vision===true}`,
+          usage.lastRequestedOutput!==undefined && `max_output_tokens=${usage.lastRequestedOutput}`,
+          usage.lastFinishReason && `finish_reason=${usage.lastFinishReason}`,
+          usage.truncatedRequests>0 && `truncated_requests=${usage.truncatedRequests}`,
           usage.requests !== usage.upstreamRequests && `relay_attempts=${usage.requests}`,
           !finished && `finished=false`,
           bridgeFailed && `bridge_failed=true`,
           recovered?.outcome && `recovered=${recovered.outcome}`,
           toolFailureCount > 0 && `tool_failures=${toolFailureCount}`,
+          failedToolDetails && `tool_errors=${failedToolDetails}`,
         ].filter(Boolean).join(" / ");
         const timeoutMsg = Date.now() >= timeoutAt && !finished ? "OpenCode 执行超时" : undefined;
-        const bridgeMsg = bridgeFailed && !finished ? "OpenCode 连接中断或状态无法确认" : undefined;
+        const bridgeMsg = bridgeFailed && !finished ? ["OpenCode 连接中断或状态无法确认",bridgeFailureReason,recoveryFailureReason,diagnostic].filter(Boolean).join("；") : undefined;
         const failedMsg = `OpenCode 执行失败 (${diagnostic || "unknown"})`;
         const msg = interruptionMessage ?? timeoutMsg ?? bridgeMsg ?? failedMsg;
         end("turn.failed", msg);

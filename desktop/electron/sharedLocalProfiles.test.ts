@@ -1,6 +1,17 @@
 import {describe,it,expect} from "vitest";
-import {sharedLocalProfiles} from "./sharedLocalProfiles";
+import {sharedLocalProfiles,resolveLocalModelLimits} from "./sharedLocalProfiles";
+import {buildOpenCodeConfig} from "./openCodeConfig";
 describe("shared local profiles",()=>{
+ it("uses the same automatic output limits in both local entry points",()=>{
+  const connection={connection_id:"local",display_name:"Ollama",provider_type:"ollama" as const,enabled:true,base_url:"http://localhost:11434",credential_reference:null};
+  const profile={connection_id:"local",model_profile_id:"local-model",model_id:"gemma4:31b",display_name:"Gemma",context_window:null,max_output_tokens:null};
+  const catalog={connections:[connection],profiles:[profile]};
+  const spec=buildOpenCodeConfig({catalog,config:{},credentials:{},selectedProfileId:profile.model_profile_id});
+  expect(spec.providers?.local.models["gemma4:31b"].limit).toEqual({context:32768,output:8192});
+  expect(sharedLocalProfiles(catalog)[0]).toMatchObject({context:32768,maxOutput:8192});
+  expect(resolveLocalModelLimits(8192,null)).toEqual({context:8192,maxOutput:2048});
+  expect(resolveLocalModelLimits(32768,16384)).toEqual({context:32768,maxOutput:16384});
+ });
  it("excludes remote, paid and disabled connections and never exports credentials",()=>{
   const connections=[{connection_id:"a",provider_type:"ollama",enabled:true,base_url:"http://localhost:11434",credential_reference:"secret"},{connection_id:"b",provider_type:"openai_compatible",enabled:true,base_url:"http://localhost:11434"},{connection_id:"c",provider_type:"ollama",enabled:true,base_url:"http://remote:11434"}];
   const profiles=connections.map(c=>({connection_id:c.connection_id,model_profile_id:c.connection_id,model_id:"gemma4:31b",context_window:32768,max_output_tokens:2048}));

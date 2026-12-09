@@ -1,7 +1,7 @@
 import { WorkspaceEngineLock } from "./workspaceEngineLock";
 // P1 contract. OpenCode execution stays fail-closed until P0/P3 gates pass.
 export type EngineId = "legacy" | "opencode";
-export type SessionBinding = { threadId: string; engine: EngineId; sessionId: string; projectRoot: string };
+export type SessionBinding = { threadId: string; engine: EngineId; sessionId: string; projectRoot: string; visionBinding?:string };
 export interface AgentEngine {
   readonly id: EngineId;
   create(projectRoot: string, title: string): Promise<string>;

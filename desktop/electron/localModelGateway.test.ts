@@ -3,6 +3,63 @@ import {randomUUID} from "node:crypto";
 import {createServer} from "node:http";
 import {startCompatibleGateway,startLocalModelGateway} from "./localModelGateway";
 describe("local model gateway",()=>{
+  it("authorizes tool-origin images on demand even with zero initial attachments",async()=>{
+    const received:unknown[]=[];
+    let approvals=0, allow=false;
+    const gateway=await startCompatibleGateway("glm-5.3-flash",{baseUrl:"http://127.0.0.1:1/v1"},{
+      requests:null,inputBytes:4096,maxOutput:128,durationMs:5000,allowTools:true,
+      vision:{minImages:0,authorize:async()=>{approvals++;return allow;}},
+      request:async(_url,init)=>{received.push(JSON.parse(String(init?.body)));return new Response("{}");}
+    });
+    const call=async(messages:unknown[])=>{
+      const response=await fetch("http://127.0.0.1:"+gateway.port+"/v1/chat/completions",{
+        method:"POST",headers:{authorization:"Bearer "+gateway.token},
+        body:JSON.stringify({model:"glm-5.3-flash",messages})
+      }); await response.text(); return response.status;
+    };
+    const text={role:"user",content:"read file"};
+    const toolImage={role:"tool",tool_call_id:"read1",content:[{type:"image_url",image_url:{url:"data:image/png;base64,AAAA"}}]};
+    try{
+      expect(await call([text])).toBe(200);
+      expect(approvals).toBe(0);
+      expect(await call([text,toolImage])).toBe(403);
+      expect(received).toHaveLength(1);
+      allow=true;
+      expect(await call([text,toolImage])).toBe(200);
+      expect(await call([text,toolImage])).toBe(200);
+      expect(approvals).toBe(2);
+      expect(received).toHaveLength(3);
+      expect(received[2]).toMatchObject({messages:[text,toolImage]});
+    }finally{await gateway.close();}
+  });
+  it("records effective output limits and upstream truncations without replaying requests",async()=>{
+    const caps:number[]=[];
+    const gateway=await startCompatibleGateway("gemma4:31b",{baseUrl:"http://127.0.0.1:1/v1"},{
+      requests:null,inputBytes:4096,maxOutput:8192,durationMs:5000,
+      request:async(_url,init)=>{
+        const body=JSON.parse(String(init?.body));
+        caps.push(body.max_tokens);
+        const reason=caps.length===1?"length":"stop";
+        return new Response("data: "+JSON.stringify({choices:[{delta:{content:"fixture"},finish_reason:reason}]})+"\n\ndata: [DONE]\n\n",
+          {headers:{"content-type":"text/event-stream"}});
+      }
+    });
+    const call=async(max_tokens:number)=>{
+      const response=await fetch("http://127.0.0.1:"+gateway.port+"/v1/chat/completions",{
+        method:"POST",headers:{authorization:"Bearer "+gateway.token},
+        body:JSON.stringify({model:"gemma4:31b",messages:[{role:"user",content:"fixture"}],stream:true,max_tokens})
+      });
+      expect(response.status).toBe(200);
+      await response.text();
+    };
+    try{
+      await call(16384);
+      await expect.poll(()=>gateway.usage()).toMatchObject({lastRequestedOutput:8192,lastFinishReason:"length",truncatedRequests:1,incompleteOutput:true});
+      await call(4096);
+      await expect.poll(()=>gateway.usage()).toMatchObject({lastRequestedOutput:4096,lastFinishReason:"stop",truncatedRequests:1,incompleteOutput:false});
+      expect(caps).toEqual([8192,4096]);
+    }finally{await gateway.close();}
+  });
   it("authenticates, restricts model and tools, and enforces request budget",async()=>{
     let forwarded=0;
     const upstream=createServer(async(req,res)=>{
