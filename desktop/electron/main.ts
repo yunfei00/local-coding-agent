@@ -25,7 +25,7 @@ import { mkdtemp, open, readFile, realpath, stat, rm, writeFile } from "node:fs/
 import { SidecarHttpError } from "./openCodeSupervisor";
 import { OpenCodeRuntime } from "./openCodeRuntime";
 import { decodeImage, fitImagesToTurn, persistImage, readHistoryImage, readSelectedImage, rendererImage, verifiedDraft } from "./imageFiles";
-import { confirmVisionSend, DEFAULT_IMAGE_PROMPT, MAX_CONTEXT_IMAGE_BYTES, MAX_IMAGES, MAX_SOURCE_BYTES, MAX_TURN_SOURCE_BYTES, MAX_TURN_IMAGE_BYTES, ollamaVision, parseVisionSettings, visionIdentity,
+import { confirmVisionSend, DEFAULT_IMAGE_PROMPT, MAX_CONTEXT_IMAGE_BYTES, MAX_IMAGES, MAX_SOURCE_BYTES, MAX_TURN_SOURCE_BYTES, MAX_TURN_IMAGE_BYTES, ollamaVision, parseVisionSettings, resolveVisionInput, visionIdentity,
   type ImageMeta, type VisionState } from "./visionInput";
 import { buildDiagnosticOpenCodeConfig, selectOpenCodeProfile, startOpenCodeModel, type ModelCatalog } from "./openCodeConfig";
 import {decryptTransfer,encryptTransfer,MAX_MODEL_PACKAGE_BYTES,mergeModelPackage,readModelPackage,selectTransferModels,
@@ -3020,12 +3020,15 @@ type VisionProfile = {model_profile_id:string;model_id:string;supports_vision?:b
 const visionCache=new Map<string,{state:VisionState;expires:number}>();
 const imageDataDir=()=>process.env.LCA_DATA_DIR||app.getPath("userData");
 async function queryVision(connection:VisionConnection,profile:VisionProfile,refresh=false):Promise<VisionState> {
+  return resolveVisionInput(profile.supports_vision,()=>detectVision(connection,profile,refresh));
+}
+async function detectVision(connection:VisionConnection,profile:VisionProfile,refresh=false):Promise<VisionState> {
   if(connection.provider_type!=="ollama"){
     const result=await sendRequest("model.capabilities","model.capabilities.loaded");
     const entry=(result.payload?.models as {model_profile_id:string;capabilities:{vision:{state:string}}}[]|undefined)
       ?.find(model=>model.model_profile_id===profile.model_profile_id);
     return entry?.capabilities.vision.state==="SUPPORTED"?"supported":
-      entry?.capabilities.vision.state==="UNSUPPORTED" || profile.supports_vision===false?"unsupported":"unknown";
+      entry?.capabilities.vision.state==="UNSUPPORTED"?"unsupported":"unknown";
   }
   const key=visionIdentity(connection,profile);
   const cached=visionCache.get(key);
@@ -3736,6 +3739,9 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           usage.lastStatus !== undefined && `model relay HTTP ${usage.lastStatus}`,
           usage.failure && redactDiagnostic(usage.failure),
           `requests=${usage.upstreamRequests}`,
+          `vision=${ability}`,
+          `model=${String(profile.model_id).slice(0,128)}`,
+          `vision_declared=${profile.supports_vision===true}`
           usage.lastRequestedOutput!==undefined && `max_output_tokens=${usage.lastRequestedOutput}`,
           usage.lastFinishReason && `finish_reason=${usage.lastFinishReason}`,
           usage.truncatedRequests>0 && `truncated_requests=${usage.truncatedRequests}`,
