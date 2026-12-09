@@ -156,7 +156,7 @@ export function selectOpenCodeProfile(catalog: ModelCatalog, selection: string |
 export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConfig, credentials: Record<string, string>,
   profileId: string, globalUsage: {api_calls?:number; reserved_tokens?:number} = {},
   reserveOnline?: (inputBytes:number,maxOutput:number)=>Promise<void>,
-  skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: {minImages:number}, request?:typeof fetch,
+  skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: {minImages:number;authorize?:()=>Promise<boolean>}, request?:typeof fetch,
   analysis?:{reserve:(inputBytes:number,maxOutput:number)=>Promise<void>},
   execution?:{customBudget?:boolean;unlimitedOnline?:boolean;firstActivityMs?:number;idleActivityMs?:number}) {
   const spec = buildOpenCodeConfig({catalog, config, credentials, selectedProfileId:profileId,skillDirectories,mcp});
