@@ -51,6 +51,17 @@ export function translateEngineEvent(raw:RawEngineEvent,sessionId:string):Engine
   if(type==="session.error")
     return {...base,kind:"execution-ended",payload:{outcome:"failed",verified:false,error:data.error ?? data.message}};
 }
+// Never include a JSON parse exception or raw event payload in a diagnostic.
+function bridgeErrorReason(error:unknown):string {
+  const message=error instanceof Error?error.message:"";
+  if(message==="Oversized SSE frame"||message==="Oversized SSE buffer")return "事件数据超限";
+  if(message==="Incomplete SSE frame")return "事件帧不完整";
+  if(message==="Session snapshot mismatch")return "会话快照不匹配";
+  if(message==="Event stream closed"||message==="Missing event stream")return "事件流关闭";
+  if(/^Event HTTP [1-5][0-9]{2}$/.test(message))return message;
+  if(error instanceof SyntaxError)return "事件数据解析失败";
+  return "本机事件流请求失败";
+}
 export interface EventSource {
   events(signal:AbortSignal):Promise<Response>;
   request(route:string):Promise<unknown>;
@@ -81,10 +92,11 @@ export class EngineEventBridge {
             if(event && deduper.accept(raw))emit(event);
           }
           if(!signal.aborted)throw new Error("Event stream closed");
-        }catch{
+        }catch(error){
           if(signal.aborted)return;
-          emit({...base,kind:"disconnected",payload:{attempt:attempt+1,requiresConfirmation:true}});
-          if(attempt===this.retries)throw new Error("Event recovery exhausted");
+          const reason=bridgeErrorReason(error);
+          emit({...base,kind:"disconnected",payload:{attempt:attempt+1,requiresConfirmation:true,reason}});
+          if(attempt===this.retries)throw new Error("Event recovery exhausted: "+reason);
         }finally{connection.abort();}
         await new Promise<void>(resolve=>{
           const done=()=>{clearTimeout(timer);signal.removeEventListener("abort",done);resolve();};
