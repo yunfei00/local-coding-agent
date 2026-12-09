@@ -3,6 +3,35 @@ import {randomUUID} from "node:crypto";
 import {createServer} from "node:http";
 import {startCompatibleGateway,startLocalModelGateway} from "./localModelGateway";
 describe("local model gateway",()=>{
+  it("authorizes tool-origin images on demand even with zero initial attachments",async()=>{
+    const received:unknown[]=[];
+    let approvals=0, allow=false;
+    const gateway=await startCompatibleGateway("glm-5.3-flash",{baseUrl:"http://127.0.0.1:1/v1"},{
+      requests:null,inputBytes:4096,maxOutput:128,durationMs:5000,allowTools:true,
+      vision:{minImages:0,authorize:async()=>{approvals++;return allow;}},
+      request:async(_url,init)=>{received.push(JSON.parse(String(init?.body)));return new Response("{}");}
+    });
+    const call=async(messages:unknown[])=>{
+      const response=await fetch("http://127.0.0.1:"+gateway.port+"/v1/chat/completions",{
+        method:"POST",headers:{authorization:"Bearer "+gateway.token},
+        body:JSON.stringify({model:"glm-5.3-flash",messages})
+      }); await response.text(); return response.status;
+    };
+    const text={role:"user",content:"read file"};
+    const toolImage={role:"tool",tool_call_id:"read1",content:[{type:"image_url",image_url:{url:"data:image/png;base64,AAAA"}}]};
+    try{
+      expect(await call([text])).toBe(200);
+      expect(approvals).toBe(0);
+      expect(await call([text,toolImage])).toBe(403);
+      expect(received).toHaveLength(1);
+      allow=true;
+      expect(await call([text,toolImage])).toBe(200);
+      expect(await call([text,toolImage])).toBe(200);
+      expect(approvals).toBe(2);
+      expect(received).toHaveLength(3);
+      expect(received[2]).toMatchObject({messages:[text,toolImage]});
+    }finally{await gateway.close();}
+  });
   it("records effective output limits and upstream truncations without replaying requests",async()=>{
     const caps:number[]=[];
     const gateway=await startCompatibleGateway("gemma4:31b",{baseUrl:"http://127.0.0.1:1/v1"},{
