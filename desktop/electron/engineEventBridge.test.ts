@@ -42,6 +42,20 @@ describe("OpenCode event bridge",()=>{
     await expect(new EngineEventBridge(source,0,1024).follow("s",new AbortController().signal,emit)).rejects.toThrow("事件数据超限");
     expect(emit.mock.calls.at(-1)?.[0].payload).toMatchObject({reason:"事件数据超限"});
   });
+  it("reconnects the event stream without issuing another prompt",async()=>{
+    const abort=new AbortController();
+    let connection=0;
+    const event={type:"session.text.delta",data:{sessionID:"s",delta:"once"}};
+    const terminal={type:"session.execution.succeeded",data:{sessionID:"s"}};
+    const frame="id: e1\ndata: "+JSON.stringify(event)+"\n\n";
+    const source={events:vi.fn(async()=>new Response(++connection===1?frame:frame+"id: e2\ndata: "+JSON.stringify(terminal)+"\n\n")),request:vi.fn(async()=>({data:{id:"s"}}))};
+    const emit=vi.fn(event=>{if(event.kind==="execution-ended")abort.abort();});
+    await new EngineEventBridge(source,2).follow("s",abort.signal,emit);
+    expect(source.events).toHaveBeenCalledTimes(2);
+    expect(source.request.mock.calls).toHaveLength(2);
+    expect(emit.mock.calls.filter(call=>call[0].kind==="text")).toHaveLength(1);
+    expect(emit.mock.calls.map(call=>call[0].kind)).toEqual(["snapshot","text","disconnected","snapshot","execution-ended"]);
+  });
   it("reconciles snapshot and fails closed on stream loss",async()=>{
     const source={events:vi.fn(async()=>new Response('data: {"type":"session.execution.interrupted","data":{"sessionID":"s"}}\n\n')),request:vi.fn(async()=>({data:{id:"s",outcome:"interrupted"}}))};
     const emit=vi.fn();
