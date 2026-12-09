@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { isScopedResource, productionPermissions } from "./openCodePermissions";
+import { isScopedResource, isFullAccessReadResource, isExternalDirectoryBoundary, productionPermissions } from "./openCodePermissions";
 
 it("checks actual paths and never grants arbitrary cross-project reads or writes", () => {
   const sandbox = mkdtempSync(path.join(os.tmpdir(),"lca-permissions-"));
@@ -20,8 +20,23 @@ it("checks actual paths and never grants arbitrary cross-project reads or writes
     expect(isScopedResource(project,"outside/content.txt")).toBe(false);
     expect(isScopedResource(project,".env.local")).toBe(false);
     expect(isScopedResource(project,".git/config")).toBe(false);
+    const external=path.join(sibling,"普通文件.txt");
+    writeFileSync(external,"outside");
+    const secret=path.join(sibling,".env");
+    writeFileSync(secret,"fixture");
+    expect(isFullAccessReadResource(project,external)).toBe(true);
+    expect(isFullAccessReadResource(project,"../sibling/普通文件.txt")).toBe(true);
+    expect(isFullAccessReadResource(project,path.join(project,"outside","普通文件.txt"))).toBe(true);
+    expect(isFullAccessReadResource(project,secret)).toBe(false);
+    expect(isFullAccessReadResource(project,path.join(project,"outside",".env"))).toBe(false);
+    expect(isFullAccessReadResource(project,path.join(sibling,"missing.txt"))).toBe(false);
+    expect(isFullAccessReadResource(project,sibling)).toBe(false);
+    expect(isScopedResource(project,external)).toBe(false);
+    expect(isExternalDirectoryBoundary(project,sibling+path.sep+"*")).toBe(true);
+    expect(isExternalDirectoryBoundary(project,"*")).toBe(false);
+    expect(isExternalDirectoryBoundary(project,sibling+path.sep+"?")).toBe(false);
     for (const mode of ["workspace","read_only","full_access"] as const) {
-      expect(productionPermissions(mode)).toContainEqual({action:"external_directory",resource:"*",effect:"deny"});
+      expect(productionPermissions(mode)).toContainEqual({action:"external_directory",resource:"*",effect:mode==="full_access"?"ask":"deny"});
       expect(productionPermissions(mode)).toContainEqual({action:"read",resource:"*",effect:"ask"});
     }
   } finally {
