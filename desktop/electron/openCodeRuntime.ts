@@ -1,4 +1,4 @@
-import {MAX_VISION_CONTEXT_BYTES,MAX_VISION_EVENT_CHARS,type ImagePromptFile} from "./visionInput";
+import {type ImagePromptFile} from "./visionInput";
 import { app } from "electron";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -20,6 +20,9 @@ export type OpenCodeRuntimeStatus = {
   reason?: string;
 };
 
+// Native file reads can produce media events even in a plain-text turn.
+export const MAX_FILE_EVENT_CHARS = 32 * 1024 * 1024;
+export const MAX_FILE_CONTEXT_BYTES = 40 * 1024 * 1024;
 const VERSION = "2.2.6";
 const EXECUTABLE_SHA256 = "98cb0aa854c7c015cf6febafa7afb872c359bfe5a823a526f3b4fd347a9e9677";
 
@@ -102,7 +105,7 @@ export class OpenCodeRuntime implements EventSource {
       binarySha256: selected.sha256,
       cwd,
       toolProxyEnvironment,
-      ...(visual?{maxContextBytes:MAX_VISION_CONTEXT_BYTES}:{}),
+      maxContextBytes:MAX_FILE_CONTEXT_BYTES,
     });
     this.root = root;
     this.cwd = cwd;
@@ -267,7 +270,7 @@ export class OpenCodeRuntime implements EventSource {
   }
 
   bridge(retries = 3,visual=false): EngineEventBridge {
-    return new EngineEventBridge(this, retries,visual?MAX_VISION_EVENT_CHARS:undefined);
+    return new EngineEventBridge(this, retries,MAX_FILE_EVENT_CHARS);
   }
 }
 
