@@ -3741,7 +3741,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           `requests=${usage.upstreamRequests}`,
           `vision=${ability}`,
           `model=${String(profile.model_id).slice(0,128)}`,
-          `vision_declared=${profile.supports_vision===true}`
+          `vision_declared=${profile.supports_vision===true}`,
           usage.lastRequestedOutput!==undefined && `max_output_tokens=${usage.lastRequestedOutput}`,
           usage.lastFinishReason && `finish_reason=${usage.lastFinishReason}`,
           usage.truncatedRequests>0 && `truncated_requests=${usage.truncatedRequests}`,
