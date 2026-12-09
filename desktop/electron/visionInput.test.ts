@@ -1,6 +1,6 @@
 import {createServer} from "node:http";
 import {expect,test} from "vitest";
-import {checkImageDimensions,confirmVisionSend,fittedImageSize,imageDataUri,pngHeader,ollamaVision,parseVisionSettings} from "./visionInput";
+import {checkImageDimensions,confirmVisionSend,fittedImageSize,imageDataUri,pngHeader,ollamaVision,parseVisionSettings,resolveVisionInput} from "./visionInput";
 import {startCompatibleGateway} from "./localModelGateway";
 
 test("Ollama vision uses explicit exact-model metadata and treats offline/incomplete responses as unknown",async()=>{
@@ -23,6 +23,17 @@ test("Ollama vision uses explicit exact-model metadata and treats offline/incomp
     expect(seen).toEqual(["explicit","text","qwen-vl"]);
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
   expect(await ollamaVision(url,"explicit")).toBe("unknown");
+});
+
+test("explicit vision declaration enables manual execution without trusting failed or unavailable probes",async()=>{
+  let calls=0;
+  const failed=async()=>{calls++;return "unsupported" as const;};
+  expect(await resolveVisionInput(true,failed)).toBe("supported");
+  expect(calls).toBe(0);
+  expect(await resolveVisionInput(undefined,failed)).toBe("unsupported");
+  expect(await resolveVisionInput(false,async()=>"supported")).toBe("supported");
+  expect(await resolveVisionInput(undefined,async()=>{throw new Error("fixture unavailable");})).toBe("unknown");
+  expect(await resolveVisionInput(false,async()=>"unknown")).toBe("unknown");
 });
 
 test("images allow only bounded PNG and JPEG data URIs and check decoded dimensions",()=>{
