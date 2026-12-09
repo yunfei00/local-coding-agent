@@ -32,7 +32,7 @@ import {decryptTransfer,encryptTransfer,MAX_MODEL_PACKAGE_BYTES,mergeModelPackag
   type ModelPackage} from "./modelTransfer";
 import {OpenCodeUpdateManager} from "./openCodeUpdateManager";
 import {probeOpenCodeCompatibility} from "./openCodeCompatibility";
-import { isScopedResource, type OpenCodePermissionMode } from "./openCodePermissions";
+import { isScopedResource, isFullAccessReadResource, isExternalDirectoryBoundary, type OpenCodePermissionMode } from "./openCodePermissions";
 import { recoverCompletedExchange } from "./openCodeRecovery";
 import { OpenCodeAnswer } from "./openCodeAnswer";
 import {recoverOpenCodeTools,redactToolData,type NativeToolEvent} from "./toolEventSummary";
@@ -3331,7 +3331,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       if (lastMessage?.role === "assistant" && String(lastMessage.content).startsWith("部分完成（未验收）")) {
         effectivePrompt += "\n上一轮的部分操作已完成。先读取现有工程状态和差异，再继续未完成的步骤。保留已有文件，避免重放已成功的操作，按实际结果验证。";
       }
-      const bridge = openCodeRuntime.bridge(0,visual);
+      const bridge = openCodeRuntime.bridge(2,visual);
       let streamReady!: () => void;
       const ready = new Promise<void>(resolve => { streamReady = resolve; });
       let finished = false;
@@ -3395,6 +3395,8 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       };
       emitMetrics();
       let bridgeFailed = false;
+      let bridgeFailureReason = "";
+      let recoveryFailureReason = "";
       let terminalError = "";
       let terminalErrorDetail = "";
       const captureTerminalError = (error: unknown) => {
@@ -3550,17 +3552,23 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
               }});
               return;
             }
+            if (action === "external_directory") {
+              const allowed=mode==="full_access"&&!sensitive&&resources.length>0&&resources.length<=20&&
+                resources.every(resource=>isExternalDirectoryBoundary(projectPath,resource));
+              void openCodeRuntime.replyPermission(sessionId,requestId,allowed?"once":"reject").catch(()=>entry.controller.abort());
+              return;
+            }
             if (["read","edit","grep","glob"].includes(action)) {
               const metadata = p.metadata && typeof p.metadata === "object" ? p.metadata : undefined;
               const targets = ["grep","glob"].includes(action) ? (metadata && metadata.hidden !== true ? [metadata.path ?? metadata.root] : []) : resources;
-              const scoped = !sensitive && targets.length > 0 && targets.length <= 20 && targets.every(target=>isScopedResource(projectPath,target));
+              const scoped = !sensitive && targets.length > 0 && targets.length <= 20 && targets.every(target=>mode==="full_access"&&action==="read"?isFullAccessReadResource(projectPath,target):isScopedResource(projectPath,target));
               if (!scoped || action !== "edit" || mode === "full_access") {
                 void openCodeRuntime.replyPermission(sessionId,requestId,scoped ? "once" : "reject").catch(() => entry.controller.abort());
                 return;
               }
             }
             // Full access is explicit per-turn consent for shell execution.
-            // Keep native external-directory denial and scoped file checks above.
+            // External directory decisions and scoped native edit checks remain separate.
             if (mode === "full_access" && action === "shell") {
               void openCodeRuntime.replyPermission(sessionId,requestId,!sensitive && resources.length > 0 ? "once" : "reject").catch(() => entry.controller.abort());
               return;
@@ -3589,7 +3597,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           captureTerminalError((event.payload as {error?:unknown}).error);
           entry.controller.abort();
         }
-      }).catch(() => { bridgeFailed = true; });
+      }).catch((error:unknown) => { bridgeFailed = true; bridgeFailureReason=error instanceof Error?error.message:"Event recovery exhausted"; });
       await Promise.race([ready, follow]);
       entry.controller.signal.throwIfAborted();
       if (bridgeFailed) throw new Error("OpenCode 事件流未连接");
@@ -3618,10 +3626,14 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       const recover = async () => {
         try {
           const context = await openCodeRuntime.sessionContext(sessionId);
+          recoveryFailureReason="";
           const appended = new Set([...entry.appended].map(id=>"msg_"+id));
           for(const tool of recoverOpenCodeTools(context,messageId,appended))updateTool(tool);
           return recoverCompletedExchange(context,messageId,appended,text=>new OpenCodeAnswer(taggedThinking).push(text,true).text);
-        } catch { return undefined; }
+        } catch (error) {
+          recoveryFailureReason=error instanceof Error&&error.message==="OpenCode context exceeds recovery size limit"?"会话恢复数据超限":"无法取得有效会话快照";
+          return undefined;
+        }
       };
       while (!finished && Date.now() < timeoutAt && !entry.controller.signal.aborted) {
         if (bridgeFailed && reconnectDeadline === Infinity) {
@@ -3717,7 +3729,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           failedToolDetails && `tool_errors=${failedToolDetails}`,
         ].filter(Boolean).join(" / ");
         const timeoutMsg = Date.now() >= timeoutAt && !finished ? "OpenCode 执行超时" : undefined;
-        const bridgeMsg = bridgeFailed && !finished ? "OpenCode 连接中断或状态无法确认" : undefined;
+        const bridgeMsg = bridgeFailed && !finished ? ["OpenCode 连接中断或状态无法确认",bridgeFailureReason,recoveryFailureReason,diagnostic].filter(Boolean).join("；") : undefined;
         const failedMsg = `OpenCode 执行失败 (${diagnostic || "unknown"})`;
         const msg = interruptionMessage ?? timeoutMsg ?? bridgeMsg ?? failedMsg;
         end("turn.failed", msg);
