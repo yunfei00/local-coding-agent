@@ -133,7 +133,7 @@ export function buildDiagnosticOpenCodeConfig(): OpenCodeConfig {
     policies: [{ action: "provider.use", resource: "*", effect: "deny" }],
   };
 }
-import { startCompatibleGateway } from "./localModelGateway";
+import { startCompatibleGateway, type GatewayVision } from "./localModelGateway";
 
 
 export function selectOpenCodeProfile(catalog: ModelCatalog, selection: string | undefined, saved: unknown, config: TaskConfig): string {
@@ -156,7 +156,7 @@ export function selectOpenCodeProfile(catalog: ModelCatalog, selection: string |
 export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConfig, credentials: Record<string, string>,
   profileId: string, globalUsage: {api_calls?:number; reserved_tokens?:number} = {},
   reserveOnline?: (inputBytes:number,maxOutput:number)=>Promise<void>,
-  skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: {minImages:number;authorize?:()=>Promise<boolean>}, request?:typeof fetch,
+  skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: GatewayVision, request?:typeof fetch,
   analysis?:{reserve:(inputBytes:number,maxOutput:number)=>Promise<void>},
   execution?:{customBudget?:boolean;unlimitedOnline?:boolean;firstActivityMs?:number;idleActivityMs?:number}) {
   const spec = buildOpenCodeConfig({catalog, config, credentials, selectedProfileId:profileId,skillDirectories,mcp});
