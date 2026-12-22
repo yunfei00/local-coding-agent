@@ -456,3 +456,84 @@ class ComputerUseTests(unittest.TestCase):
         with patch.object(cu.subprocess,"run",return_value=SimpleNamespace(stdout=(header+body).encode())):
             words = cu.local_ocr(Image.new("RGB",(100,100)),"mock")
         self.assertEqual([(w["text"],w["x"],w["y"]) for w in words],[("12345",55,50)])
+
+    def test_panel_auto_batch_does_not_prompt_on_each_action(self):
+        self.desktop.controls.return_value={}
+        self.desktop.automatic.return_value=True
+        reply,_=self.audited([self.click,dict(action="type",text="Hello"),
+                              dict(action="scroll",x=10,y=20,ticks=-1),
+                              dict(action="done",evidence="Hello")],mode="auto")
+        self.assertIn("done",reply)
+        self.assertEqual(self.desktop.execute.call_count,3)
+        self.assertEqual(self.desktop.automatic.call_count,6)
+        self.assertEqual(self.desktop.approve.call_count,1)
+        self.assertTrue(all(row["automatic"] for row in self.args.audit["actions"]))
+
+    def test_panel_blocks_changed_auto_target(self):
+        self.desktop.controls.return_value={}
+        self.desktop.automatic.side_effect=[True,False]
+        reply,_=self.audited([self.click],mode="auto")
+        self.assertIn("变化",reply)
+        self.desktop.execute.assert_not_called()
+
+    def test_panel_policy(self):
+        self.assertTrue(cu.routine_action(self.click,"Button","计算"))
+        self.assertTrue(cu.routine_action(dict(action="type",text="abc"),"Edit",""))
+        for kind,role,text in [("click","Button","删除文件"),("click","Button","Send"),
+                               ("click","Button",""),("click","Custom","button"),
+                               ("type","Edit","密码"),("type","Window","")]:
+            self.assertFalse(cu.routine_action(dict(action=kind,text="abc"),role,text))
+        self.assertFalse(cu.routine_action(self.click,"Edit","",True))
+        self.assertFalse(cu.routine_action(dict(action="key",key="enter"),"Edit",""))
+
+    def test_panel_consent_only_covers_selected_windows(self):
+        panel=cu.PanelWindows.__new__(cu.PanelWindows)
+        panel.authorized={(5,(7,8)):"w1"}
+        panel.hwnd,panel.identity,panel.parents=5,(7,8),[]
+        panel.ask=Mock(return_value={"approve":False})
+        with patch.object(cu,"preview"):
+            self.assertTrue(panel.approve(self.frame,{},1,"allow"))
+            panel.ask.assert_not_called()
+            panel.parents=[(5,(7,8))]
+            self.assertFalse(panel.approve(self.frame,{},1,"allow"))
+            panel.parents=[]
+            panel.hwnd=6
+            self.assertFalse(panel.approve(self.frame,{},1,"allow"))
+            self.assertEqual(panel.ask.call_count,2)
+
+    def test_panel_options_reject_invalid_limits(self):
+        base=dict(mode="auto",steps=24)
+        cu.panel_options(self.args,base)
+        self.assertEqual(self.args.mode,"auto")
+        for invalid in [dict(steps=True),dict(steps=61),dict(mode="unknown"),dict(mode="watch"),dict(seconds=1)]:
+            with self.assertRaises(ValueError):
+                cu.panel_options(self.args,{**base,**invalid})
+
+    def test_panel_multi_window_selection_keeps_titles_local(self):
+        import sys
+        desk=cu.PanelWindows.__new__(cu.PanelWindows)
+        desk.gui=Mock()
+        desk.gui.EnumWindows.side_effect=lambda fn,data:[fn(i,data) for i in (55,66)]
+        desk.gui.GetWindowText.side_effect=lambda hwnd:f"private {hwnd}"
+        desk.gui.GetClassName.return_value="Test"
+        desk.process=lambda hwnd:(hwnd,98765)
+        desk.answers=object()
+        desk.saved,desk.authorized,desk.parents,desk.apps,desk.launch_once={},{},[],{},set()
+        desk.first=True
+        desk.args=SimpleNamespace(model="mock",url="http://127.0.0.1:11434",targets={})
+        desk.ask=Mock(return_value=dict(ids=[1,0],aliases={"1":"editor","0":"calc"},mode="auto",steps=24))
+        desk.activate=Mock()
+        with patch.dict(sys.modules,{"win32api":Mock()}):
+            self.assertTrue(desk.pick("choose",""))
+        desk.activate.assert_called_once_with(66,(66,98765))
+        self.assertEqual(desk.args.targets,{"w1":"editor","w2":"calc"})
+        self.assertEqual(len(desk.authorized),2)
+
+    def test_panel_rejects_wrong_reply_id(self):
+        import queue
+        desk=cu.PanelWindows.__new__(cu.PanelWindows)
+        desk.stopped=threading.Event()
+        desk.answers=queue.Queue()
+        desk.answers.put('{"token":"old"}')
+        with self.assertRaises(ValueError),patch("builtins.print"):
+            desk.ask("select")
