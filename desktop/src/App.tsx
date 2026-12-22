@@ -350,6 +350,9 @@ function App() {
   const navigationInitializedRef = useRef(localStorage.getItem("lca-expanded-projects") !== null);
   const [computerBusy,setComputerBusy]=useState(false);
   const [computerStatus,setComputerStatus]=useState("");
+  const [computerFrame,setComputerFrame]=useState("");
+  const [computerLog,setComputerLog]=useState<string[]>([]);
+  const computerOwner=useRef<string|null>(null);
   const sendingRef = useRef(false);
   const followupRetryRef=useRef<{owner:string;prompt:string;id:string}|undefined>(undefined);
   const streamSegments=useRef(new Map<string,number>());
@@ -1491,15 +1494,37 @@ function App() {
       name:file.name||"clipboard.png",bytes:new Uint8Array(await file.arrayBuffer()),
     }))),current);
   });
+  useEffect(()=>{
+    if(computerOwner.current!==null && computerOwner.current!==inputOwner){
+      computerOwner.current=null;
+      setComputerFrame("");
+      setComputerLog([]);
+      setComputerStatus("");
+      if(computerBusy) void window.localAgent.computerStop();
+    }
+  },[inputOwner,computerBusy]);
+
   const startComputer=async()=>{
     if(computerBusy || sendingRef.current || runningTurnId || conversationTasks.active || !input.trim())return;
+    computerOwner.current=inputOwner;
+    setComputerFrame("");
+    setComputerLog([]);
     setComputerBusy(true);
     setComputerStatus("正在读取当前模型配置…");
-    const unsubscribe=window.localAgent.computerProgress(setComputerStatus);
+    const unsubscribe=window.localAgent.computerProgress(line=>{
+      if(computerOwner.current!==inputOwner)return;
+      if(line.startsWith("data:image/jpeg;base64,")){
+        setComputerFrame(line);
+        return;
+      }
+      setComputerStatus(line);
+      setComputerLog(entries=>[...entries.slice(-99),line]);
+    });
     try {
-      setComputerStatus(await window.localAgent.computerStart(selectedModel,input.trim()));
+      const result=await window.localAgent.computerStart(selectedModel,input.trim());
+      if(computerOwner.current===inputOwner)setComputerStatus(result);
     } catch(error) {
-      setComputerStatus(String(error));
+      if(computerOwner.current===inputOwner)setComputerStatus(String(error));
     } finally {
       unsubscribe();
       setComputerBusy(false);
@@ -2007,7 +2032,14 @@ function App() {
           {followupNotice?<div className="composer-hints" role="status">{followupNotice}</div>:null}
           {computerStatus && <div role="status" className="composer-hints" style={{overflowWrap:"anywhere"}}>
             电脑操作 · {computerStatus}
-            {!computerBusy && <button type="button" onClick={()=>setComputerStatus("")}>关闭</button>}
+            {!computerBusy && <button type="button" onClick={()=>{
+              setComputerStatus("");setComputerFrame("");setComputerLog([]);
+            }}>清除预览</button>}
+            <details style={{maxHeight:230,overflow:"auto"}}>
+              <summary>画面与步骤 · {computerBusy?"F8 暂停或继续 · Esc 停止":"已结束"}</summary>
+              {computerFrame && <img src={computerFrame} alt="最新授权窗口截图" style={{maxWidth:"100%",maxHeight:140}}/>}
+              <ol>{computerLog.slice().reverse().map((line,i)=><li key={i}>{line}</li>)}</ol>
+            </details>
           </div>}
           {draftImages.length>0?<section className="composer-images" aria-label="待发送图片">
             <div className="chat-image-list">{draftImages.map((image,index)=><ChatImageTile key={index} image={image}
@@ -2052,7 +2084,7 @@ function App() {
             <div className="model-controls">
               {window.localAgent.computerAvailable && (computerBusy ?
                 <button type="button" className="stop-button" onClick={()=>void window.localAgent.computerStop()}>停止电脑操作</button> :
-                <button type="button" title="使用当前 Ollama 视觉模型操作前台窗口，每步确认"
+                <button type="button" title="选择窗口和模式，默认逐步确认"
                   disabled={!input.trim() || !modelAvailable || !!draftImages.length || status.state!=="ready" ||
                     !!runningTurnId || !!conversationTasks.active || skillDraftBusy || scheduleDraftBusy}
                   onClick={()=>void startComputer()}>电脑操作</button>)}
