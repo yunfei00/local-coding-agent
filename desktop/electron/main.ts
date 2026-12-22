@@ -26,7 +26,7 @@ import { mkdtemp, open, readFile, realpath, stat, rm, writeFile } from "node:fs/
 import { SidecarHttpError } from "./openCodeSupervisor";
 import { OpenCodeRuntime } from "./openCodeRuntime";
 import { decodeImage, fitImagesToTurn, persistImage, readHistoryImage, readSelectedImage, rendererImage, verifiedDraft } from "./imageFiles";
-import { confirmVisionSend, DEFAULT_IMAGE_PROMPT, MAX_CONTEXT_IMAGE_BYTES, MAX_IMAGES, MAX_SOURCE_BYTES, MAX_TURN_SOURCE_BYTES, MAX_TURN_IMAGE_BYTES, ollamaVision, parseVisionSettings, resolveVisionInput, visionIdentity,
+import { confirmVisionSend, DEFAULT_IMAGE_PROMPT, MAX_IMAGES, MAX_SOURCE_BYTES, MAX_TURN_SOURCE_BYTES, MAX_TURN_IMAGE_BYTES, ollamaVision, parseVisionSettings, resolveVisionInput, visionIdentity,
   type ImageMeta, type VisionState } from "./visionInput";
 import { buildDiagnosticOpenCodeConfig, selectOpenCodeProfile, startOpenCodeModel, type ModelCatalog } from "./openCodeConfig";
 import {decryptTransfer,encryptTransfer,MAX_MODEL_PACKAGE_BYTES,mergeModelPackage,readModelPackage,selectTransferModels,
@@ -3031,7 +3031,7 @@ ipcMain.handle("agent:thread-get", async (_event, threadId: string) => {
   );
 });
 type ChatImage = Awaited<ReturnType<typeof decodeImage>>;
-type ImageHistoryMessage = {attachments?:ImageMeta[];vision_binding?:string};
+type ImageHistoryMessage = {content?:string;attachments?:ImageMeta[];vision_binding?:string};
 type VisionConnection = {base_url:string;provider_type:string};
 type VisionProfile = {model_profile_id:string;model_id:string;supports_vision?:boolean};
 const visionCache=new Map<string,{state:VisionState;expires:number}>();
@@ -3283,9 +3283,14 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       if (!connection) throw new Error("当前模型缺少连接配置");
       const history=(threadRes.payload?.messages as ImageHistoryMessage[]|undefined)?.filter(message=>message.attachments?.length)??[];
       const visual=Boolean(history.length||images.length);
-      const expectedImages=[...history.flatMap(message=>message.attachments??[]),...images.map(image=>image.meta)];
-      if(expectedImages.length>16 || expectedImages.reduce((sum,image)=>sum+image.size,0)>MAX_CONTEXT_IMAGE_BYTES)
-        throw new Error("会话图片上下文超限，请新建会话");
+      // The native transcript may compact older turns. Only the current batch or,
+      // for a text follow-up, the most recent attachment batch must survive.
+      let relayPrompt="";
+      const requiredImages=images.length ? images.map(({meta,bytes})=>({
+        sha256:meta.sha256,mime:meta.mime,load:async()=>`data:${meta.mime};base64,${bytes.toString("base64")}`
+      })) : (history.at(-1)?.attachments??[]).map(meta=>({
+        sha256:meta.sha256,mime:meta.mime,load:()=>readHistoryImage(imageDataDir(),meta)
+      }));
       const currentVisionIdentity=visionIdentity(connection,profile);
       const visionBinding=visual ? currentVisionIdentity : undefined;
       if(history.some(message=>message.vision_binding!==visionBinding) || (history.length && (task || resumePlanId)))
@@ -3363,7 +3368,8 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
             project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,approval,
           }, {threadId});
         }, scheduled && !allowedSkillIds.size ? [] : [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()],undefined,
-        !scheduled&&ability==="supported"?{minImages:expectedImages.length,authorize:authorizeToolImages}:undefined,network().fetchFor("models",connection.provider_type==="ollama"),undefined,
+        !scheduled&&ability==="supported"?{minImages:requiredImages.length,authorize:authorizeToolImages,
+          recovery:visual?{prompt:()=>relayPrompt,current:images.length>0,originalPrompt:history.at(-1)?.content,required:requiredImages}:undefined}:undefined,network().fetchFor("models",connection.provider_type==="ollama"),undefined,
         {customBudget:execution.mode==="custom",unlimitedOnline:Boolean(approval),
           firstActivityMs:execution.firstResponseSeconds*1000,idleActivityMs:execution.idleSeconds*1000});
       const toolProxy=projectId&&!scheduled?await network().scriptEnvironment(projectId):undefined;
@@ -3427,6 +3433,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       if (lastMessage?.role === "assistant" && String(lastMessage.content).startsWith("部分完成（未验收）")) {
         effectivePrompt += "\n上一轮的部分操作已完成。先读取现有工程状态和差异，再继续未完成的步骤。保留已有文件，避免重放已成功的操作，按实际结果验证。";
       }
+      relayPrompt=effectivePrompt;
       const bridge = openCodeRuntime.bridge(2,visual);
       let streamReady!: () => void;
       const ready = new Promise<void>(resolve => { streamReady = resolve; });
@@ -3811,7 +3818,8 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         const diagnostic = [
           terminalError,
           terminalErrorDetail && redactDiagnostic(terminalErrorDetail),
-          usage.lastStatus !== undefined && `model relay HTTP ${usage.lastStatus}`,
+          usage.lastStatus !== undefined && `${usage.lastSource==="provider"?"上游模型":"本地中转"} HTTP ${usage.lastStatus}`,
+          visual && `images=${usage.lastImageCount}, restored=${usage.restoredImages}`,
           usage.failure && redactDiagnostic(usage.failure),
           `requests=${usage.upstreamRequests}`,
           `vision=${ability}`,
