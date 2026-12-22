@@ -23,18 +23,42 @@ export function computerFrame(line:string):string|undefined {
   return "data:image/jpeg;base64,"+payload;
 }
 
+export type PanelReply=(reply:unknown)=>boolean;
+
 export function launchComputer(python:string, script:string, request:ReturnType<typeof computerRequest>,
-                               signal:AbortSignal, progress:(message:string)=>void):Promise<string> {
+                               signal:AbortSignal, progress:(message:string)=>void, connect?:(respond:PanelReply)=>void):Promise<string> {
   return new Promise((resolve,reject)=>{
     signal.throwIfAborted();
-    const child=spawn(python,["-I","-X","utf8","-u",script,"--desktop"],{windowsHide:true,
+    const child=spawn(python,["-I","-X","utf8","-u",script,"--panel"],{windowsHide:true,
       env:{...process.env,LCA_DESKTOP_PID:String(process.pid)}});
+    let pending="";
+    connect?.(value=>{
+      if(!pending || !value || typeof value!=="object" || signal.aborted || !child.stdin.writable)return false;
+      const answer=value as Record<string,unknown>;
+      if(answer.token!==pending)return false;
+      const line=JSON.stringify(answer);
+      if(line.length>8192)return false;
+      pending="";
+      child.stdin.write(line+"\n");
+      return true;
+    });
     const cancel=()=>{child.kill();};
     signal.addEventListener("abort",cancel,{once:true});
     let last="",failure="";
     child.on("error",()=>reject(new Error("无法启动项目 Python，请先运行 uv sync --locked")));
     child.stdin.on("error",()=>{failure="无法传递任务";});
     createInterface({input:child.stdout}).on("line",line=>{
+      if(line.startsWith("@panel:")){
+        try {
+          const packet=JSON.parse(line.slice(7));
+          if(packet.event==="select" || packet.event==="approve"){
+            if(!/^[a-f0-9]{24}$/.test(packet.token)||pending)throw new Error();
+            pending=packet.token;
+          }else if(packet.event!=="report")throw new Error();
+          if(!signal.aborted)progress(line);
+        }catch{failure="无效桌面会话事件";child.kill();}
+        return;
+      }
       if(line.startsWith("@frame:")){
         const frame=computerFrame(line);
         if(frame && !signal.aborted) progress(frame);
@@ -50,6 +74,6 @@ export function launchComputer(python:string, script:string, request:ReturnType<
       else if(code!==0) reject(new Error(failure||"电脑操作进程异常退出"));
       else resolve(last||"电脑操作结束");
     });
-    child.stdin.end(JSON.stringify(request));
+    child.stdin.write(JSON.stringify(request)+"\n");
   });
 }
