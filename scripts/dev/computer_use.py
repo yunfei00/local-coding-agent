@@ -233,7 +233,8 @@ def visual_plan(args, image, frame, history, desktop, rect):
     crop = frame.crop(box)
     detail = crop.resize((crop.width*2, crop.height*2))
     print("局部放大 · 仅发送所选区域", flush=True)
-    preview(detail)
+    if not getattr(args,"portable",False):
+        preview(detail)
     args.detail = True
     args.controls = []
     args.words = []
@@ -369,7 +370,7 @@ def run(args, desktop):
                 desktop.remember_window()
                 if mode == "watch" and deadline is None:
                     deadline = time.monotonic()+options.get("seconds",60)
-            if not getattr(args,"offline",False):
+            if not getattr(args,"offline",False) and not getattr(args,"portable",False):
                 preview(image)
             if mode == "watch":
                 print(f"本地观察 · 剩余 {max(0,round(deadline-time.monotonic()))} 秒",flush=True)
@@ -467,7 +468,7 @@ def run(args, desktop):
                      rect[1] + int((y + .5) * frame.height / image.height))
         if point:
             ImageDraw.Draw(image).ellipse((x-10, y-10, x+10, y+10), outline="red", width=3)
-            if integrated:
+            if integrated and not getattr(args,"portable",False):
                 preview(image)
         navigation = (mode == "navigate" and control is not None and
                       control["role"] in ("TabItem","Edit") and control.get("safe_nav",False))
@@ -548,6 +549,24 @@ def launch_allowed(stamp):
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def display_for(rect, screens):
+    """Physical pixels, including negative virtual desktop coordinates."""
+    l,t,r,b = rect
+    if l >= r or t >= b:
+        raise ValueError("窗口没有可见客户区")
+    for name,(x,y,right,bottom) in screens:
+        if x <= l and y <= t and r <= right and b <= bottom:
+            return name
+    raise ValueError("请把整个客户区移到同一台显示器内，再重新开始")
+
+
+def monitor_layout():
+    import win32api
+    return [(info["Device"], tuple(info["Monitor"]))
+            for handle,_,_ in win32api.EnumDisplayMonitors()
+            for info in [win32api.GetMonitorInfo(handle)]]
+
+
 class Windows:
     def __init__(self, args=None):
         import win32gui
@@ -555,9 +574,9 @@ class Windows:
         self.user = ctypes.windll.user32
         if not self.user.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4)):
             raise RuntimeError("无法启用物理像素坐标")
-        from pywinauto import keyboard, mouse
+        from pywinauto import keyboard
         import tkinter as tk
-        self.keyboard, self.mouse, self.tk = keyboard, mouse, tk
+        self.keyboard, self.tk = keyboard, tk
         self.root = tk.Tk()
         self.root.withdraw()
         self.stopped = threading.Event()
@@ -960,10 +979,15 @@ class Windows:
         _, _, w, h = g.GetClientRect(self.hwnd)
         x, y = g.ClientToScreen(self.hwnd, (0, 0))
         rect = (x, y, x+w, y+h)
-        if w <= 0 or h <= 0 or x < 0 or y < 0 or (
-                x+w > self.user.GetSystemMetrics(0) or y+h > self.user.GetSystemMetrics(1)):
-            raise RuntimeError("请将窗口完整放在主显示器内")
-        frame = ImageGrab.grab(bbox=rect)
+        name = display_for(rect,monitor_layout())
+        dpi = self.user.GetDpiForWindow(ctypes.c_void_p(self.hwnd))
+        geometry = (self.hwnd, name, dpi)
+        if getattr(self,"last_display",None) != geometry:
+            self.last_display = geometry
+            print(f"显示器 {name} · {dpi} DPI · {w}×{h}",flush=True)
+        frame = ImageGrab.grab(bbox=rect, all_screens=True)
+        if frame.size != (w,h) or g.ClientToScreen(self.hwnd,(0,0)) != (x,y) or g.GetClientRect(self.hwnd) != (0,0,w,h):
+            raise RuntimeError("截图期间窗口移动或缩放，停止操作")
         self.check()
         return rect, frame
 
@@ -1014,15 +1038,21 @@ class Windows:
             hit = self.gui.WindowFromPoint(point)
             if hit != self.hwnd and not self.gui.IsChild(self.hwnd, hit):
                 raise RuntimeError("点击位置被其他窗口遮挡")
-            if action["action"] == "scroll":
-                self.mouse.scroll(coords=point, wheel_dist=action["ticks"])
-                return
-            self.mouse.click(coords=point)
-            if action["action"] == "double_click":
+            import win32api
+            import win32con
+            # SetCursorPos uses signed virtual desktop pixels instead of normalized primary coordinates.
+            win32api.SetCursorPos(point)
+            for index in range(2 if action["action"]=="double_click" else 1):
+                if index:
+                    time.sleep(.06)
                 self.check()
-                if self.gui.WindowFromPoint(point) != hit:
-                    raise RuntimeError("点击目标变化")
-                self.mouse.click(coords=point)
+                if win32api.GetCursorPos() != point or self.gui.WindowFromPoint(point) != hit:
+                    raise RuntimeError("点击目标或光标变化，停止操作")
+                if action["action"] == "scroll":
+                    win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL,0,0,120*action["ticks"],0)
+                else:
+                    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN,0,0,0,0)
+                    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP,0,0,0,0)
         elif action["action"] == "key":
             self.keyboard.send_keys("{" + action["key"].upper() + "}")
         else:
