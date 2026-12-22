@@ -73,3 +73,17 @@ class ComputerUseTests(unittest.TestCase):
             self.args.steps = 1
             self.assertIn("上限", cu.run(self.args, self.desktop))
             self.assertEqual(self.desktop.execute.call_count, 3)
+
+    def test_desktop_consent_before_network(self):
+        import io
+        request = dict(task="hello", model="vision", url="http://10.0.0.1:11434")
+        args = cu.desktop_args(io.StringIO(json.dumps(request)))
+        self.assertEqual(args.steps, 8)
+        self.desktop.approve.return_value = False
+        with patch.object(cu, "plan") as plan:
+            self.assertIn("未发送", cu.run(args, self.desktop))
+            plan.assert_not_called()
+        for bad in (dict(request, url="http://8.8.8.8"), dict(request, task=" "),
+                    dict(request, steps=500), dict(request, model=None)):
+            with self.assertRaises(ValueError):
+                cu.desktop_args(io.StringIO(json.dumps(bad)))
