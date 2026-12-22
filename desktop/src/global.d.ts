@@ -15,6 +15,7 @@ declare global {
     localAgent: {
       computerAvailable:boolean;
       computerStart:(model:string,task:string)=>Promise<string>;
+      computerReply:(reply:Record<string,unknown>)=>Promise<boolean>;
       computerStop:()=>Promise<void>;
       computerProgress:(callback:(line:string)=>void)=>()=>void;
       platform: string;
