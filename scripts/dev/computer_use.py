@@ -6,6 +6,7 @@ import http.client
 import io
 import ipaddress
 import json
+import re
 import sys
 import threading
 import time
@@ -26,10 +27,23 @@ completion without visible evidence. Do not repeat an ineffective action."""
 KEYS = {"tab", "enter", "backspace", "left", "right", "up", "down"}
 
 
-def validate(obj, size):
+def validate(obj, size, controls=(), integrated=False):
     if type(obj) is not dict:
         raise ValueError("模型没有返回对象")
     kind = obj.get("action")
+    if integrated and kind == "scroll" and set(obj) == {"action","x","y","ticks"}:
+        if type(obj["ticks"]) is int and 1 <= abs(obj["ticks"]) <= 5:
+            validate({"action":"click", "x":obj["x"], "y":obj["y"]}, size)
+            return obj
+    if integrated and kind == "switch" and set(obj) in ({"action", "target"}, {"action", "target", "result"}):
+        if "result" in obj and (not isinstance(obj["result"], str)
+                                or not re.fullmatch(r"[-+0-9.,% ]{1,48}", obj["result"])):
+            raise ValueError("跨窗口仅允许传递数值结果")
+        if obj["target"] in ("choose", "notepad", "calculator"):
+            return obj
+    if integrated and kind == "control" and set(obj) == {"action", "id"}:
+        if isinstance(obj["id"], str) and any(c["id"] == obj["id"] for c in controls):
+            return obj
     fields = {"type": "text", "key": "key", "done": "evidence", "stop": "reason"}
     if kind in ("click", "double_click"):
         if set(obj) == {"action", "x", "y"} and all(
@@ -63,9 +77,23 @@ def plan(args, image, history):
     buffer = io.BytesIO()
     image.save(buffer, "PNG")
     context = {"task": args.task, "image_size": image.size, "previous_actions": history}
+    prompt = PROMPT
+    integrated = getattr(args, "desktop", False)
+    if integrated:
+        context["controls"] = args.controls
+        prompt = prompt.replace(" or if a different window is needed", "") + """
+For scrolling use {"action":"scroll","x":100,"y":100,"ticks":-3}.
+Use 1 to 5 ticks, negative for down, positive for up. Always inspect the new view.
+Prefer {"action":"control","id":"num1Button"} for visible UI Automation controls.
+Use ONLY exact ids from controls. Their x,y coordinates indicate centers.
+When another app is necessary, request {"action":"switch","target":"notepad"}
+or target "calculator" or "choose" for manual selection. Never launch via keys.
+The user selects each window. For a visible numeric result to copy, include
+"result":"42" in switch. Recover it from previous_actions in the next window.
+Do not assume a window switched until you inspect its screenshot."""
     body = {"model": args.model, "stream": False, "format": "json",
             "options": {"temperature": 0}, "messages": [
-                {"role": "system", "content": PROMPT},
+                {"role": "system", "content": prompt},
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False),
                  "images": [base64.b64encode(buffer.getvalue()).decode()]}]}
     conn = http.client.HTTPConnection(*endpoint(args.url), timeout=60)
@@ -75,7 +103,7 @@ def plan(args, image, history):
         if response.status != 200:
             raise RuntimeError(f"Ollama HTTP {response.status}，请检查模型名称和视觉能力")
         result = json.loads(response.read(65536))
-        return validate(json.loads(result["message"]["content"]), image.size)
+        return validate(json.loads(result["message"]["content"]), image.size, getattr(args, "controls", ()), integrated)
     finally:
         conn.close()
 
@@ -92,53 +120,125 @@ def desktop_args(stream):
     return argparse.Namespace(**data, steps=8, desktop=True)
 
 
+CALC_IDS = {f"num{i}Button" for i in range(10)} | {
+    "plusButton", "minusButton", "multiplyButton", "divideButton",
+    "equalButton", "decimalSeparatorButton", "clearButton",
+}
+
+
+def preview(image):
+    thumb = image.copy()
+    thumb.thumbnail((480, 270))
+    buf = io.BytesIO()
+    thumb.convert("RGB").save(buf, "JPEG", quality=72)
+    print("@frame:" + base64.b64encode(buf.getvalue()).decode("ascii"), flush=True)
+
+
+def stable(desktop, rect, frame):
+    # Allow a blinking caret to return to the approved phase.
+    original = frame.tobytes()
+    for attempt in range(5):
+        current, fresh = desktop.capture()
+        if current != rect:
+            return False
+        if fresh.tobytes() == original:
+            return True
+        if attempt < 4:
+            time.sleep(.16)
+    return False
+
+
 def run(args, desktop):
     history = []
+    integrated = getattr(args, "desktop", False)
+    mode = getattr(args, "mode", "confirm")
+    consent = False
+    controls = {}
     for step in range(args.steps + 1):
         rect, frame = desktop.capture()
         image = frame.copy()
         image.thumbnail((1280, 900))
-        if getattr(args, "desktop", False):
-            if step == 0:
-                if not desktop.approve(image.copy(), {"首次截图发送至": args.url, "模型": args.model},
+        if integrated:
+            if not consent:
+                if not desktop.approve(image.copy(), {"首次截图发送至": args.url, "模型": args.model,
+                                                       "模式": mode, "最多动作": args.steps},
                                        "核对窗口", "同意发送此窗口截图"):
-                    return "已取消，未发送截图"
+                    return "已取消，未发送当前窗口截图"
                 desktop.check()
+                consent = True
+            preview(image)
             print(f"正在分析画面 · 已执行 {step}/{args.steps} 步", flush=True)
+            controls = desktop.controls(rect)
+            desktop.check()
+            args.controls = [{"id": key, "role": item["role"],
+                              "x": int((item["point"][0]-rect[0])*image.width/frame.width),
+                              "y": int((item["point"][1]-rect[1])*image.height/frame.height)}
+                             for key, item in controls.items()]
         action = plan(args, image, history)
         desktop.check()
-        if action["action"] in ("done", "stop"):
+        kind = action["action"]
+        if kind in ("done", "stop"):
             return "模型判断（请核实） " + json.dumps(action, ensure_ascii=False)
+        if mode == "observe":
+            return "仅观察 · 建议 " + json.dumps(action, ensure_ascii=False)
         if step == args.steps:
             return "已到动作上限，未确认完成"
         if len(history) >= 2 and history[-1] == history[-2] == action:
             return "连续重复动作，已停止"
+        if kind == "switch":
+            if not integrated or not desktop.choose(action["target"], action.get("result","")):
+                return "已取消切换"
+            consent = False
+            history.append(action)
+            print(f"第 {step+1} 步 · 已重新选择窗口", flush=True)
+            continue
         point = None
-        if "x" in action:
+        control = None
+        if kind == "control":
+            control = controls.get(action["id"])
+            if control is None:
+                return "控件已失效"
+            point = control["point"]
+            x = int((point[0]-rect[0])*image.width/frame.width)
+            y = int((point[1]-rect[1])*image.height/frame.height)
+        elif "x" in action:
             x, y = action["x"], action["y"]
             point = (rect[0] + int((x + .5) * frame.width / image.width),
                      rect[1] + int((y + .5) * frame.height / image.height))
+        if point:
             ImageDraw.Draw(image).ellipse((x-10, y-10, x+10, y+10), outline="red", width=3)
-        if getattr(args, "desktop", False):
-            print(f"第 {step + 1} 步 · 等待确认 {action['action']}", flush=True)
-        if not desktop.approve(image, action, step + 1):
+            if integrated:
+                preview(image)
+        auto = (mode == "calculator" and control is not None and action["id"] in CALC_IDS
+                and desktop.calculator(control))
+        if integrated:
+            status = "计算器自动" if auto else "等待确认"
+            print(f"第 {step+1} 步 · {status} {kind} {action.get('id','')}", flush=True)
+        if not auto and not desktop.approve(image, action, step+1):
             return "用户取消"
-        current, fresh = desktop.capture()
-        # A blinking caret can differ after restoring focus. Require an exact match.
-        for _ in range(4):
-            if current != rect or fresh.tobytes() == frame.tobytes():
-                break
-            time.sleep(.16)
-            current, fresh = desktop.capture()
-        if current != rect or fresh.tobytes() != frame.tobytes():
+        if not stable(desktop, rect, frame):
             return "画面发生变化，已取消动作。请关闭动态内容后重试"
-        desktop.execute(action, point)
+        if control:
+            current = desktop.controls(rect).get(action["id"])
+            if not current or current["point"] != point or current["pid"] != control["pid"]:
+                return "控件发生变化，停止操作"
+            if auto:
+                if not desktop.calculator(current):
+                    return "无法核实计算器，停止操作"
+                desktop.check()
+                current["element"].iface_invoke.Invoke()
+            else:
+                desktop.execute(action, point)
+        else:
+            desktop.execute(action, point)
         history.append(action)
+        if integrated:
+            print(f"第 {step+1} 步 · 已执行 {kind}，等待复核", flush=True)
         time.sleep(.8)
 
 
 class Windows:
-    def __init__(self):
+    def __init__(self, args=None):
         import win32gui
         self.gui = win32gui
         self.user = ctypes.windll.user32
@@ -150,20 +250,193 @@ class Windows:
         self.root = tk.Tk()
         self.root.withdraw()
         self.stopped = threading.Event()
+        self.paused = threading.Event()
         threading.Thread(target=self.watch, daemon=True).start()
+        import win32process
+        self.process = win32process.GetWindowThreadProcessId
+        if args is not None:
+            self.first, self.args = True, args
+            if not self.choose():
+                raise RuntimeError("已取消窗口选择")
+            return
         print("请在 5 秒内切换到目标窗口，按 Esc 停止。", flush=True)
         time.sleep(5)
         self.hwnd = self.gui.GetForegroundWindow()
-        import win32process
-        self.process = win32process.GetWindowThreadProcessId
         self.identity = self.process(self.hwnd)
 
+    def choose(self, target="choose", result=""):
+        while not self.stopped.is_set():
+            selected = self.pick(target, result)
+            if selected is not None:
+                return selected
+        return False
+
+    def pick(self, target, carried):
+        import os
+        import subprocess
+        import win32api
+        g, tk, root = self.gui, self.tk, self.root
+        windows = []
+        excluded = {os.getpid(), int(os.environ.get("LCA_DESKTOP_PID", "0"))}
+        def collect(hwnd, _):
+            try:
+                if g.IsWindowVisible(hwnd) and g.GetWindowText(hwnd) and self.process(hwnd)[1] not in excluded:
+                    windows.append((hwnd, self.process(hwnd), g.GetWindowText(hwnd)))
+            except Exception:
+                pass  # A transient popup may already be gone.
+            return True
+        g.EnumWindows(collect, None)
+        root.title("电脑操作 · 授权目标窗口")
+        labels = {"choose": "选择目标", "calculator": "计算器", "notepad": "记事本"}
+        tk.Label(root, text=f"请求：{labels[target]}。请选择已有窗口或手动批准启动应用。").pack()
+        if carried:
+            tk.Label(root, text="模型将沿用数值 "+carried+"，请核实").pack()
+        tk.Label(root, text="启动后请从列表选择对应窗口。F8 暂停或继续，Esc 停止。").pack()
+        listing = tk.Listbox(root, width=68, height=10, exportselection=False)
+        for hwnd, identity, title in windows:
+            listing.insert("end", f"{identity[1]}  {title[:80]}")
+        listing.pack()
+        choice = tk.StringVar(value="")
+        def select():
+            if listing.curselection():
+                choice.set(str(listing.curselection()[0]))
+        tk.Button(root, text="使用选中的窗口", command=select).pack()
+        tk.Button(root, text="刷新列表", command=lambda: choice.set("refresh")).pack()
+        if self.first:
+            mode = tk.StringVar(value="confirm")
+            for value, title in [("confirm","逐步确认"), ("observe","仅观察一次，不执行"),
+                                 ("calculator","仅自动执行已验证的计算器数字和运算按钮，其他动作需确认")]:
+                tk.Radiobutton(root, text=title, variable=mode, value=value).pack(anchor="w")
+            tk.Label(root, text="最多动作数（1–30）").pack()
+            limit = tk.Spinbox(root, from_=1, to=30, width=6)
+            limit.delete(0, "end")
+            limit.insert(0, "12")
+            limit.pack()
+        for key in ("calculator","notepad"):
+            tk.Button(root, text="启动"+labels[key], command=lambda k=key: choice.set(k)).pack(side="left")
+        tk.Button(root, text="取消", command=lambda: choice.set("")).pack(side="right")
+        root.protocol("WM_DELETE_WINDOW", lambda: choice.set(""))
+        root.attributes("-topmost", True)
+        root.deiconify()
+        def poll():
+            if self.stopped.is_set():
+                choice.set("")
+            else:
+                self.timer = root.after(60, poll)
+        self.timer = root.after(60, poll)
+        root.wait_variable(choice)
+        root.after_cancel(self.timer)
+        result = choice.get()
+        if self.stopped.is_set() or not result:
+            return False
+        if self.first:
+            self.args.mode = mode.get()
+            self.args.steps = int(limit.get())
+            if not 1 <= self.args.steps <= 30:
+                raise ValueError("动作数需在 1 到 30 之间")
+            self.first = result == "refresh"
+        root.withdraw()
+        for widget in root.winfo_children():
+            widget.destroy()
+        root.update()
+        if result == "refresh":
+            return None
+        if result.isdigit():
+            hwnd, identity, _ = windows[int(result)]
+            if self.process(hwnd) != identity:
+                raise RuntimeError("窗口已失效")
+            if g.IsIconic(hwnd):
+                g.ShowWindow(hwnd, 9)
+            try:
+                g.SetForegroundWindow(hwnd)
+            except Exception:
+                print("请手动切到所选窗口", flush=True)
+        else:
+            exe = {"calculator":"calc.exe","notepad":"notepad.exe"}[result]
+            if self.stopped.is_set() or self.paused.is_set():
+                return False
+            subprocess.Popen([os.path.join(win32api.GetSystemDirectory(), exe)],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print("应用已启动，请在列表中选择实际窗口", flush=True)
+            time.sleep(1)
+            return None
+        for _ in range(40):
+            if self.stopped.wait(.1):
+                return False
+            if g.GetForegroundWindow() == hwnd:
+                self.hwnd, self.identity = hwnd, identity
+                time.sleep(.35)
+                self.check()
+                return True
+        raise RuntimeError("未能切换到所选窗口")
+
+    def controls(self, rect):
+        from pywinauto import Desktop
+        self.check()
+        result = {}
+        try:
+            window = Desktop(backend="uia").window(handle=self.hwnd).wrapper_object()
+            for index, item in enumerate(window.descendants(depth=10)[:500]):
+                info = item.element_info
+                role = info.control_type
+                if role not in ("Button","CheckBox","RadioButton","TabItem","ComboBox"):
+                    continue
+                box = item.rectangle()
+                x, y = (box.left+box.right)//2, (box.top+box.bottom)//2
+                if not (rect[0] <= x < rect[2] and rect[1] <= y < rect[3]):
+                    continue
+                if not item.is_visible() or not item.is_enabled():
+                    continue
+                aid = info.automation_id
+                key = aid if role == "Button" and aid in CALC_IDS else f"c{index}"
+                result[key] = dict(role=role, point=(x,y), pid=info.process_id, element=item)
+                if len(result) >= 64:
+                    break
+        except Exception:
+            return {}
+        self.check()
+        return result
+
+    def calculator(self, control):
+        import os
+        import win32api
+        try:
+            handle = win32api.OpenProcess(0x1000, False, control["pid"])
+            try:
+                buf = ctypes.create_unicode_buffer(32768)
+                size = ctypes.c_ulong(len(buf))
+                if not ctypes.windll.kernel32.QueryFullProcessImageNameW(
+                        ctypes.c_void_p(int(handle)), 0, buf, ctypes.byref(size)):
+                    return False
+                path = os.path.normcase(os.path.realpath(buf.value))
+            finally:
+                handle.Close()
+            base = os.path.normcase(os.path.realpath(os.path.join(os.environ["ProgramFiles"], "WindowsApps")))
+            package, exe = os.path.relpath(path, base).split(os.sep)
+            return (package.startswith("microsoft.windowscalculator_")
+                    and package.endswith("__8wekyb3d8bbwe") and exe in ("calculatorapp.exe", "calculator.exe")
+                    and control["role"] == "Button" and control["element"].element_info.automation_id in CALC_IDS)
+        except Exception:
+            return False
+
     def watch(self):
+        held = False
         while not self.stopped.wait(.025):
+            down = bool(self.user.GetAsyncKeyState(0x77) & 0x8000)
+            if down and not held:
+                if self.paused.is_set():
+                    self.paused.clear()
+                    print("继续电脑操作", flush=True)
+                else:
+                    self.paused.set()
+                    print("已请求暂停 · F8 继续，Esc 停止", flush=True)
+            held = down
             if self.user.GetAsyncKeyState(27) & 0x8000:
                 self.stopped.set()
 
     def check(self):
+        while self.paused.is_set() and not self.stopped.wait(.05):
+            pass
         if self.stopped.is_set():
             raise RuntimeError("已按 Esc 停止")
         if (self.gui.GetForegroundWindow() != self.hwnd
@@ -217,7 +490,8 @@ class Windows:
             widget.destroy()
         root.update()
         if choice.get():
-            self.gui.SetForegroundWindow(self.hwnd)
+            if self.gui.GetForegroundWindow() != self.hwnd:
+                self.gui.SetForegroundWindow(self.hwnd)
             time.sleep(.4)
         return choice.get()
 
@@ -229,6 +503,9 @@ class Windows:
             hit = self.gui.WindowFromPoint(point)
             if hit != self.hwnd and not self.gui.IsChild(self.hwnd, hit):
                 raise RuntimeError("点击位置被其他窗口遮挡")
+            if action["action"] == "scroll":
+                self.mouse.scroll(coords=point, wheel_dist=action["ticks"])
+                return
             self.mouse.click(coords=point)
             if action["action"] == "double_click":
                 self.check()
@@ -251,7 +528,7 @@ def main():
         args = desktop_args(sys.stdin)
         if sys.platform != "win32":
             raise RuntimeError("需要 Windows 交互桌面")
-        print(run(args, Windows()))
+        print(run(args, Windows(args)))
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
@@ -264,7 +541,7 @@ def main():
         parser.error("需要 Windows 10/11 交互桌面")
     print(f"将目标窗口客户区截图（含遮挡内容）、任务和动作记录通过明文 HTTP 发往 {args.url}，模型 {args.model}。")
     if input("仅使用可信本地模型和非敏感窗口，输入 YES 开始：") == "YES":
-        print(run(args, Windows()))
+        print(run(args, Windows(args)))
 
 
 if __name__ == "__main__":
@@ -272,3 +549,4 @@ if __name__ == "__main__":
         main()
     except Exception as error:
         sys.exit(f"已停止：{error}")
+
