@@ -80,12 +80,31 @@ def plan(args, image, history):
         conn.close()
 
 
+def desktop_args(stream):
+    data = json.load(stream)
+    if not isinstance(data, dict) or set(data) != {"task", "model", "url"}:
+        raise ValueError("无效电脑操作请求")
+    for key, limit in (("task", 4000), ("model", 256), ("url", 512)):
+        value = data[key]
+        if not isinstance(value, str) or not value.strip() or len(value) > limit:
+            raise ValueError("无效参数 " + key)
+    endpoint(data["url"])
+    return argparse.Namespace(**data, steps=8, desktop=True)
+
+
 def run(args, desktop):
     history = []
     for step in range(args.steps + 1):
         rect, frame = desktop.capture()
         image = frame.copy()
         image.thumbnail((1280, 900))
+        if getattr(args, "desktop", False):
+            if step == 0:
+                if not desktop.approve(image.copy(), {"首次截图发送至": args.url, "模型": args.model},
+                                       "核对窗口", "同意发送此窗口截图"):
+                    return "已取消，未发送截图"
+                desktop.check()
+            print(f"正在分析画面 · 已执行 {step}/{args.steps} 步", flush=True)
         action = plan(args, image, history)
         desktop.check()
         if action["action"] in ("done", "stop"):
@@ -100,6 +119,8 @@ def run(args, desktop):
             point = (rect[0] + int((x + .5) * frame.width / image.width),
                      rect[1] + int((y + .5) * frame.height / image.height))
             ImageDraw.Draw(image).ellipse((x-10, y-10, x+10, y+10), outline="red", width=3)
+        if getattr(args, "desktop", False):
+            print(f"第 {step + 1} 步 · 等待确认 {action['action']}", flush=True)
         if not desktop.approve(image, action, step + 1):
             return "用户取消"
         current, fresh = desktop.capture()
@@ -162,7 +183,7 @@ class Windows:
         self.check()
         return rect, frame
 
-    def approve(self, image, action, step):
+    def approve(self, image, action, step, button="仅批准这一步"):
         from PIL import ImageTk
         root = self.root
         root.title(f"Computer Use · {step}")
@@ -179,7 +200,7 @@ class Windows:
         root.protocol("WM_DELETE_WINDOW", finish)
         cancel = self.tk.Button(root, text="取消并停止", command=finish)
         cancel.pack(side="left")
-        ok = self.tk.Button(root, text="仅批准这一步", command=lambda: finish(True))
+        ok = self.tk.Button(root, text=button, command=lambda: finish(True))
         ok.pack(side="right")
         root.deiconify()
         root.attributes("-topmost", True)
@@ -226,6 +247,12 @@ class Windows:
 
 
 def main():
+    if sys.argv[1:] == ["--desktop"]:
+        args = desktop_args(sys.stdin)
+        if sys.platform != "win32":
+            raise RuntimeError("需要 Windows 交互桌面")
+        print(run(args, Windows()))
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
     parser.add_argument("--url", default="http://127.0.0.1:11434")
