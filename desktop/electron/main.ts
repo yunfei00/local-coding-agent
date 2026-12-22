@@ -3062,9 +3062,9 @@ ipcMain.handle("computer:start",async(event,selection:unknown,input:unknown)=>{
     const request=computerRequest(response?.catalog as ModelCatalog,selection,input);
     if(session.signal.aborted) return "已取消";
     const answer=await dialog.showMessageBox(win,{
-      type:"warning",title:"电脑操作 · 逐步确认",message:"确认后请在 5 秒内切换到目标窗口",
-      detail:[request.model,request.url,"首次截图需确认，后续截图自动发送。HTTP 明文传输，请关闭敏感内容和通知。",
-        "每步都需批准，最多 8 步。按 Esc 停止。",request.task.slice(0,300)].join("\n"),
+      type:"warning",title:"电脑操作 · 选择范围",message:"下一步选择窗口、操作模式和步数",
+      detail:[request.model,request.url,"每次切窗都需确认首次截图，后续截图和控件位置自动发送。HTTP 明文传输，请关闭敏感内容和通知。",
+        "默认逐步确认，可选仅观察或计算器有限自动。F8 暂停或继续，Esc 停止。",request.task.slice(0,300)].join("\n"),
       buttons:["取消","选择窗口"],cancelId:0,defaultId:0
     });
     if(answer.response!==1 || session.signal.aborted) return "已取消";
