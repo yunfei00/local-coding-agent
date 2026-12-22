@@ -348,6 +348,8 @@ function App() {
   const conversationRef = useRef<HTMLElement | null>(null);
   const autoFollowRef = useRef(true);
   const navigationInitializedRef = useRef(localStorage.getItem("lca-expanded-projects") !== null);
+  const [computerBusy,setComputerBusy]=useState(false);
+  const [computerStatus,setComputerStatus]=useState("");
   const sendingRef = useRef(false);
   const followupRetryRef=useRef<{owner:string;prompt:string;id:string}|undefined>(undefined);
   const streamSegments=useRef(new Map<string,number>());
@@ -1489,8 +1491,23 @@ function App() {
       name:file.name||"clipboard.png",bytes:new Uint8Array(await file.arrayBuffer()),
     }))),current);
   });
+  const startComputer=async()=>{
+    if(computerBusy || sendingRef.current || runningTurnId || conversationTasks.active || !input.trim())return;
+    setComputerBusy(true);
+    setComputerStatus("正在读取当前模型配置…");
+    const unsubscribe=window.localAgent.computerProgress(setComputerStatus);
+    try {
+      setComputerStatus(await window.localAgent.computerStart(selectedModel,input.trim()));
+    } catch(error) {
+      setComputerStatus(String(error));
+    } finally {
+      unsubscribe();
+      setComputerBusy(false);
+    }
+  };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if(computerBusy)return;
     const attached=draftImages;
     const original=input.trim();
     const prompt = original || (attached.length ? IMAGE_PROMPT : "");
@@ -1988,6 +2005,10 @@ function App() {
           </div> : null}
           {uiError ? <div className="error-banner">{uiError}</div> : null}
           {followupNotice?<div className="composer-hints" role="status">{followupNotice}</div>:null}
+          {computerStatus && <div role="status" className="composer-hints" style={{overflowWrap:"anywhere"}}>
+            电脑操作 · {computerStatus}
+            {!computerBusy && <button type="button" onClick={()=>setComputerStatus("")}>关闭</button>}
+          </div>}
           {draftImages.length>0?<section className="composer-images" aria-label="待发送图片">
             <div className="chat-image-list">{draftImages.map((image,index)=><ChatImageTile key={index} image={image}
               onRemove={()=>replaceImages(draftImages.filter((_item,itemIndex)=>itemIndex!==index))}/>)}</div>
@@ -2029,6 +2050,12 @@ function App() {
           />
           <div className="composer-row">
             <div className="model-controls">
+              {window.localAgent.computerAvailable && (computerBusy ?
+                <button type="button" className="stop-button" onClick={()=>void window.localAgent.computerStop()}>停止电脑操作</button> :
+                <button type="button" title="使用当前 Ollama 视觉模型操作前台窗口，每步确认"
+                  disabled={!input.trim() || !modelAvailable || !!draftImages.length || status.state!=="ready" ||
+                    !!runningTurnId || !!conversationTasks.active || skillDraftBusy || scheduleDraftBusy}
+                  onClick={()=>void startComputer()}>电脑操作</button>)}
               <button type="button" disabled={!workspace||status.state!=="ready"} onClick={()=>void addImages(window.localAgent.selectChatImages)}>添加图片</button>
               {visionState==="supported" ? <span className="composer-hints">支持图片识别</span> :
                 <button type="button" onClick={()=>{refreshVision(true); if(visionState==="unknown" && selectedModel) setSettingsOpen(true);}}
@@ -2103,7 +2130,7 @@ function App() {
                 className="send-button"
                 disabled={
                   !workspace ||
-                  (!input.trim() && !draftImages.length) ||
+                  computerBusy || (!input.trim() && !draftImages.length) ||
                   (draftImages.length>0 && visionState!=="supported") ||
                   status.state !== "ready" ||
                   (!providerReady && !isScheduleIntent(input.trim())) || scheduleDraftBusy
