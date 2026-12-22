@@ -16,17 +16,30 @@ export function computerRequest(catalog:ModelCatalog, selection:unknown, input:u
   return {url,model:profile.model_id,task:input.trim()};
 }
 
+export function computerFrame(line:string):string|undefined {
+  if(!line.startsWith("@frame:") || line.length>256000)return;
+  const payload=line.slice(7);
+  if(!payload.startsWith("/9j/") || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload))return;
+  return "data:image/jpeg;base64,"+payload;
+}
+
 export function launchComputer(python:string, script:string, request:ReturnType<typeof computerRequest>,
                                signal:AbortSignal, progress:(message:string)=>void):Promise<string> {
   return new Promise((resolve,reject)=>{
     signal.throwIfAborted();
-    const child=spawn(python,["-I","-X","utf8","-u",script,"--desktop"],{windowsHide:true});
+    const child=spawn(python,["-I","-X","utf8","-u",script,"--desktop"],{windowsHide:true,
+      env:{...process.env,LCA_DESKTOP_PID:String(process.pid)}});
     const cancel=()=>{child.kill();};
     signal.addEventListener("abort",cancel,{once:true});
     let last="",failure="";
     child.on("error",()=>reject(new Error("无法启动项目 Python，请先运行 uv sync --locked")));
     child.stdin.on("error",()=>{failure="无法传递任务";});
     createInterface({input:child.stdout}).on("line",line=>{
+      if(line.startsWith("@frame:")){
+        const frame=computerFrame(line);
+        if(frame && !signal.aborted) progress(frame);
+        return;
+      }
       last=line.slice(0,1024);
       if(!signal.aborted) progress(last);
     });
