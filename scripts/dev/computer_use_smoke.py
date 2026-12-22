@@ -5,6 +5,7 @@ import subprocess
 import sys
 import time
 import uuid
+from types import SimpleNamespace
 
 
 def fixture(title):
@@ -56,7 +57,7 @@ def smoke():
 
     child = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--fixture", title])
     try:
-        desktop = Probe(object())
+        desktop = Probe(SimpleNamespace(options={"text":True}))
         g = desktop.gui
         rect, frame = desktop.capture()
         dpi = ctypes.windll.user32.GetDpiForWindow(ctypes.c_void_p(desktop.hwnd))
@@ -79,7 +80,10 @@ def smoke():
         ctypes.windll.user32.SendMessageW(ctypes.c_void_p(edit), 13, len(buf), buf)
         if buf.value != text:
             raise RuntimeError("Text input mismatch")
-        print("PASS: capture, UIA, physical coordinates, click, focus and text")
+        edits = [item for item in desktop.controls(rect).values() if item["role"] == "Edit"]
+        if not any(item.get("text") == text and item["pid"] == child.pid for item in edits):
+            raise RuntimeError("UIA could not read the fixture edit value")
+        print("PASS: capture, UIA, physical coordinates, click, focus, text and UIA readback")
     finally:
         if child.poll() is None:
             child.terminate()
