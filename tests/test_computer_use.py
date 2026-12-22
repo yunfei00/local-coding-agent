@@ -322,3 +322,137 @@ class ComputerUseTests(unittest.TestCase):
             self.assertEqual(context["targets"],args.targets)
             self.assertEqual(context["recovery"],args.recovery)
             self.assertEqual(context["current_window"],"w1")
+
+    def audited(self, replies, mode="confirm", **options):
+        self.args.mode = mode
+        self.args.desktop = True
+        self.args.url = "http://127.0.0.1:11434"
+        self.args.options = options
+        self.args.export_report = True
+        with patch.object(cu, "plan", side_effect=replies) as model, patch.object(cu, "preview"), \
+                patch.object(cu.time,"sleep"), patch("builtins.print"):
+            result = cu.audited_run(self.args, self.desktop)
+        self.desktop.export.assert_called_once()
+        return result, model
+
+    def test_zoom_at_boundaries_rebases_native_click(self):
+        self.desktop.controls.return_value = {}
+        zoom = dict(action="zoom",x=1279,y=599)
+        click = dict(action="click",x=1279,y=899)
+        self.assertEqual(cu.validate(zoom,(1280,600),[],True),zoom)
+        with self.assertRaises(ValueError):
+            cu.validate(dict(zoom,x=1280),(1280,600),[],True)
+        result, model = self.audited([zoom,click,dict(action="done",evidence="ok")])
+        self.assertEqual(model.call_args_list[1].args[1].size,(1280,900))
+        self.assertEqual(self.desktop.execute.call_args.args[1],(2579,1229))
+        self.assertEqual(self.args.audit["zooms"],1)
+        self.assertIn("done",result)
+
+    def test_zoom_cannot_type_or_repeat(self):
+        self.desktop.controls.return_value = {}
+        with self.assertRaises(ValueError):
+            self.audited([dict(action="zoom",x=1,y=1),dict(action="type",text="unsafe")])
+        self.desktop.execute.assert_not_called()
+        self.assertEqual(self.args.audit["outcome"],"error")
+
+    def test_password_is_never_read(self):
+        item = Mock()
+        item.element_info.element.CurrentIsPassword = True
+        self.assertEqual(cu.text_snapshot(item,"Edit"),"")
+        item.element_info.element.CurrentIsPassword = False
+        item.iface_value.CurrentValue = "  checked  "
+        self.assertEqual(cu.text_snapshot(item,"Edit"),"checked")
+
+    def test_ocr_phrase_and_numeric_boundaries(self):
+        words = [dict(text="Hello",line=1),dict(text="123",line=1)]
+        self.assertEqual(cu.local_match("Hello 123",[],words),"OCR")
+        self.assertFalse(cu.local_match("23",[{"text":"123"}],words))
+        self.assertEqual(cu.local_match("完成",[],[dict(text=t,line=2) for t in "完成"]),"OCR")
+
+    def test_local_watch_without_model(self):
+        item = dict(point=(30,50),role="Text",text="PASS")
+        self.desktop.controls.side_effect = [{},{"c1":item},{"c1":item}]
+        result, model = self.audited([],mode="watch",text=True,expected="PASS")
+        model.assert_not_called()
+        self.desktop.execute.assert_not_called()
+        self.assertIn("UIA",result)
+        self.assertEqual(self.args.audit["verification"],"UIA")
+
+    def test_watch_timeout_without_model(self):
+        self.desktop.controls.return_value = {}
+        with patch.object(cu.time,"monotonic",side_effect=[0,0,10,10,11]):
+            result,model = self.audited([],mode="watch",text=True,expected="PASS",seconds=5)
+        model.assert_not_called()
+        self.assertIn("超时",result)
+
+    def test_ocr_single_call_when_pixels_identical(self):
+        self.desktop.controls.return_value = {}
+        with patch.object(cu,"local_ocr",return_value=[dict(text="123",x=100,y=50)]) as engine:
+            result,_ = self.audited([self.click,dict(action="done",evidence="ok")],ocr="engine",expected="999")
+        engine.assert_called_once()
+        self.assertIn("未命中",result)
+        self.assertEqual(self.args.audit["outcome"],"unverified")
+        self.assertEqual(self.args.words[0]["x"],50)
+
+    def test_tab_automation_requires_stable_runtime_id(self):
+        item = dict(point=(30,50),role="TabItem",pid=9,safe_nav=True,runtime=(5,1),element=Mock())
+        self.desktop.controls.side_effect = [{"c1":item},{"c1":dict(item,runtime=(5,2))}]
+        result,_ = self.audited([dict(action="control",id="c1")],mode="navigate")
+        self.assertIn("身份变化",result)
+        item["element"].iface_selection_item.Select.assert_not_called()
+
+    def test_automatic_navigation_and_input_confirmation(self):
+        item = dict(point=(30,50),role="TabItem",pid=9,safe_nav=True,runtime=(5,1),element=Mock())
+        edit = dict(item,role="Edit",runtime=(5,2),element=Mock())
+        self.desktop.controls.return_value = {"c1":item,"c2":edit}
+        self.desktop.approve.side_effect = [True,False]
+        result,_ = self.audited([dict(action="control",id="c1"),dict(action="control",id="c2"),
+                                 dict(action="type",text="private")],mode="navigate")
+        item["element"].iface_selection_item.Select.assert_called_once()
+        edit["element"].element_info.element.SetFocus.assert_called_once()
+        self.desktop.execute.assert_not_called()
+        self.assertIn("取消",result)
+        self.assertEqual(len(self.args.audit["actions"]),2)
+
+    def test_report_excludes_sensitive_input_and_refuses_overwrite(self):
+        import tempfile
+        self.desktop.controls.return_value = {}
+        self.args.task = "private-task"
+        self.audited([dict(action="type",text="private-value"),dict(action="done",evidence="private-output")])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = cu.Path(tmp)/"report.json"
+            cu.save_audit(path,self.args.audit)
+            body = path.read_text(encoding="utf8")
+            self.assertNotIn("private",body)
+            self.assertNotIn("127.0.0.1",body)
+            self.assertEqual(json.loads(body)["actions"][0]["kind"],"type")
+            with self.assertRaises(FileExistsError):
+                cu.save_audit(path,self.args.audit)
+
+    def test_navigation_region_ignores_only_external_changes(self):
+        rect, original = self.desktop.capture.return_value
+        changed = original.copy()
+        changed.putpixel((500,500),(255,255,255))
+        self.desktop.capture.return_value = rect,changed
+        self.assertTrue(cu.stable(self.desktop,rect,original,(0,0,90,90)))
+        with patch.object(cu.time,"sleep"):
+            self.assertFalse(cu.stable(self.desktop,rect,original))
+            changed.putpixel((30,30),(255,255,255))
+            self.assertFalse(cu.stable(self.desktop,rect,original,(0,0,90,90)))
+
+    def test_offline_entry_refuses_model_mode(self):
+        self.args.offline = True
+        with self.assertRaises(ValueError):
+            self.audited([self.click])
+        self.desktop.capture.assert_not_called()
+
+    def test_keil_count_boundary(self):
+        self.assertFalse(cu.local_match("0 Error(s)",[{"text":"10 Error(s), 0 Warning(s)"}],[]))
+        self.assertEqual(cu.local_match("0 Error(s)",[{"text":"test - 0 Error(s)"}],[]),"UIA")
+
+    def test_tsv_filter_and_word_positions(self):
+        header = "block_num\tpar_num\tline_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+        body = "1\t1\t1\t30\t40\t50\t20\t96.2\t12345\n1\t1\t1\t0\t0\t5\t6\t22\tbad\n"
+        with patch.object(cu.subprocess,"run",return_value=SimpleNamespace(stdout=(header+body).encode())):
+            words = cu.local_ocr(Image.new("RGB",(100,100)),"mock")
+        self.assertEqual([(w["text"],w["x"],w["y"]) for w in words],[("12345",55,50)])
