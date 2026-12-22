@@ -3063,8 +3063,8 @@ ipcMain.handle("computer:start",async(event,selection:unknown,input:unknown)=>{
     if(session.signal.aborted) return "已取消";
     const answer=await dialog.showMessageBox(win,{
       type:"warning",title:"电脑操作 · 选择范围",message:"下一步选择窗口、操作模式和步数",
-      detail:[request.model,request.url,"每次切窗都需确认首次截图，后续截图和控件位置自动发送。HTTP 明文传输，请关闭敏感内容和通知。",
-        "默认逐步确认，可选仅观察或计算器有限自动。F8 暂停或继续，Esc 停止。",request.task.slice(0,300)].join("\n"),
+      detail:[request.model,request.url,"模型模式使用明文 HTTP。每次切窗需确认首次截图，后续截图、控件位置和选配识别文字会自动发送。请关闭敏感内容和通知。",
+        "默认逐步确认。可选自动导航、计算器有限自动或本地观察验收。识别与报告在下一步配置。F8 暂停或继续，Esc 停止。",request.task.slice(0,300)].join("\n"),
       buttons:["取消","选择窗口"],cancelId:0,defaultId:0
     });
     if(answer.response!==1 || session.signal.aborted) return "已取消";
