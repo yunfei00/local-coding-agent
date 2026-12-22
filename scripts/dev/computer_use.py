@@ -433,6 +433,8 @@ def run(args, desktop):
             if kind == "done" and expected:
                 args.audit["outcome"] = "unverified"
                 return "模型报告完成，但本地验收文字未命中，请人工核实"
+            if getattr(args,"panel",False):
+                return ("模型报告完成 · " if kind=="done" else "模型停止 · ") + action.get("evidence",action.get("reason",""))
             return "模型判断（请核实） " + json.dumps(action, ensure_ascii=False)
         if mode == "observe":
             return "仅观察 · 建议 " + json.dumps(action, ensure_ascii=False)
@@ -474,10 +476,11 @@ def run(args, desktop):
                       control["role"] in ("TabItem","Edit") and control.get("safe_nav",False))
         auto = navigation or (mode == "calculator" and control is not None and action["id"] in CALC_IDS
                 and desktop.calculator(control))
+        continuous = mode=="auto" and desktop.automatic(action,point)
         if integrated:
-            status = "自动导航" if navigation else "计算器自动" if auto else "等待确认"
+            status = "自动执行" if continuous else "自动导航" if navigation else "计算器自动" if auto else "等待确认"
             print(f"第 {step+1} 步 · {status} {kind} {action.get('id','')}", flush=True)
-        if not auto and not desktop.approve(image, action, step+1):
+        if not auto and not continuous and not desktop.approve(image, action, step+1):
             return "用户取消"
         # Only a UIA navigation operation can ignore unrelated animation.
         region = control.get("bounds") if navigation else None
@@ -497,6 +500,8 @@ def run(args, desktop):
             print(f"{changed}，丢弃旧动作，重新观察 {retries}/2", flush=True)
             time.sleep(.35)
             continue
+        if continuous and not desktop.automatic(action,point):
+            return "目标状态变化，已停止自动执行"
         if control:
             if navigation:
                 if (not current.get("safe_nav") or not current.get("runtime") or
@@ -517,7 +522,7 @@ def run(args, desktop):
         else:
             desktop.execute(action, point)
         history.append(action)
-        record_action(args,kind,auto)
+        record_action(args,kind,auto or continuous)
         if integrated and hasattr(args,"audit"):
             previous = (rect,frame.tobytes())
         step += 1
@@ -575,10 +580,12 @@ class Windows:
         if not self.user.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4)):
             raise RuntimeError("无法启用物理像素坐标")
         from pywinauto import keyboard
-        import tkinter as tk
-        self.keyboard, self.tk = keyboard, tk
-        self.root = tk.Tk()
-        self.root.withdraw()
+        self.keyboard = keyboard
+        if not getattr(args,"panel",False):
+            import tkinter as tk
+            self.tk = tk
+            self.root = tk.Tk()
+            self.root.withdraw()
         self.stopped = threading.Event()
         self.paused = threading.Event()
         threading.Thread(target=self.watch, daemon=True).start()
@@ -1064,7 +1071,247 @@ class Windows:
                 self.keyboard.send_keys(literal, with_spaces=True, pause=.01)
 
 
+def panel_options(args, reply):
+    mode = reply.get("mode")
+    steps = reply.get("steps")
+    if mode not in ("auto","confirm","observe","watch","calculator","navigate"):
+        raise ValueError("未知模式")
+    if type(steps) is not int or not 1 <= steps <= 60:
+        raise ValueError("动作上限必须在 1–60 之间")
+    expected = reply.get("expected","")
+    seconds = reply.get("seconds",60)
+    if not isinstance(expected,str) or len(expected)>120 or type(seconds) is not int or not 5<=seconds<=600:
+        raise ValueError("验收条件无效")
+    engine = ""
+    if reply.get("ocr") is True:
+        path = Path(os.environ.get("ProgramFiles",r"C:\Program Files")) / "Tesseract-OCR" / "tesseract.exe"
+        if not path.is_file():
+            raise ValueError("未安装 Tesseract，请关闭 OCR 后重试")
+        engine = str(path)
+    read = reply.get("text") is True
+    if (mode=="watch" and not expected.strip()) or (expected.strip() and not (read or engine)):
+        raise ValueError("请填写目标文字，并启用 UIA 文字或 OCR")
+    args.mode,args.steps,args.export_report = mode,steps,True
+    args.options = dict(text=read,ocr=engine,expected=expected.strip(),seconds=seconds)
+
+
+SENSITIVE = re.compile(r"删除|移除|卸载|清空|覆盖|付款|支付|购买|转账|发送|发布|提交|安装|授权|密码|登录|保存|运行|执行|格式化|关机|重启|重置|上传|分享|确认|同意|"
+                       r"\b(delete|remove|erase|send|submit|pay|purchase|install|reset|save|share|allow|confirm|ok|yes|apply|publish|upload|password|sign in|run|execute|shutdown|restart)\b", re.I)
+
+
+def routine_action(action, role, label, password=False):
+    """Conservative UIA policy. A visual model cannot grant itself privileges."""
+    kind = action["action"]
+    if password or SENSITIVE.search(label):
+        return False
+    if kind=="scroll":
+        return True
+    if kind=="key":
+        return action["key"] in {"tab","left","right","up","down"}
+    if kind=="type":
+        return role in ("Edit","Document") and not SENSITIVE.search(action["text"])
+    if kind in ("control","click","double_click"):
+        return role in ("Edit","Document","TabItem","ListItem","TreeItem","ComboBox","RadioButton","CheckBox") or (
+            role=="Button" and bool(label.strip()) and kind!="double_click")
+    return False
+
+
+class PanelWindows(Windows):
+    """Source Electron UI. All decisions are correlated with a single worker request."""
+    def ask(self, event, **data):
+        import secrets
+        import queue
+        token = secrets.token_hex(12)
+        print("@panel:"+json.dumps(dict(event=event,token=token,**data),ensure_ascii=False),flush=True)
+        while not self.stopped.is_set():
+            try:
+                line = self.answers.get(timeout=.1)
+            except queue.Empty:
+                continue
+            if not line:
+                raise RuntimeError("桌面连接关闭")
+            reply = json.loads(line)
+            if reply.get("token") != token:
+                raise ValueError("过期的操作请求")
+            return reply
+        raise RuntimeError("已停止")
+
+    def start_pipe(self):
+        import queue
+        self.answers = queue.Queue()
+        self.authorized = {}
+        def read():
+            # Never leave a daemon owning the buffered stdin lock at Python shutdown.
+            buffer=b""
+            try:
+                while not self.stopped.is_set():
+                    chunk=os.read(sys.stdin.fileno(),4096)
+                    if not chunk:
+                        break
+                    buffer+=chunk
+                    while b"\n" in buffer:
+                        line,buffer=buffer.split(b"\n",1)
+                        self.answers.put(line)
+                    if len(buffer)>65536:
+                        break
+            finally:
+                self.answers.put("")
+                self.stopped.set()
+        threading.Thread(target=read,daemon=True).start()
+
+    def activate(self, hwnd, identity):
+        g = self.gui
+        if self.stopped.is_set() or not g.IsWindow(hwnd) or self.process(hwnd)!=identity:
+            raise RuntimeError("窗口已经关闭或发生变化")
+        if g.IsIconic(hwnd):
+            g.ShowWindow(hwnd,9)
+        if g.GetForegroundWindow()!=hwnd:
+            try:
+                g.SetForegroundWindow(hwnd)
+            except Exception:
+                print("请在 5 秒内切换至授权窗口",flush=True)
+        for _ in range(50):
+            if self.stopped.wait(.1):
+                break
+            if g.GetForegroundWindow()==hwnd:
+                self.hwnd,self.identity=hwnd,identity
+                time.sleep(.35)
+                self.check()
+                return
+        raise RuntimeError("无法激活授权窗口")
+
+    def pick(self, target, carried):
+        import win32api
+        g = self.gui
+        if not hasattr(self,"answers"):
+            self.start_pipe()
+        available = []
+        excluded = {os.getpid(),int(os.environ.get("LCA_DESKTOP_PID","0"))}
+        def collect(hwnd,_):
+            try:
+                title = g.GetWindowText(hwnd)
+                identity = self.process(hwnd)
+                if (title and identity[1] not in excluded and g.IsWindowVisible(hwnd)
+                        and g.IsWindowEnabled(hwnd) and g.GetClassName(hwnd) not in ("Progman","Shell_TrayWnd")):
+                    available.append((hwnd,identity,title,g.GetClassName(hwnd)))
+            except Exception:
+                pass
+            return True
+        g.EnumWindows(collect,None)
+        rows=[{"id":i,"title":item[2][:96],"pid":item[1][1]} for i,item in enumerate(available[:100])]
+        for row in rows:
+            title=row["title"].casefold()
+            if "计算器" in title or "calculator" in title:
+                row["hint"]="计算器"
+            elif "记事本" in title or "notepad" in title:
+                row["hint"]="记事本"
+        response=self.ask("select",windows=rows,first=self.first,model=self.args.model,
+                          apps=[self.apps[k][0].name for k in sorted(self.launch_once)],
+                          url=self.args.url,target=target,result=carried,mode=getattr(self.args,"mode","auto"))
+        if response.get("refresh"):
+            return None
+        launch=response.get("launch")
+        if launch:
+            if launch=="grant" and response.get("file"):
+                stamp = executable_stamp(response["file"])
+                key = f"app{len(self.apps)+1}"
+                self.apps[key] = stamp
+                self.launch_once.add(key)
+                self.args.targets[key] = stamp[0].name
+                return None
+            if launch in ("notepad","calculator"):
+                exe = "notepad.exe" if launch=="notepad" else "calc.exe"
+                path = Path(win32api.GetSystemDirectory())/exe
+            elif launch=="file" and response.get("file"):
+                path = Path(response["file"])
+            else:
+                return None
+            if not self.stopped.is_set():
+                launch_allowed(executable_stamp(path))
+                self.stopped.wait(1)
+            return None
+        ids=response.get("ids")
+        if (not isinstance(ids,list) or not 1<=len(ids)<=8 or
+                any(type(i) is not int or not 0<=i<len(rows) for i in ids)):
+            raise ValueError("请选择 1 至 8 个窗口")
+        if self.first:
+            panel_options(self.args,response)
+            self.first=False
+        for index in ids:
+            signature=available[index]
+            hwnd,identity,title,cls=signature
+            if (self.process(hwnd)!=identity or g.GetWindowText(hwnd)!=title or g.GetClassName(hwnd)!=cls):
+                raise RuntimeError("选择期间窗口已变化，请重新开始")
+            key=next((k for k,v in self.saved.items() if v==signature),f"w{len(self.saved)+1}")
+            self.saved[key]=signature
+            self.authorized[(hwnd,identity)]=key
+            # Only short explicit aliases leave the local UI.
+            alias=str(response.get("aliases",{}).get(str(index),""))[:40].strip()
+            self.args.targets[key]=alias or rows[index].get("hint") or f"window {key}"
+        self.parents.clear()
+        self.activate(*available[ids[0]][:2])
+        return True
+
+    def remember_window(self):
+        self.args.current_window=self.authorized.get((self.hwnd,self.identity),"")
+
+    def revisit(self,key):
+        hwnd,identity,title,cls=self.saved[key]
+        self.check()
+        if self.gui.GetClassName(hwnd)!=cls or self.gui.GetWindowText(hwnd)!=title or self.process(hwnd)!=identity:
+            return self.choose()
+        self.parents.clear()
+        self.activate(hwnd,identity)
+        return True
+
+    def approve(self,image,action,step,button=None):
+        if button and (self.hwnd,self.identity) in self.authorized and not self.parents:
+            return True
+        preview(image)
+        reply=self.ask("approve",action=action,step=step,caption=button or "允许本次操作")
+        if reply.get("approve") is not True:
+            return False
+        self.activate(self.hwnd,self.identity)
+        return True
+
+    def automatic(self,action,point):
+        if self.parents or (self.hwnd,self.identity) not in self.authorized:
+            return False
+        self.check()
+        try:
+            from pywinauto import Desktop
+            from pywinauto.uia_defines import IUIA
+            if point:
+                node=Desktop(backend="uia").from_point(*point).element_info
+                role,label,element=node.control_type,node.name,node.element
+            else:
+                element=IUIA().iuia.GetFocusedElement()
+                role={50004:"Edit",50030:"Document"}.get(element.CurrentControlType,"")
+                label=element.CurrentName
+            # Never auto-type into console hosts, elevation prompts or credential dialogs.
+            if self.gui.GetClassName(self.hwnd) in ("ConsoleWindowClass","CASCADIA_HOSTING_WINDOW_CLASS","#32770"):
+                return False
+            if element.CurrentProcessId!=self.identity[1] or not element.CurrentIsEnabled:
+                return False
+            if element.CurrentIsPassword not in (False,0):
+                return False
+            return routine_action(action,role,label or "",False)
+        except Exception:
+            return False
+
+    def export(self, audit):
+        print("@panel:"+json.dumps({"event":"report","audit":audit}),flush=True)
+
+
+
 def main():
+    if sys.argv[1:] == ["--panel"]:
+        if sys.platform!="win32":
+            raise RuntimeError("需要 Windows 交互桌面")
+        args = desktop_args(io.StringIO(sys.stdin.readline()))
+        args.panel=True
+        print(audited_run(args,PanelWindows(args)))
+        return
     if sys.argv[1:] == ["--watch"]:
         if sys.platform != "win32":
             raise RuntimeError("需要 Windows 交互桌面")
