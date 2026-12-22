@@ -116,6 +116,12 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
     setBusy(true);setError("");
     try {
       const result=await window.localAgent.scheduler(op,payload);
+      if(op==="desktop_job_template"){
+        edit({...blank(),kind:"program",title:"电脑验收",body:"离线窗口检查或 Windows 沙盒验收",
+          enabled:false,timeout:480,options:{...blankProgram(),program:String(result.program),
+          executable:String(result.executable),cwd:String(result.cwd),args:["demo"],
+          output_marker:"LCA_DESKTOP_PASS",notify_failure:true}});
+      }
       if(op==="preview") setPreview(typeof result.next_run_at==="number" ? result.next_run_at : null);
       if(op==="draft") edit({...blank(),...result.task as Partial<Task>,enabled:false});
       if(op==="pick_program"&&result.task){
@@ -141,6 +147,14 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
   const today=new Date().toDateString();
   const recent=data?.runs.filter(run=>run.finished_at && new Date(run.finished_at).toDateString()===today)??[];
   const program=draft?.options??blankProgram();
+  const computerJob=draft?.kind==="program" && /(?:^|[\\/])computer_use_job\.py$/i.test(program.program);
+  const jobMode=program.args[0]||"demo";
+  const jobField=(name:string)=>program.args.find(arg=>arg.startsWith("--"+name+"="))?.slice(name.length+3)||"";
+  const updateJobField=(name:string,value:string)=>{
+    const args=program.args.filter(arg=>!arg.startsWith("--"+name+"="));
+    if(value)args.push("--"+name+"="+value);
+    setProgram("args",args);
+  };
   const workflow=program.workflow;
   const native=draft?.kind==="smart"?program.native_skill:undefined;
   const trial=data?.runs.find(run=>run.id===trialId);
@@ -163,6 +177,10 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
       <section className="scheduler-row">
         <button disabled={busy} onClick={()=>edit(blank())}>添加提醒</button>
         <button disabled={busy} onClick={()=>edit({...blank(),kind:"program",options:blankProgram()})}>添加本地任务</button>
+        {window.localAgent.computerAvailable && <>
+          <button disabled={busy} onClick={()=>void act("desktop_job_template")}>添加电脑验收</button>
+          <button disabled={busy} onClick={()=>void act("desktop_job_reports")}>电脑验收报告</button>
+        </>}
         <button disabled={busy} onClick={()=>edit({...blank(),kind:"smart",timeout:0})}>添加 AI 任务</button>
         <button disabled={busy} onClick={()=>edit({...blank(),kind:"smart",title:"网站 Skill 任务",body:"执行已授权的网站工作流",
           timeout:0,options:{...blankProgram(),workflow:blankWorkflow()}})}>添加 Skill 任务</button>
@@ -194,6 +212,27 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
         }}><option value="reminder">本地提醒</option><option value="program">本地程序</option><option value="smart">AI 智能任务</option></select></label>}
         {draft.kind!=="program"&&!workflow&&<label className="scheduler-wide">内容<textarea required value={draft.body} onChange={e=>set("body",e.target.value)} /></label>}
         {draft.kind==="program"&&<>
+          {computerJob && <fieldset className="scheduler-wide">
+            <legend>电脑验收 · 不调用模型</legend>
+            <label>执行位置<select value={jobMode} onChange={e=>setProgram("args",[e.target.value])}>
+              <option value="demo">Windows 沙盒自检</option>
+              <option value="observe">当前桌面 · 仅读取窗口</option>
+              <option value="sandbox">Windows 沙盒 · 单文件程序</option>
+            </select></label>
+            {jobMode!=="observe" && <p>需预先启用 Windows 沙盒并构建执行器。仅使用可信程序。沙盒不联网，结果目录允许来宾写入。</p>}
+            {jobMode!=="demo" && <>
+              <label>目标 EXE 完整路径<input required value={jobField("exe")} onChange={e=>updateJobField("exe",e.target.value)}/></label>
+              <label>窗口完整标题<input required maxLength={180} value={jobField("title")} onChange={e=>updateJobField("title",e.target.value)}/></label>
+              <label>验收文字（整行匹配）<input required maxLength={180} value={jobField("expected")} onChange={e=>updateJobField("expected",e.target.value)}/></label>
+              <label>观察秒数<input type="number" min={5} max={300} placeholder="60" value={jobField("seconds")} onChange={e=>updateJobField("seconds",e.target.value)}/></label>
+              {jobMode==="sandbox" && <>
+                <label>自动切换标签页（可选）<input maxLength={180} value={jobField("tab")} onChange={e=>updateJobField("tab",e.target.value)}/></label>
+                <label><input type="checkbox" checked={program.args.includes("--failure-image")} onChange={e=>setProgram("args",e.target.checked ?
+                  [...program.args,"--failure-image"]:program.args.filter(arg=>arg!=="--failure-image"))}/>超时保留沙盒前台目标截图</label>
+              </>}
+            </>}
+            <p>参数随任务保存，请勿填写敏感信息。切换执行位置将清空参数。先测试运行，再启用定时任务。</p>
+          </fieldset>}
           <label>运行环境<select aria-label="运行环境" value={program.runtime} onChange={e=>setProgram("runtime",e.target.value)}>
             {Object.entries({python:"Python",venv:"项目 .venv",uv:"uv 项目",powershell:"PowerShell",cmd:"BAT / CMD",exe:"EXE",node:"Node.js",bash:"Bash"}).map(([value,label])=><option key={value} value={value}>{label}</option>)}
           </select></label>
@@ -213,7 +252,7 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
           <label>脚本授权<select value={program.script_policy} onChange={e=>setProgram("script_policy",e.target.value)}>
             <option value="fixed">固定内容版本</option><option value="path">信任指定路径</option>
           </select></label>
-          <label>启动参数（每行一项）<textarea defaultValue={program.args.join("\n")} onChange={e=>setProgram("args",e.target.value===""?[]:e.target.value.split("\n"))}/></label>
+          {computerJob ? <pre>{program.args.join("\n")}</pre> : <label>启动参数（每行一项）<textarea defaultValue={program.args.join("\n")} onChange={e=>setProgram("args",e.target.value===""?[]:e.target.value.split("\n"))}/></label>}
           <label>非敏感环境变量（每行 NAME=VALUE）<textarea defaultValue={Object.entries(program.env).map(([key,value])=>key+"="+value).join("\n")} onChange={e=>setProgram("env",Object.fromEntries(e.target.value.split("\n").filter(line=>line.includes("=")).map(line=>[line.slice(0,line.indexOf("=")),line.slice(line.indexOf("=")+1)])))}/></label>
           <label>结果文件（可选）<input value={program.output_file} onChange={e=>setProgram("output_file",e.target.value)}/></label>
           <label>stdout 验收标记（可选）<input value={program.output_marker} onChange={e=>setProgram("output_marker",e.target.value)}/></label>
