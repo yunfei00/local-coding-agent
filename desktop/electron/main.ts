@@ -2026,6 +2026,21 @@ async function executeScheduledSmart(run:ScheduledRun,signal:AbortSignal):Promis
 }
 
 ipcMain.handle("scheduler:action", async (_event, operation:string, payload:Record<string,unknown>={}) => {
+  if(operation==="desktop_job_template" || operation==="desktop_job_reports"){
+    if(app.isPackaged || process.platform!=="win32" || _event.sender!==mainWindow?.webContents ||
+       _event.senderFrame!==_event.sender.mainFrame)throw new Error("仅支持 Windows 源码版");
+    if(operation==="desktop_job_reports"){
+      if(!process.env.LOCALAPPDATA)throw new Error("未找到本机应用数据目录");
+      const folder=path.join(process.env.LOCALAPPDATA,"LocalCodingAgent","ComputerUseJobs");
+      if(!existsSync(folder))throw new Error("尚未生成电脑验收报告");
+      const error=await shell.openPath(folder);
+      if(error)throw new Error(error);
+      return {};
+    }
+    const program=path.join(repoRoot(),"scripts","dev","computer_use_job.py");
+    if(!existsSync(program)||!existsSync(projectPythonPath()))throw new Error("请更新源码并执行 uv sync --locked");
+    return {program,cwd:repoRoot(),executable:projectPythonPath()};
+  }
   if(operation==="draft")return buildScheduledDraft(payload);
   if(operation==="script_draft")return {task:await buildScriptDraft(payload)};
   if(operation==="script_skill_draft"){
