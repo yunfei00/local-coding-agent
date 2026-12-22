@@ -1,5 +1,5 @@
 import {it,expect} from "vitest";
-import {computerRequest} from "./computerUse";
+import {computerRequest,computerFrame} from "./computerUse";
 import type {ModelCatalog} from "./openCodeConfig";
 
 const catalog:ModelCatalog={
@@ -18,4 +18,10 @@ it("rejects automatic, disabled, remote and missing selections",()=>{
     expect(()=>computerRequest(catalog,selection,"task")).toThrow();
   for(const change of [{enabled:false},{base_url:"http://8.8.8.8"},{provider_type:"openai_compatible" as const}])
     expect(()=>computerRequest({...catalog,connections:[{...catalog.connections[0],...change}]},"profile:one","task")).toThrow();
+});
+
+it("bounds and separates preview data from status text",()=>{
+  expect(computerFrame("@frame:/9j/AA==")).toBe("data:image/jpeg;base64,/9j/AA==");
+  for(const invalid of ["hello","@frame:javascript:alert(1)","@frame:/9j/<>","@frame:/9j/"+"x".repeat(256000)])
+    expect(computerFrame(invalid)).toBeUndefined();
 });
