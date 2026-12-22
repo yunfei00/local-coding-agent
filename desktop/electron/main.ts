@@ -1,3 +1,4 @@
+import {computerRequest,launchComputer} from "./computerUse";
 import {diagnoseHistorySession} from "./recoveryDiagnostic";
 import {InteractiveTurnQueue} from "./interactiveTurnQueue";
 import {OpenCodeTaskTracker} from "./openCodeTaskTracker";
@@ -1132,6 +1133,7 @@ function createWindow(): void {
       titleBarOverlay: {color:"#1a2225", symbolColor:"#ffffff", height:44}
     } : {}),
     webPreferences: {
+      additionalArguments: !app.isPackaged && process.platform==="win32" ? ["--lca-computer-use"] : [],
       offscreen: process.env.LCA_HEADLESS_SMOKE === "1",
       backgroundThrottling: process.env.LCA_HEADLESS_SMOKE !== "1",
       preload: path.join(__dirname, "preload.js"),
@@ -3038,6 +3040,43 @@ async function detectVision(connection:VisionConnection,profile:VisionProfile,re
   visionCache.set(key,{state,expires:Date.now()+(state==="unknown"?5000:60000)});
   return state;
 }
+let computerSession:AbortController|undefined;
+app.on("before-quit",()=>computerSession?.abort());
+ipcMain.handle("computer:stop",event=>{
+  if(event.sender===mainWindow?.webContents && event.senderFrame===event.sender.mainFrame)
+    computerSession?.abort();
+});
+ipcMain.handle("computer:start",async(event,selection:unknown,input:unknown)=>{
+  const win=mainWindow;
+  if(!win || event.sender!==win.webContents || event.senderFrame!==event.sender.mainFrame ||
+     app.isPackaged || process.platform!=="win32") throw new Error("电脑操作仅支持 Windows 源码版");
+  if(computerSession) throw new Error("已有电脑操作正在执行");
+  const session=computerSession=new AbortController();
+  const cancel=()=>session.abort();
+  const owner=event.sender;
+  owner.once("destroyed",cancel);
+  owner.once("did-start-loading",cancel);
+  win.once("close",cancel);
+  try {
+    const response=(await sendRequest("task.catalog.get","task.loaded")).payload;
+    const request=computerRequest(response?.catalog as ModelCatalog,selection,input);
+    if(session.signal.aborted) return "已取消";
+    const answer=await dialog.showMessageBox(win,{
+      type:"warning",title:"电脑操作 · 逐步确认",message:"确认后请在 5 秒内切换到目标窗口",
+      detail:[request.model,request.url,"首次截图需确认，后续截图自动发送。HTTP 明文传输，请关闭敏感内容和通知。",
+        "每步都需批准，最多 8 步。按 Esc 停止。",request.task.slice(0,300)].join("\n"),
+      buttons:["取消","选择窗口"],cancelId:0,defaultId:0
+    });
+    if(answer.response!==1 || session.signal.aborted) return "已取消";
+    return await launchComputer(projectPythonPath(),path.join(repoRoot(),"scripts","dev","computer_use.py"),
+      request,session.signal,line=>{if(!owner.isDestroyed()) owner.send("computer:progress",line);});
+  } finally {
+    owner.removeListener("destroyed",cancel);
+    owner.removeListener("did-start-loading",cancel);
+    win.removeListener("close",cancel);
+    computerSession=undefined;
+  }
+});
 ipcMain.handle("vision:capability",async (_event,model:string|undefined,refresh:boolean)=>{
   const response=(await sendRequest("task.catalog.get","task.loaded")).payload;
   const catalog=response?.catalog as Parameters<typeof selectOpenCodeProfile>[0];
