@@ -68,7 +68,7 @@ def validate_catalog(raw):
                 raise ValueError("Model ID and display name are required")
         p.setdefault("context_window", None)
         local = p["connection_id"] in local_ids
-        p.setdefault("max_output_tokens", None if local else 1024)
+        p.setdefault("max_output_tokens", None if local else min(1024, (p["context_window"] or 32768) // 4))
         p.setdefault("temperature", None)
         p.setdefault("pricing", None)
         p.setdefault("tool_mode", "auto")
