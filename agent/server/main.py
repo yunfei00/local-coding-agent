@@ -2639,7 +2639,7 @@ class AgentServer:
             rows.append({'name':'profile:'+p['model_profile_id'], 'model_id':p['model_id'], 'display_name':p['display_name'],
                 'connection_id':c['connection_id'], 'connection_name':c['display_name'], 'enabled':c['enabled'],
                 'legacy_alias':p['model_id'] if c['connection_id'] == cid and len({v['connection_id'] for v in catalog['profiles'] if v['model_id'] == p['model_id']}) == 1 else None,
-                'supports_vision':p.get('supports_vision',False)})
+                'supports_vision':p.get('supports_vision',False), 'context_window':p.get('context_window'), 'max_output_tokens':p.get('max_output_tokens')})
         default = self.store.get_setting('chat.default_profile_id')
         if not default:
             found = next((p for p in catalog['profiles'] if p['connection_id'] == cid and p['model_id'] == (legacy.get('default_model') or self.provider.preferred_model)), None)
