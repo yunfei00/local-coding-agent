@@ -79,6 +79,8 @@ type ContextUsage = {
   reserved_output_tokens: number;
   input_budget_tokens: number;
   estimated_input_tokens: number;
+  usage_source?: "provider" | "estimated";
+  last_output_tokens?: number;
   history_messages_total: number;
   history_messages_included: number;
   omitted_history_messages: number;
@@ -631,7 +633,7 @@ function App() {
       if (event.type === "context.updated") {
         const payload = event.payload;
         if (
-          payload &&
+          payload && 
           typeof payload.estimated_input_tokens === "number" &&
           typeof payload.input_budget_tokens === "number"
         ) {
@@ -2077,12 +2079,12 @@ function App() {
               <span className="composer-hints">
                 {modelIdentity ? <span title={modelIdentity}>{modelIdentity}</span> : null}
                 {contextLabel ? (
-                  <span className="context-chip" tabIndex={0} title={contextUsage ? `估算输入：${contextUsage.estimated_input_tokens.toLocaleString()} Tokens；总容量：${contextUsage.context_window_tokens.toLocaleString()}；预留输出：${contextUsage.reserved_output_tokens.toLocaleString()}；可用输入余额：${Math.max(0,contextUsage.input_budget_tokens-contextUsage.estimated_input_tokens).toLocaleString()}` : "当前模型配置容量；尚未收到上下文用量，不能视为零。"}>
+                  <span className="context-chip" tabIndex={0} title={contextUsage ? `${contextUsage.usage_source==='provider'?'服务商实测':'估算'}输入：${contextUsage.estimated_input_tokens.toLocaleString()} Tokens；总容量：${contextUsage.context_window_tokens.toLocaleString()}；预留输出：${contextUsage.reserved_output_tokens.toLocaleString()}；可用输入余额：${Math.max(0,contextUsage.input_budget_tokens-contextUsage.estimated_input_tokens).toLocaleString()}` : "当前模型配置容量；尚未收到上下文用量，不能视为零。"}>
                     <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" style={{verticalAlign:"middle",marginRight:4}}>
                       <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" strokeOpacity=".2" strokeWidth="3"/>
                       {contextPercent!==null && <circle cx="10" cy="10" r="7" fill="none" stroke={contextPercent>=90?"#dc2626":contextPercent>=75?"#d97706":"currentColor"} strokeWidth="3" pathLength="100" strokeDasharray={`${contextPercent} 100`} transform="rotate(-90 10 10)"/>}
                     </svg>
-                    Context {contextLabel}{contextPercent!==null ? ` · 估算 ${Math.round(contextPercent)}%` : " · 待统计"}
+                    Context {contextLabel}{contextPercent!==null ? ` · ${contextUsage?.usage_source==='provider'?'实测':'估算'} ${Math.round(contextPercent)}%` : " · 待统计"}
                   </span>
                 ) : null}
                 <span>@file adds one-turn context</span>
