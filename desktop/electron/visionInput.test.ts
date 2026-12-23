@@ -67,3 +67,21 @@ test("gateway never forwards unapproved images, remote URLs or absent required p
     }finally{await gateway.close();}
   }
 });
+
+test("gateway restores missing authorized historical pixels without duplicating retained images",async()=>{
+  const first="data:image/png;base64,YQ==",second="data:image/png;base64,Yg==";
+  let forwarded:any;
+  const gateway=await startCompatibleGateway("fixture",{baseUrl:"http://127.0.0.1:1/v1"},{
+    requests:1,durationMs:10000,inputBytes:100000,maxOutput:128,
+    vision:{minImages:2,recoveryImages:[first,second]},
+    request:async(_url,init)=>{forwarded=JSON.parse(String(init?.body));return new Response('data: [DONE]\n\n',{headers:{"content-type":"text/event-stream"}});}
+  });
+  try{
+    const result=await fetch(`http://127.0.0.1:${gateway.port}/v1/chat/completions`,{method:"POST",
+      headers:{authorization:"Bearer "+gateway.token,"content-type":"application/json"},
+      body:JSON.stringify({model:"fixture",messages:[{role:"user",content:[{type:"text",text:"Describe the images"},{type:"image_url",image_url:{url:first}}]}]})});
+    expect(result.status).toBe(200);
+    await result.text();
+    expect(forwarded.messages[0].content.filter((part:any)=>part.type==="image_url").map((part:any)=>part.image_url.url)).toEqual([first,second]);
+  }finally{await gateway.close();}
+});
