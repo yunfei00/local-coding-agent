@@ -7,6 +7,8 @@ export function defaultModelOutput(providerType: Connection['provider_type']): n
   return providerType === 'openai_compatible' ? 8192 : null;
 }
 export const MIN_MODEL_CONTEXT = 1024;
+export const MAX_MODEL_OUTPUT = 131072;
+export const MODEL_OUTPUT_PRESETS = [1024, 4096, 8192, 16384, 32768, 65536, 131072] as const;
 export const MAX_MODEL_CONTEXT = 1048576;
 export const MODEL_CONTEXT_PRESETS = [16384, 32768, 65536, 131072, 262144, 524288, 1000000, 1048576] as const;
 
@@ -20,8 +22,8 @@ export function validateModelOutputLimits(catalog: ModelCatalog): void {
       throw new Error(`${profile.display_name}：单次输出上限必须小于上下文容量。`);
     }
     const value = profile.max_output_tokens;
-    if (value != null && (!Number.isInteger(value) || value < 64 || value > 32768)) {
-      throw new Error(`${profile.display_name}：单次输出上限必须是 64–32768 的整数。Ollama 可留空使用服务端默认值。`);
+    if (value != null && (!Number.isInteger(value) || value < 64 || value > MAX_MODEL_OUTPUT)) {
+      throw new Error(`${profile.display_name}：单次输出上限必须是 64–131072 的整数。Ollama 可留空使用服务端默认值。`);
     }
   }
 }
