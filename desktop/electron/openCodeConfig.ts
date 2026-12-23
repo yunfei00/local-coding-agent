@@ -3,6 +3,10 @@ import {MAX_IMAGE_BYTES,MAX_SIDE} from "./visionInput";
 import {resolveLocalModelLimits} from "./sharedLocalProfiles";
 type Connection = { connection_id: string; display_name: string; provider_type: "ollama" | "openai_compatible"; base_url: string; credential_reference: string | null; enabled: boolean };
 type ModelProfile = { model_profile_id: string; connection_id: string; model_id: string; display_name: string; context_window?: number | null; max_output_tokens?: number | null; temperature?: number | null; tool_mode?: string; supports_vision?: boolean; ollama_thinking?:"auto"|"on"|"off" };
+export function modelRequestByteLimit(context:number,vision=false):number {
+  const textBytes=Math.max(2_000_000,context*12+1024*1024);
+  return Math.min(32*1024*1024,textBytes+(vision?18*1024*1024:0));
+}
 export function resolveOpenCodeModelLimits(profile:ModelProfile,local=false):{context:number;output:number}{
   const {context,maxOutput:output}=local?resolveLocalModelLimits(profile.context_window,profile.max_output_tokens):{context:profile.context_window??32768,output:profile.max_output_tokens??Math.min(2048,Math.floor((profile.context_window??32768)/4))};
   if(!Number.isSafeInteger(context)||context<1024||context>1048576)throw new Error("Invalid OpenCode context window: "+profile.display_name);
@@ -158,7 +162,7 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   reserveOnline?: (inputBytes:number,maxOutput:number)=>Promise<void>,
   skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: GatewayVision, request?:typeof fetch,
   analysis?:{reserve:(inputBytes:number,maxOutput:number)=>Promise<void>},
-  execution?:{customBudget?:boolean;unlimitedOnline?:boolean;firstActivityMs?:number;idleActivityMs?:number}) {
+  execution?:{customBudget?:boolean;unlimitedOnline?:boolean;firstActivityMs?:number;idleActivityMs?:number;onContext?:(sample:import("./localModelGateway").ContextSample,context:number,output:number)=>void}) {
   const spec = buildOpenCodeConfig({catalog, config, credentials, selectedProfileId:profileId,skillDirectories,mcp});
   const profile = catalog.profiles.find(item => item.model_profile_id === profileId)!;
   const connection = catalog.connections.find(item => item.connection_id === profile.connection_id)!;
@@ -195,7 +199,8 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   const reasoningEffort=thinking==="on"?"high":thinking==="off"?"none":
     thinking===undefined&&!analysis&&connection.provider_type==="ollama"&&profile.model_id==="qwen3:4b"?"none":undefined;
   const gateway = await startCompatibleGateway(profile.model_id, {baseUrl:provider.settings.baseURL, apiKey:provider.settings.apiKey}, {
-    requests, reserveTokens, inputBytes:vision ? 18*1024*1024 : 2_000_000, maxOutput, durationMs, vision, request,retryConnection:!online,
+    onContext:sample=>execution?.onContext?.(sample,limits.context??32768,maxOutput),
+    requests, reserveTokens, inputBytes:modelRequestByteLimit(limits.context??32768,!!vision), maxOutput, durationMs, vision, request,retryConnection:!online,
     ...(durationMs===null?{firstActivityMs:execution?.firstActivityMs??600_000,idleActivityMs:execution?.idleActivityMs??300_000}:
       {requestMs:Math.min((budget.request_seconds??120)*1000,durationMs)}),
     temperature: profile.temperature ?? undefined, allowTools: profile.tool_mode !== "none",
