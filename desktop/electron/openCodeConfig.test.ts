@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {buildOpenCodeConfig,resolveOpenCodeModelLimits,type ModelCatalog} from "./openCodeConfig";
+import {buildOpenCodeConfig,resolveOpenCodeModelLimits,modelRequestByteLimit,type ModelCatalog} from "./openCodeConfig";
 
 const catalog:ModelCatalog={
   connections:[
@@ -28,5 +28,23 @@ describe("P4 OpenCode model limits",()=>{
     expect(resolveOpenCodeModelLimits({...p,context_window:1048576,max_output_tokens:131072})).toEqual({context:1048576,output:131072});
     expect(()=>resolveOpenCodeModelLimits({...p,context_window:1048577})).toThrow();
     expect(()=>resolveOpenCodeModelLimits({...p,context_window:8192,max_output_tokens:8192})).toThrow();
+  });
+});
+
+describe("P10 long-context regression matrix",()=>{
+  for(const context of [16384,32768,65536,131072,262144,524288,1000000,1048576]){
+    it("propagates context "+context+" and independent output",()=>{
+      const output=Math.min(32768,context/4|0);
+      const configured={...catalog,profiles:[{...catalog.profiles[0],context_window:context,max_output_tokens:output}]};
+      const spec=buildOpenCodeConfig({catalog:configured,config:{},credentials:{},selectedProfileId:"a"});
+      expect(spec.providers!.online.models["same-model"].limit).toEqual({context,output});
+      expect(modelRequestByteLimit(context)).toBeGreaterThanOrEqual(context*12);
+      expect(modelRequestByteLimit(context,true)).toBeLessThanOrEqual(32*1024*1024);
+    });
+  }
+  it("retains the legacy transport floor and increases capacity for large models",()=>{
+    expect(modelRequestByteLimit(32768)).toBe(2000000);
+    expect(modelRequestByteLimit(1000000)).toBeGreaterThan(modelRequestByteLimit(32768));
+    expect(modelRequestByteLimit(1048576,true)).toBeLessThanOrEqual(32*1024*1024);
   });
 });
