@@ -8,7 +8,8 @@ export function modelRequestByteLimit(context:number,vision=false):number {
   return Math.min(32*1024*1024,textBytes+(vision?18*1024*1024:0));
 }
 export function resolveOpenCodeModelLimits(profile:ModelProfile,local=false):{context:number;output:number}{
-  const {context,maxOutput:output}=local?resolveLocalModelLimits(profile.context_window,profile.max_output_tokens):{context:profile.context_window??32768,output:profile.max_output_tokens??Math.min(2048,Math.floor((profile.context_window??32768)/4))};
+  const context=profile.context_window??32768;
+  const output=local?resolveLocalModelLimits(profile.context_window,profile.max_output_tokens).maxOutput:(profile.max_output_tokens??Math.min(2048,Math.floor(context/4)));
   if(!Number.isSafeInteger(context)||context<1024||context>1048576)throw new Error("Invalid OpenCode context window: "+profile.display_name);
   if(!Number.isSafeInteger(output)||output<64||output>131072||output>=context)throw new Error("Invalid OpenCode output limit: "+profile.display_name);
   return {context,output};
