@@ -155,3 +155,19 @@ it("relays requests beyond the old 2 MB ceiling for a large context profile",asy
     expect(upstream).toHaveBeenCalledTimes(1);
   }finally{await gateway.close();}
 },20000);
+
+it("reports latest request context separately from cumulative usage",async()=>{
+  const samples: Array<{input:number;output:number;source:string}>=[];
+  let count=0;
+  const gateway=await startCompatibleGateway(model,{baseUrl:"http://127.0.0.1:1/v1"},{
+    requests:null,durationMs:null,inputBytes:4096,maxOutput:128,onContext:sample=>samples.push(sample),
+    request:async()=>new Response('data: '+JSON.stringify({choices:[{delta:{content:"ok"}}],usage:{prompt_tokens:++count===1?200:50,completion_tokens:10,total_tokens:count===1?210:60}})+'\n\ndata: [DONE]\n\n',{headers:{"content-type":"text/event-stream"}})
+  });
+  try{
+    await (await send(gateway,"first")).text();
+    await (await send(gateway,"shorter")).text();
+    expect(samples.filter(s=>s.source==="provider").map(s=>s.input)).toEqual([200,50]);
+    expect(samples.filter(s=>s.source==="estimated")).toHaveLength(2);
+    expect(gateway.usage().actualUsage.input).toBe(250);
+  }finally{await gateway.close();}
+});
