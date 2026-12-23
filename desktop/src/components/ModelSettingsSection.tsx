@@ -1,5 +1,5 @@
 import {useEffect, useState} from "react";
-import {Connection, ModelCatalog, ModelProfile, TaskConfig, modelLabel, longTaskBudget, defaultModelOutput, codingOutputProfile, validateModelOutputLimits, MIN_MODEL_CONTEXT, MAX_MODEL_CONTEXT, MODEL_CONTEXT_PRESETS} from "../lib/modelCatalog";
+import {Connection, ModelCatalog, ModelProfile, TaskConfig, modelLabel, longTaskBudget, defaultModelOutput, codingOutputProfile, validateModelOutputLimits, MIN_MODEL_CONTEXT, MAX_MODEL_CONTEXT, MODEL_CONTEXT_PRESETS, MAX_MODEL_OUTPUT, MODEL_OUTPUT_PRESETS} from "../lib/modelCatalog";
 import {ModelDiagnosticResult} from "./ModelDiagnosticResult";
 import {ModelCapabilitySummary} from './ModelCapabilitySummary';
 import {WorkflowSettings} from './WorkflowSettings';
@@ -112,10 +112,11 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
           <input aria-label="Profile context window" type="number" min={MIN_MODEL_CONTEXT} max={MAX_MODEL_CONTEXT} step={1} placeholder="默认配置" value={profile.context_window ?? ""} onChange={e => editProfile({context_window:e.target.value ? Number(e.target.value) : null})} />
           <small>按当前模型独立保存；可直接输入 Token 数量。请勿超过服务端实际支持的容量。本地模型还受显存限制。</small>
         </label>
-        <label className="settings-field">单次输出 Token 上限<input aria-label="Profile output limit" type="number" min={64} max={32768}
+        <label className="settings-field">单次输出 Token 上限<input aria-label="Profile output limit" type="number" min={64} max={Math.min(MAX_MODEL_OUTPUT, (profile.context_window ?? (MAX_MODEL_OUTPUT+1))-1)} step={1} list="model-output-presets"
           placeholder={profileConnection?.provider_type === 'ollama' ? "使用 Ollama 默认值" : undefined}
           value={profile.max_output_tokens ?? (profileConnection?.provider_type === 'ollama' ? "" : 1024)}
           onChange={e => editProfile({max_output_tokens:e.target.value ? Number(e.target.value) : profileConnection?.provider_type === 'ollama' ? null : 1024})} /></label>
+        <datalist id="model-output-presets">{MODEL_OUTPUT_PRESETS.filter(v=>profile.context_window==null||v<profile.context_window).map(v=><option key={v} value={v}/>)}</datalist>
         <small>这是单次响应的输出上限，与 Task 累计 Token 预算不同。过小可能截断工具参数或最终报告；请按模型实际能力配置。</small>
         {profileConnection?.provider_type === 'openai_compatible' ? <button onClick={() => editProfile(codingOutputProfile(profile))}>Use coding output limit</button> : null}
         <label className="settings-field">Temperature<input aria-label="Profile temperature" type="number" step="0.1" value={profile.temperature ?? ""} onChange={e => editProfile({temperature:e.target.value ? Number(e.target.value) : null})} /></label>
