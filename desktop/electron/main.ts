@@ -3371,7 +3371,15 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         !scheduled&&ability==="supported"?{minImages:requiredImages.length,authorize:authorizeToolImages,
           recovery:visual?{prompt:()=>relayPrompt,current:images.length>0,originalPrompt:history.at(-1)?.content,required:requiredImages}:undefined}:undefined,network().fetchFor("models",connection.provider_type==="ollama"),undefined,
         {customBudget:execution.mode==="custom",unlimitedOnline:Boolean(approval),
-          firstActivityMs:execution.firstResponseSeconds*1000,idleActivityMs:execution.idleSeconds*1000});
+          firstActivityMs:execution.firstResponseSeconds*1000,idleActivityMs:execution.idleSeconds*1000,
+          onContext:(sample,context,output)=>{
+            if(scheduled||entry.controller.signal.aborted)return;
+            broadcastAgentEvent({type:"context.updated",request_id:"req_"+randomUUID().replace(/-/g,""),thread_id:threadId,turn_id:turnId,timestamp:new Date().toISOString(),payload:{
+              context_window_tokens:context,reserved_output_tokens:output,input_budget_tokens:context-output,
+              estimated_input_tokens:sample.input,usage_source:sample.source,last_output_tokens:sample.output,
+              utilization:sample.input/context
+            }});
+          }});
       const toolProxy=projectId&&!scheduled?await network().scriptEnvironment(projectId):undefined;
       await openCodeRuntime.ensureStarted(gateway.configContent, projectPath,Boolean(scheduled),visual,toolProxy);
       entry.controller.signal.throwIfAborted();
@@ -3598,6 +3606,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           const {phase}=event.payload as {phase:string};
           compactionPhase=phase;
           if(phase==="ended")compactions++;
+          if(!scheduled)broadcastAgentEvent({type:"context.compaction",request_id:"req_"+randomUUID().replace(/-/g,""),thread_id:threadId,turn_id:turnId,timestamp:new Date().toISOString(),payload:{phase,count:compactions}});
           emitMetrics();
         } else if (event.kind === "usage") {
           const t = ((event.payload as any)?.tokens ?? event.payload ?? {}) as any;
