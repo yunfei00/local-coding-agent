@@ -165,7 +165,7 @@ class DesktopJob(unittest.TestCase):
                 self.assertEqual(argv[0],str(system))
                 xml = ET.parse(argv[1])
                 paths = xml.findall("MappedFolders/MappedFolder/HostFolder")
-                self.assertEqual(paths[0].text,str(bundle))
+                self.assertEqual(Path(paths[0].text).resolve(),bundle.resolve())
                 request = Path(paths[1].text)
                 config = json.loads((request/"job.json").read_text())
                 self.assertTrue(config["demo"])
