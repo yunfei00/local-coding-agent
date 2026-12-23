@@ -3,6 +3,12 @@ import {MAX_IMAGE_BYTES,MAX_SIDE} from "./visionInput";
 import {resolveLocalModelLimits} from "./sharedLocalProfiles";
 type Connection = { connection_id: string; display_name: string; provider_type: "ollama" | "openai_compatible"; base_url: string; credential_reference: string | null; enabled: boolean };
 type ModelProfile = { model_profile_id: string; connection_id: string; model_id: string; display_name: string; context_window?: number | null; max_output_tokens?: number | null; temperature?: number | null; tool_mode?: string; supports_vision?: boolean; ollama_thinking?:"auto"|"on"|"off" };
+export function resolveOpenCodeModelLimits(profile:ModelProfile,local=false):{context:number;output:number}{
+  const {context,maxOutput:output}=local?resolveLocalModelLimits(profile.context_window,profile.max_output_tokens):{context:profile.context_window??32768,output:profile.max_output_tokens??Math.min(2048,Math.floor((profile.context_window??32768)/4))};
+  if(!Number.isSafeInteger(context)||context<1024||context>1048576)throw new Error("Invalid OpenCode context window: "+profile.display_name);
+  if(!Number.isSafeInteger(output)||output<64||output>131072||output>=context)throw new Error("Invalid OpenCode output limit: "+profile.display_name);
+  return {context,output};
+}
 export type ModelCatalog = { connections: Connection[]; profiles: ModelProfile[] };
 type TaskConfig = { roles?: Record<string, { model_profile_id?: string | null }>; budget?: Record<string, number | null> };
 
@@ -57,13 +63,7 @@ export function buildOpenCodeConfig(options: {
     provider.models[sanitizeModelKey(profile.model_id)] = {
       name: profile.display_name || profile.model_id,
       capabilities: { tools: profile.tool_mode !== "none" },
-      limit: connection.provider_type === "ollama" ? (() => {
-        const {context,maxOutput}=resolveLocalModelLimits(profile.context_window,profile.max_output_tokens);
-        return {context,output:maxOutput};
-      })() : {
-        ...(typeof profile.context_window === "number" ? { context: profile.context_window } : {}),
-        ...(typeof profile.max_output_tokens === "number" ? { output: profile.max_output_tokens } : {}),
-      },
+      limit: resolveOpenCodeModelLimits(profile,connection.provider_type === "ollama"),
     };
     providers[providerId] = provider;
   }
