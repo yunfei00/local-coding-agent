@@ -23,6 +23,12 @@ export type OpenCodeConfig = {
 };
 
 // Use one effective limit pair for the engine and its request gateway.
+// Transport bytes are not tokens; allow JSON escaping and tool schemas.
+export function modelRequestByteLimit(context:number, vision=false):number {
+  const textBytes=Math.max(2_000_000,context*12+1024*1024);
+  return Math.min(32*1024*1024,textBytes+(vision?18*1024*1024:0));
+}
+
 export function resolveOpenCodeModelLimits(profile: ModelProfile): {context:number;output:number} {
   const context = profile.context_window ?? 32768;
   const output = profile.max_output_tokens ?? Math.min(2048, Math.floor(context / 4));
@@ -174,7 +180,7 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
     // Keep native size checks, while avoiding the pinned Windows Photon resize path.
     spec.media={image:{auto_resize:false,max_width:MAX_SIDE,max_height:MAX_SIDE,max_base64_bytes:Math.ceil(MAX_IMAGE_BYTES/3)*4}};
   }
-  const {output:maxOutput} = resolveOpenCodeModelLimits(profile);
+  const {context,output:maxOutput} = resolveOpenCodeModelLimits(profile);
   const budget = config.budget ?? {};
   const online = connection.provider_type === "openai_compatible";
   // Migrated legacy profiles use this reference even when the original endpoint
@@ -198,7 +204,7 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   const reasoningEffort=thinking==="on"?"high":thinking==="off"?"none":
     thinking===undefined&&!analysis&&connection.provider_type==="ollama"&&profile.model_id==="qwen3:4b"?"none":undefined;
   const gateway = await startCompatibleGateway(profile.model_id, {baseUrl:provider.settings.baseURL, apiKey:provider.settings.apiKey}, {
-    requests, reserveTokens, inputBytes:vision ? 18*1024*1024 : 2_000_000, maxOutput, durationMs, vision, request,retryConnection:!online,
+    requests, reserveTokens, inputBytes:modelRequestByteLimit(context,!!vision), maxOutput, durationMs, vision, request,retryConnection:!online,
     ...(durationMs===null?{firstActivityMs:execution?.firstActivityMs??600_000,idleActivityMs:execution?.idleActivityMs??300_000}:
       {requestMs:Math.min((budget.request_seconds??120)*1000,durationMs)}),
     temperature: profile.temperature ?? undefined, allowTools: profile.tool_mode !== "none",
