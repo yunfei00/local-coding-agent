@@ -30,7 +30,8 @@ function digest(data:string){
   return createHash("sha256").update(Buffer.from(data,"base64")).digest("hex");
 }
 
-export type GatewayLimits={requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:GatewayVision;reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
+export type ContextSample={input:number;output:number;source:"provider"|"estimated"};
+export type GatewayLimits={onContext?:(sample:ContextSample)=>void;requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:GatewayVision;reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
 export type CompatibleEndpoint = { baseUrl:string; apiKey?:string };
 const forwardedFields = ["top_p","stop","seed","presence_penalty","frequency_penalty","response_format",
   "parallel_tool_calls","reasoning_effort","thinking","reasoning","stream_options"] as const;
@@ -83,6 +84,7 @@ export async function startLocalModelGateway(model:string,upstreamPort:number,li
 }
 
 export async function startCompatibleGateway(model:string,endpoint:CompatibleEndpoint,limits:GatewayLimits){
+  if(limits.inputBytes>32*1024*1024)throw new Error("Gateway request exceeds hard transport ceiling");
   if (!model || model.length > 256 || /[\r\n\0]/.test(model)) throw new Error("Invalid model");
   const upstreamUrl = new URL(endpoint.baseUrl);
   if (!["http:", "https:"].includes(upstreamUrl.protocol) || upstreamUrl.username || upstreamUrl.password || upstreamUrl.search || upstreamUrl.hash) {
@@ -282,6 +284,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       // transport bytes, while the provider tokenizes a bounded image separately.
       const billedInput = forwardedBytes - encodedImageBytes + imageCount*4096;
       const reservation = billedInput + max;
+      const publishContext=(sample:ContextSample)=>{try{limits.onContext?.(sample);}catch{/* telemetry must not interrupt requests */}};
       const fingerprint=createHash("sha256").update(encoded).digest("hex");
       if(previousExchange?.input===fingerprint&&previousExchange.count>=6){
         interruption={source:"gateway",category:"loop",status:409,message:"模型反复发送相同请求并返回相同结果，已停止重复执行"};
@@ -297,6 +300,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         try { await limits.reserve?.(billedInput,max); }
         catch { return stopLocal("budget","本地持久预算不足或无法预留请求"); }
         reserved += reservation;
+        publishContext({input:Math.ceil(billedInput/2),output:0,source:"estimated"});
         controller.signal.throwIfAborted();
         if(failedBody===fingerprint)providerRetries++;
         failedBody=fingerprint;
@@ -373,6 +377,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),bounded,res,{signal:controller.signal});
         if(incompleteOutput)truncatedRequests++;
         if(requestUsage){
+          publishContext({...requestUsage,source:"provider"});
           actualUsage.requests++;
           actualUsage.input+=requestUsage.input;
           actualUsage.output+=requestUsage.output;
