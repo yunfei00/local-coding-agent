@@ -3268,7 +3268,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
             project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,approval,
           }, {threadId});
         }, scheduled && !allowedSkillIds.size ? [] : [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()],undefined,
-        visual?{minImages:expectedImages.length}:undefined,network().fetchFor("models",connection.provider_type==="ollama"),undefined,
+        visual?{minImages:expectedImages.length, recoveryImages:await Promise.all([...history.flatMap(message=>message.attachments??[]).map(meta=>readHistoryImage(imageDataDir(),meta)),...images.map(({meta,bytes})=>Promise.resolve(`data:${meta.mime};base64,${bytes.toString("base64")}`))])}:undefined,network().fetchFor("models",connection.provider_type==="ollama"),undefined,
         {customBudget:execution.mode==="custom",unlimitedOnline:Boolean(approval),
           firstActivityMs:execution.firstResponseSeconds*1000,idleActivityMs:execution.idleSeconds*1000,
           onContext:(sample,context,output)=>{
