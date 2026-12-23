@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import {createServer} from "node:http";
 import {expect,test} from "vitest";
 import {checkImageDimensions,confirmVisionSend,fittedImageSize,imageDataUri,pngHeader,ollamaVision,parseVisionSettings,resolveVisionInput} from "./visionInput";
@@ -75,6 +76,37 @@ test("gateway never forwards unapproved images, remote URLs or absent required p
         body:JSON.stringify({model:"fixture",messages:[{role:"user",content}]})});
       expect(result.status).toBe(value.status);
       expect(gateway.usage().upstreamRequests).toBe(0);
+    }finally{await gateway.close();}
+  }
+});
+
+test("gateway restores authorized images in order and rejects invalid recovery",async()=>{
+  const first="data:image/png;base64,YQ==",second="data:image/png;base64,Yg==";
+  const prompt="Describe the images";
+  const ref=(uri:string)=>({sha256:createHash("sha256").update(Buffer.from(uri.split(",")[1],"base64")).digest("hex"),mime:"image/png",load:async()=>uri});
+  for(const mode of ["restore","complete","denied","corrupt","wrong-prompt"]){
+    let forwarded:any;
+    const samples:string[]=[];
+    const required=[ref(first),ref(second)];
+    if(mode==="corrupt")required[0].load=async()=>second;
+    const gateway=await startCompatibleGateway("fixture",{baseUrl:"http://127.0.0.1:1/v1"},{
+      requests:1,durationMs:10000,inputBytes:100000,maxOutput:128,
+      onContext:sample=>samples.push(sample.source),
+      vision:{minImages:2,authorize:async()=>mode!=="denied",recovery:{prompt:()=>prompt,current:true,required}},
+      request:async(_url,init)=>{forwarded=JSON.parse(String(init?.body));return new Response('data: '+JSON.stringify({choices:[{delta:{content:"ok"},finish_reason:"stop"}],usage:{prompt_tokens:20,completion_tokens:1,total_tokens:21}})+'\n\ndata: [DONE]\n\n',{headers:{"content-type":"text/event-stream"}});}
+    });
+    try{
+      const parts=[{type:"text",text:mode==="wrong-prompt"?"Other request":prompt},...(mode==="complete"?[first,second]:[second]).map(url=>({type:"image_url",image_url:{url}}))];
+      const result=await fetch(`http://127.0.0.1:${gateway.port}/v1/chat/completions`,{method:"POST",headers:{authorization:"Bearer "+gateway.token,"content-type":"application/json"},body:JSON.stringify({model:"fixture",messages:[{role:"user",content:parts}]})});
+      await result.text();
+      if(mode==="restore"||mode==="complete"){
+        expect(result.status).toBe(200);
+        expect(forwarded.messages[0].content.filter((part:any)=>part.type==="image_url").map((part:any)=>part.image_url.url)).toEqual([first,second]);
+        expect(samples).toContain("provider");
+      }else{
+        expect(result.status).toBe(mode==="denied"?403:400);
+        expect(gateway.usage().upstreamRequests).toBe(0);
+      }
     }finally{await gateway.close();}
   }
 });
