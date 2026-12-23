@@ -14,6 +14,18 @@ from agent.llm.router import ROLES, validate_config
 KEY = "models.catalog.v1"
 
 
+def compatible_legacy_limits(profile, output_key):
+    """Previously accepted overlapping limits need a safe effective output.
+    Only normalize values valid under the old schema; reject corrupt data normally.
+    The persisted original is not rewritten by a read.
+    """
+    context, output = profile.get("context_window"), profile.get(output_key)
+    if (type(context) is int and type(output) is int
+            and 1024 <= context <= 262144 and 64 <= output <= 32768
+            and output >= context):
+        profile[output_key] = min(1024, context // 4)
+
+
 def validate_catalog(raw):
     if not isinstance(raw, dict) or set(raw) != {"connections", "profiles"}:
         raise ValueError("Model catalog requires connections and profiles")
@@ -68,7 +80,9 @@ def validate_catalog(raw):
                 raise ValueError("Model ID and display name are required")
         p.setdefault("context_window", None)
         local = p["connection_id"] in local_ids
-        p.setdefault("max_output_tokens", None if local else min(1024, (p["context_window"] or 32768) // 4))
+        context = p["context_window"]
+        default_output = min(1024, context // 4) if type(context) is int and context >= 1024 else 1024
+        p.setdefault("max_output_tokens", None if local else default_output)
         p.setdefault("temperature", None)
         p.setdefault("pricing", None)
         p.setdefault("tool_mode", "auto")
@@ -136,13 +150,23 @@ class ModelCatalog:
         raw = self.store.get_setting(KEY)
         if raw is not None:
             try:
-                return validate_catalog(json.loads(raw))
+                saved = json.loads(raw)
+                if isinstance(saved, dict) and isinstance(saved.get("profiles"), list):
+                    for profile in saved["profiles"]:
+                        if isinstance(profile, dict):
+                            compatible_legacy_limits(profile, "max_output_tokens")
+                return validate_catalog(saved)
             except (ValueError, TypeError, KeyError) as exc:
                 raise ValueError("Model configuration could not be loaded; existing data was preserved. " + str(exc)) from exc
         # All migration inputs are read before either setting is changed.
         old = self.store.get_setting("orchestration.config")
         try:
-            config = validate_config(json.loads(old) if old else None)
+            legacy = json.loads(old) if old else None
+            if isinstance(legacy, dict) and isinstance(legacy.get("roles"), dict):
+                for binding in legacy["roles"].values():
+                    if isinstance(binding, dict):
+                        compatible_legacy_limits(binding, "output_limit")
+            config = validate_config(legacy)
         except (ValueError, TypeError, KeyError) as exc:
             raise ValueError("Legacy model migration failed; original configuration was preserved. " + str(exc)) from exc
         if config["strategy"] == "api-only":
