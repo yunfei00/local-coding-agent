@@ -55,7 +55,7 @@ type Status = {
 
 type ModelInfo = {
   name: string;
-  model_id?:string; display_name?:string; connection_id?:string; connection_name?:string; enabled?:boolean; supports_vision?:boolean; legacy_alias?:string;
+  model_id?:string; display_name?:string; connection_id?:string; connection_name?:string; enabled?:boolean; supports_vision?:boolean; legacy_alias?:string; context_window?:number|null; max_output_tokens?:number|null;
   size?: number | null;
   family?: string | null;
   parameter_size?: string | null;
@@ -80,6 +80,8 @@ type ContextUsage = {
   reserved_output_tokens: number;
   input_budget_tokens: number;
   estimated_input_tokens: number;
+  usage_source?: "provider" | "estimated";
+  last_output_tokens?: number;
   history_messages_total: number;
   history_messages_included: number;
   omitted_history_messages: number;
@@ -328,6 +330,7 @@ function App() {
   const [followupNotice,setFollowupNotice]=useState<string | null>(null);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
+  const [contextCompaction,setContextCompaction]=useState<string|null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const refreshVision=(force=false)=>{
     const seq=++visionSequence.current;
@@ -633,13 +636,20 @@ function App() {
         streamSegments.current.set(event.turn_id,0);
         setRunningTurnId(event.turn_id);
         setContextUsage(null);
+        setContextCompaction(null);
         return;
       }
 
+      if(event.type === "context.compaction") {
+        const phase=event.payload?.phase;
+        if(phase==="started"||phase==="ended"||phase==="failed")setContextCompaction(phase);
+        if(phase==="ended")setContextUsage(null);
+        return;
+      }
       if (event.type === "context.updated") {
         const payload = event.payload;
         if (
-          payload &&
+          payload && 
           typeof payload.estimated_input_tokens === "number" &&
           typeof payload.input_budget_tokens === "number"
         ) {
@@ -1150,13 +1160,15 @@ function App() {
     void load();
   }, [status.state, applyProjectSession]);
 
+  const selectedProfile = provider?.models.find(model => model.name === selectedModel);
   const contextLabel = useMemo(() => {
-    if (!provider?.context_window) {
+    const capacity = contextUsage?.context_window_tokens ?? (selectedModel === 'auto' ? null : selectedProfile?.context_window ?? (selectedProfile ? 32768 : provider?.context_window));
+    if (!capacity) {
       return "";
     }
-    const windowLabel = Math.round(provider.context_window / 1024) + "K";
+    const windowLabel = capacity >= 1000000 ? (capacity / 1000000).toFixed(capacity===1000000?0:2) + "M" : Math.round(capacity / 1024) + "K";
     if (!contextUsage) {
-      return windowLabel;
+      return "— / " + windowLabel;
     }
     const used = Math.max(contextUsage.estimated_input_tokens, 0);
     const usedLabel =
@@ -1164,9 +1176,9 @@ function App() {
         ? (used / 1024).toFixed(1) + "K"
         : String(used);
     return usedLabel + " / " + windowLabel;
-  }, [provider, contextUsage]);
-
-  const selectedProfile = provider?.models.find(model => model.name === selectedModel);
+  }, [provider, contextUsage, selectedProfile, selectedModel]);
+  useEffect(() => { setContextUsage(null); setContextCompaction(null); }, [selectedModel, activeThread?.id]);
+  const contextPercent = contextUsage && contextUsage.context_window_tokens > 0 ? Math.max(0, Math.min(100, contextUsage.estimated_input_tokens / contextUsage.context_window_tokens * 100)) : null;
   const selectedLabel = selectedModel==='auto' ? `自动选择 · ${unifiedRun?.model || '按任务能力匹配'}` : selectedProfile ? `${selectedProfile.connection_name || ""} / ${selectedProfile.display_name || selectedProfile.model_id || selectedProfile.name}` : selectedModel;
   const modelAvailable = selectedModel==='auto' ? Boolean(provider?.models.some(m=>m.enabled!==false)) : Boolean(selectedModel && selectedProfile && selectedProfile.enabled !== false);
   const providerReady = Boolean(provider?.online && modelAvailable);
@@ -2145,10 +2157,15 @@ function App() {
               <span className="composer-hints">
                 {modelIdentity ? <span title={modelIdentity}>{modelIdentity}</span> : null}
                 {contextLabel ? (
-                  <span className="context-chip">
-                    Context {contextLabel}
+                  <span className="context-chip" tabIndex={0} title={contextUsage ? `${contextUsage.usage_source==='provider'?'服务商实测':'估算'}输入：${contextUsage.estimated_input_tokens.toLocaleString()} Tokens；总容量：${contextUsage.context_window_tokens.toLocaleString()}；预留输出：${contextUsage.reserved_output_tokens.toLocaleString()}；可用输入余额：${Math.max(0,contextUsage.input_budget_tokens-contextUsage.estimated_input_tokens).toLocaleString()}` : "当前模型配置容量；尚未收到上下文用量，不能视为零。"}>
+                    <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" style={{verticalAlign:"middle",marginRight:4}}>
+                      <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" strokeOpacity=".2" strokeWidth="3"/>
+                      {contextPercent!==null && <circle cx="10" cy="10" r="7" fill="none" stroke={contextPercent>=90?"#dc2626":contextPercent>=75?"#d97706":"currentColor"} strokeWidth="3" pathLength="100" strokeDasharray={`${contextPercent} 100`} transform="rotate(-90 10 10)"/>}
+                    </svg>
+                    Context {contextLabel}{contextPercent!==null ? ` · ${contextUsage?.usage_source==='provider'?'实测':'估算'} ${Math.round(contextPercent)}%` : " · 待统计"}
                   </span>
                 ) : null}
+                {contextCompaction && <span role="status">{contextCompaction==='started'?'上下文压缩中…':contextCompaction==='ended'?'上下文已压缩':'上下文压缩失败'}</span>}
                 <span>@file adds one-turn context</span>
                 <span>Enter to send</span>
                 <span>Shift+Enter newline</span>
