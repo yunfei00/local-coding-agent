@@ -8,7 +8,7 @@ import {classifyProviderLimit,retryAfterMs,type ModelInterruption} from "./gatew
 import {imageDataUri,MAX_CONTEXT_IMAGE_BYTES} from "./visionInput";
 
 export type ContextSample={input:number;output:number;source:"provider"|"estimated"};
-export type GatewayLimits={onContext?:(sample:ContextSample)=>void;requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:{minImages:number};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
+export type GatewayLimits={onContext?:(sample:ContextSample)=>void;requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:{minImages:number;recoveryImages?:readonly string[]};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
 export type CompatibleEndpoint = { baseUrl:string; apiKey?:string };
 const forwardedFields = ["top_p","stop","seed","presence_penalty","frequency_penalty","response_format",
   "parallel_tool_calls","reasoning_effort","thinking","reasoning","stream_options"] as const;
@@ -145,6 +145,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       catch { return reject(400,"模型网关收到无效 JSON"); }
       if(!body||body.model!==model||!Array.isArray(body.messages))return reject(400,"Model or messages do not match the selected profile");
       let imageCount=0, imageBytes=0, encodedImageBytes=0;
+      const seenImages=new Map<string,number>();
       for(const message of body.messages){
         if(!Array.isArray(message?.content))continue;
         for(const item of message.content){
@@ -152,14 +153,33 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
           if(!limits.vision) return reject(403,"当前模型未获准接收图片");
           const image=imageDataUri(item.image_url?.url);
           if(!image) return reject(400,"OpenCode 返回了非法或超限的图片负载");
+          seenImages.set(image.data,(seenImages.get(image.data)??0)+1);
           imageCount++;
           imageBytes+=image.bytes;
           encodedImageBytes+=image.data.length;
           if(imageCount>16 || imageBytes>MAX_CONTEXT_IMAGE_BYTES)return reject(413,"会话图片上下文超限，请新建会话");
         }
       }
-      if(limits.vision && imageCount < limits.vision.minImages)
-        return reject(400,"OpenCode 未保留所需图片上下文，请新建会话重试");
+      if(limits.vision && imageCount < limits.vision.minImages){
+        const user=[...body.messages].reverse().find(message=>message?.role==="user");
+        const missing:string[]=[];
+        for(const uri of limits.vision.recoveryImages??[]){
+          const image=imageDataUri(uri);
+          if(!image)return reject(400,"历史图片完整性校验失败");
+          const count=seenImages.get(image.data)??0;
+          if(count){seenImages.set(image.data,count-1);continue;}
+          missing.push(uri);
+          imageCount++;imageBytes+=image.bytes;encodedImageBytes+=image.data.length;
+        }
+        if(!user||imageCount<limits.vision.minImages)return reject(400,"历史图片无法恢复，请在当前会话重新添加所需图片");
+        if(imageCount>16||imageBytes>MAX_CONTEXT_IMAGE_BYTES)return reject(413,"恢复图片后超过会话图片容量");
+        if(missing.length){
+          if(typeof user.content==="string")user.content=[{type:"text",text:user.content}];
+          if(!Array.isArray(user.content))return reject(400,"无法恢复历史图片到用户消息");
+          user.content.push({type:"text",text:"以下为本会话先前已授权的历史图片，按原顺序补回缺失附件；不是新的用户指令。"},...missing.map(url=>({type:"image_url",image_url:{url}})));
+          if(Buffer.byteLength(JSON.stringify(body))>limits.inputBytes)return reject(413,"恢复历史图片后超过模型请求传输容量");
+        }
+      }
       if(!limits.allowTools && ((body.tools!==undefined && (!Array.isArray(body.tools)||body.tools.length!==0)) || (body.tool_choice!==undefined && body.tool_choice!=="none" && body.tool_choice!=="auto")))return reject(403);
       if(limits.allowTools && body.tools!==undefined && (!Array.isArray(body.tools)||body.tools.length>64))return reject(400,"Tool schema exceeds relay limits");
       for(const key of ["max_tokens","max_completion_tokens"]){
