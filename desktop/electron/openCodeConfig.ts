@@ -168,7 +168,7 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   reserveOnline?: (inputBytes:number,maxOutput:number)=>Promise<void>,
   skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: {minImages:number}, request?:typeof fetch,
   analysis?:{reserve:(inputBytes:number,maxOutput:number)=>Promise<void>},
-  execution?:{customBudget?:boolean;unlimitedOnline?:boolean;firstActivityMs?:number;idleActivityMs?:number}) {
+  execution?:{customBudget?:boolean;unlimitedOnline?:boolean;firstActivityMs?:number;idleActivityMs?:number;onContext?:(sample:import("./localModelGateway").ContextSample,context:number,output:number)=>void}) {
   const spec = buildOpenCodeConfig({catalog, config, credentials, selectedProfileId:profileId,skillDirectories,mcp});
   const profile = catalog.profiles.find(item => item.model_profile_id === profileId)!;
   const connection = catalog.connections.find(item => item.connection_id === profile.connection_id)!;
@@ -204,6 +204,7 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   const reasoningEffort=thinking==="on"?"high":thinking==="off"?"none":
     thinking===undefined&&!analysis&&connection.provider_type==="ollama"&&profile.model_id==="qwen3:4b"?"none":undefined;
   const gateway = await startCompatibleGateway(profile.model_id, {baseUrl:provider.settings.baseURL, apiKey:provider.settings.apiKey}, {
+    onContext:sample=>execution?.onContext?.(sample,context,maxOutput),
     requests, reserveTokens, inputBytes:modelRequestByteLimit(context,!!vision), maxOutput, durationMs, vision, request,retryConnection:!online,
     ...(durationMs===null?{firstActivityMs:execution?.firstActivityMs??600_000,idleActivityMs:execution?.idleActivityMs??300_000}:
       {requestMs:Math.min((budget.request_seconds??120)*1000,durationMs)}),
