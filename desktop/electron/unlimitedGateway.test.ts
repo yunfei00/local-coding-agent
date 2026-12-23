@@ -2,7 +2,7 @@ import {createServer,type ServerResponse} from "node:http";
 import {setTimeout as wait} from "node:timers/promises";
 import {expect,it,vi} from "vitest";
 import {startCompatibleGateway} from "./localModelGateway";
-import {startOpenCodeModel,type ModelCatalog} from "./openCodeConfig";
+import {startOpenCodeModel,modelRequestByteLimit,type ModelCatalog} from "./openCodeConfig";
 
 const model="loopback-unlimited-fixture";
 async function listen(handler:(response:ServerResponse)=>void){
@@ -132,3 +132,26 @@ it("reconnects before local output once and stops unchanged repeated exchanges",
     expect(gateway.usage().providerRetries).toBe(1);
   }finally{await gateway.close();}
 });
+
+it("relays requests beyond the old 2 MB ceiling for a large context profile",async()=>{
+  const catalog:ModelCatalog={
+    connections:[{connection_id:"fixture",display_name:"Fixture",provider_type:"openai_compatible",base_url:"https://provider.example.invalid/v1",credential_reference:null,enabled:true}],
+    profiles:[{model_profile_id:"fixture",connection_id:"fixture",model_id:model,display_name:model,context_window:1000000,max_output_tokens:32768}]
+  };
+  const reserve=vi.fn(async()=>{});
+  const upstream=vi.fn(async()=>new Response("{}"));
+  const gateway=await startOpenCodeModel(catalog,{},{},"fixture",undefined,reserve,[],undefined,undefined,upstream,undefined,{unlimitedOnline:true});
+  try{
+    const config=JSON.parse(gateway.configContent).providers.fixture.settings;
+    const endpoint={port:Number(new URL(config.baseURL).port),token:config.apiKey};
+    const response=await send(endpoint,"a".repeat(3_000_000));
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const rejected=await send(endpoint,"a".repeat(modelRequestByteLimit(1000000)));
+    expect(rejected.status).toBe(413);
+    await rejected.text();
+    expect(upstream).toHaveBeenCalledTimes(1);
+  }finally{await gateway.close();}
+},20000);
