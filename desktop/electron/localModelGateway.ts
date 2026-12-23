@@ -67,6 +67,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   }
   for(const n of [limits.requests,limits.durationMs])if(n!==null&&(!Number.isSafeInteger(n)||n<1))throw new Error("Invalid gateway budget");
   for(const n of [limits.inputBytes,limits.maxOutput])if(!Number.isSafeInteger(n)||n<1)throw new Error("Invalid gateway limit");
+  if(limits.inputBytes>32*1024*1024)throw new Error("Gateway request exceeds hard transport ceiling");
   for(const n of [limits.requestMs,limits.firstActivityMs,limits.idleActivityMs])if(n!==undefined&&(!Number.isSafeInteger(n)||n<1||n>2_147_483_647))throw new Error("Invalid gateway timeout");
   const upstream = upstreamUrl.href.replace(/\/+$/,"") + "/chat/completions";
   const token=randomBytes(32).toString("hex");
