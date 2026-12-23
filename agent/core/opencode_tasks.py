@@ -136,7 +136,7 @@ def reserve_online_request(service, thread_id, payload, *, background_owner=None
     if not connection or not connection["enabled"] or connection["provider_type"] != "openai_compatible":
         raise ValueError("Selected online connection is no longer enabled")
     input_bytes, output = payload.get("input_bytes"), payload.get("max_output")
-    if type(input_bytes) is not int or not 1 <= input_bytes <= 2_000_000 or type(output) is not int or not 1 <= output <= 262144:
+    if type(input_bytes) is not int or not 1 <= input_bytes <= 32 * 1024 * 1024 or type(output) is not int or not 1 <= output <= 262144:
         raise ValueError("Invalid online reservation")
     pricing = profile.get("pricing") or {}
     if not unmetered and (limits["api_cost"] is not None or global_limits["global_api_cost"] is not None) and (
