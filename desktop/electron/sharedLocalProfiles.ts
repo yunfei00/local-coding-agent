@@ -17,7 +17,7 @@ export function sharedLocalProfiles(value:unknown):SharedLocalProfile[]{
   let url:URL;try{url=new URL(c.base_url);}catch{continue;}
   if(url.protocol!=="http:"||!(/^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/.test(url.hostname))||url.username||url.password||url.search||url.hash||url.pathname!=="/")continue;
   const {context,maxOutput}=resolveLocalModelLimits(p.context_window,p.max_output_tokens);
-  if(!Number.isSafeInteger(context)||context<1024||context>262144||!Number.isSafeInteger(maxOutput)||maxOutput<1||maxOutput>=context)continue;
+  if(!Number.isSafeInteger(context)||context<1024||context>1048576||!Number.isSafeInteger(maxOutput)||maxOutput<64||maxOutput>131072||maxOutput>=context)continue;
   result.push({id:p.model_profile_id,label:String(p.display_name??p.model_id).slice(0,128),model:p.model_id,port:Number(url.port||80),baseUrl:url.origin,context,maxOutput});
  }
  return result.slice(0,500);
