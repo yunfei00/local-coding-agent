@@ -3501,6 +3501,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           const {phase}=event.payload as {phase:string};
           compactionPhase=phase;
           if(phase==="ended")compactions++;
+          if(!scheduled)broadcastAgentEvent({type:"context.compaction",request_id:"req_"+randomUUID().replace(/-/g,""),thread_id:threadId,turn_id:turnId,timestamp:new Date().toISOString(),payload:{phase,count:compactions}});
           emitMetrics();
         } else if (event.kind === "usage") {
           const t = ((event.payload as any)?.tokens ?? event.payload ?? {}) as any;
