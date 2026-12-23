@@ -7,7 +7,8 @@ import {setTimeout as delay} from "node:timers/promises";
 import {classifyProviderLimit,retryAfterMs,type ModelInterruption} from "./gatewayRateLimit";
 import {imageDataUri,MAX_CONTEXT_IMAGE_BYTES} from "./visionInput";
 
-export type GatewayLimits={requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:{minImages:number};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
+export type ContextSample={input:number;output:number;source:"provider"|"estimated"};
+export type GatewayLimits={onContext?:(sample:ContextSample)=>void;requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:{minImages:number};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
 export type CompatibleEndpoint = { baseUrl:string; apiKey?:string };
 const forwardedFields = ["top_p","stop","seed","presence_penalty","frequency_penalty","response_format",
   "parallel_tool_calls","reasoning_effort","thinking","reasoning","stream_options"] as const;
@@ -187,6 +188,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       // transport bytes, while the provider tokenizes a bounded image separately.
       const billedInput = forwardedBytes - encodedImageBytes + imageCount*4096;
       const reservation = billedInput + max;
+      const publishContext=(sample:ContextSample)=>{try{limits.onContext?.(sample);}catch{/* telemetry must not interrupt requests */}};
       const fingerprint=createHash("sha256").update(encoded).digest("hex");
       if(previousExchange?.input===fingerprint&&previousExchange.count>=6){
         interruption={source:"gateway",category:"loop",status:409,message:"模型反复发送相同请求并返回相同结果，已停止重复执行"};
@@ -195,6 +197,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       const requestDeadline=started+total;
       let response: Response;
       let connectionRetries=0;
+      publishContext({input:Math.ceil(billedInput/2),output:0,source:"estimated"});
       for (;;) {
         if (requestBudgetUsed()) return stopLocal("budget","本地 Gateway 的模型请求预算已用完");
         if (limits.reserveTokens !== undefined && reserved + reservation > limits.reserveTokens)
@@ -273,6 +276,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         }});
         await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),bounded,res,{signal:controller.signal});
         if(requestUsage){
+          publishContext({...requestUsage,source:"provider"});
           actualUsage.requests++;
           actualUsage.input+=requestUsage.input;
           actualUsage.output+=requestUsage.output;
