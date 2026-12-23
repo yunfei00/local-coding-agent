@@ -192,7 +192,7 @@ class RuntimeSettings:
             ollama_context_window=integer(
                 "ollama_context_window",
                 1024,
-                262144,
+                1048576,
             ),
             ollama_temperature=number(
                 "ollama_temperature",
@@ -207,7 +207,7 @@ class RuntimeSettings:
             openai_context_window=integer(
                 "openai_context_window",
                 1024,
-                262144,
+                1048576,
             ),
             openai_temperature=number(
                 "openai_temperature",
