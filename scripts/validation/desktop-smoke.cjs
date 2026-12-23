@@ -195,7 +195,7 @@ async function checkProductSettings(page, restart, screenshot) {
   const beforeInvalidLimit = modelRequests.length;
   await page.getByLabel('Profile output limit',{exact:true}).fill('0');
   await page.getByRole('button',{name:'Save model configuration',exact:true}).click();
-  await page.getByText(/单次输出上限必须是 64–32768 的整数/).waitFor();
+  await page.getByText(/单次输出上限必须是 64–131072 的整数/).waitFor();
   assert.equal(modelRequests.length, beforeInvalidLimit);
   await page.getByLabel('Profile output limit',{exact:true}).fill('8192');
   for (const [role,name] of Object.entries(roleChoices)) await page.getByLabel(role + " profile", {exact:true}).selectOption(profileIds[name]);
