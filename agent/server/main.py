@@ -2822,7 +2822,7 @@ class AgentServer:
             return
         context_manager = ContextBudgetManager(
             context_window_tokens=provider.context_window,
-            reserved_output_tokens=self.context_reserved_output_tokens,
+            reserved_output_tokens=getattr(provider,'max_output_tokens',None) or self.context_reserved_output_tokens,
             compression_threshold=runtime_compression_threshold() if unified else 1.0,
         )
         pinned_rows = self.store.list_pinned_context(thread_id)
@@ -3093,10 +3093,10 @@ class AgentServer:
                 provider,model=self.chat_provider('profile:'+target['profile']['model_profile_id'],target)
                 execution.data['model_routing']=getattr(provider,'route_selection',{})
                 execution.data['unified_provider_snapshot']=provider.profile_snapshot
-                context_manager=ContextBudgetManager(context_window_tokens=provider.context_window,reserved_output_tokens=self.context_reserved_output_tokens,compression_threshold=runtime_compression_threshold())
+                context_manager=ContextBudgetManager(context_window_tokens=provider.context_window,reserved_output_tokens=getattr(provider,'max_output_tokens',None) or self.context_reserved_output_tokens,compression_threshold=runtime_compression_threshold())
             else:
                 provider,model=workflow_default_provider,workflow_default_model
-                context_manager=ContextBudgetManager(context_window_tokens=provider.context_window,reserved_output_tokens=self.context_reserved_output_tokens,compression_threshold=runtime_compression_threshold())
+                context_manager=ContextBudgetManager(context_window_tokens=provider.context_window,reserved_output_tokens=getattr(provider,'max_output_tokens',None) or self.context_reserved_output_tokens,compression_threshold=runtime_compression_threshold())
             required=node['workflow'].get('required_capabilities',[])
             evidence=getattr(provider,'profile_snapshot',{}).get('capabilities',{})
             for cap in required:
@@ -3159,7 +3159,7 @@ class AgentServer:
                     execution.data['workflow_models'][role]=provider.profile_snapshot
                 else:
                     execution.data['workflow_chat_model']=provider.profile_snapshot
-            context_manager=ContextBudgetManager(context_window_tokens=provider.context_window,reserved_output_tokens=self.context_reserved_output_tokens,compression_threshold=runtime_compression_threshold())
+            context_manager=ContextBudgetManager(context_window_tokens=provider.context_window,reserved_output_tokens=getattr(provider,'max_output_tokens',None) or self.context_reserved_output_tokens,compression_threshold=runtime_compression_threshold())
             execution.data['unified_provider_snapshot']=provider.profile_snapshot
             execution.save()
             await self._checkpoint_thread_plans(thread_id,'model_switch',sorted(plan_files_changed),plan_commands_run,project_override=project,target_plan_id=active_plan['id'] if active_plan else None)
