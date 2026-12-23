@@ -1,5 +1,5 @@
 import {useEffect, useState} from "react";
-import {Connection, ModelCatalog, ModelProfile, TaskConfig, modelLabel, longTaskBudget, defaultModelOutput, codingOutputProfile, validateModelOutputLimits} from "../lib/modelCatalog";
+import {Connection, ModelCatalog, ModelProfile, TaskConfig, modelLabel, longTaskBudget, defaultModelOutput, codingOutputProfile, validateModelOutputLimits, MIN_MODEL_CONTEXT, MAX_MODEL_CONTEXT, MODEL_CONTEXT_PRESETS, MAX_MODEL_OUTPUT, MODEL_OUTPUT_PRESETS} from "../lib/modelCatalog";
 import {ModelDiagnosticResult} from "./ModelDiagnosticResult";
 import {ModelCapabilitySummary} from './ModelCapabilitySummary';
 import {WorkflowSettings} from './WorkflowSettings';
@@ -99,11 +99,24 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
       {profile ? <div className="model-settings-grid">
         <label className="settings-field">Model ID<input aria-label="Profile model ID" value={profile.model_id} onChange={e => editProfile({model_id:e.target.value})} /></label>
         <label className="settings-field">Display name<input aria-label="Profile display name" value={profile.display_name} onChange={e => editProfile({display_name:e.target.value})} /></label>
-        <label className="settings-field">Context window<input aria-label="Profile context window" type="number" value={profile.context_window ?? ""} onChange={e => editProfile({context_window:e.target.value ? Number(e.target.value) : null})} /></label>
-        <label className="settings-field">单次输出 Token 上限<input aria-label="Profile output limit" type="number" min={64} max={32768}
+        <label className="settings-field">上下文容量（Context window）
+          <select aria-label="Profile context preset" value={profile.context_window == null ? "default" : MODEL_CONTEXT_PRESETS.some(v=>v===profile.context_window) ? String(profile.context_window) : "custom"} onChange={e=>{
+            const value=e.target.value;
+            if(value==="custom"){editProfile({context_window:profile.context_window!=null&&!MODEL_CONTEXT_PRESETS.some(v=>v===profile.context_window)?profile.context_window:32769});return;}
+            editProfile({context_window:value==="default"?null:Number(value)});
+          }}>
+            <option value="default">默认配置</option>
+            {MODEL_CONTEXT_PRESETS.map(v=><option key={v} value={v}>{v===1000000?"1M (1,000,000)":v===1048576?"1 Mi (1,048,576)":v/1024+"K ("+v.toLocaleString()+")"}</option>)}
+            <option value="custom">自定义</option>
+          </select>
+          <input aria-label="Profile context window" type="number" min={MIN_MODEL_CONTEXT} max={MAX_MODEL_CONTEXT} step={1} placeholder="默认配置" value={profile.context_window ?? ""} onChange={e => editProfile({context_window:e.target.value ? Number(e.target.value) : null})} />
+          <small>按当前模型独立保存；可直接输入 Token 数量。请勿超过服务端实际支持的容量。本地模型还受显存限制。</small>
+        </label>
+        <label className="settings-field">单次输出 Token 上限<input aria-label="Profile output limit" type="number" min={64} max={Math.min(MAX_MODEL_OUTPUT, (profile.context_window ?? (MAX_MODEL_OUTPUT+1))-1)} step={1} list="model-output-presets"
           placeholder={profileConnection?.provider_type === 'ollama' ? "自动（OpenCode 按上下文计算）" : undefined}
           value={profile.max_output_tokens ?? (profileConnection?.provider_type === 'ollama' ? "" : 1024)}
           onChange={e => editProfile({max_output_tokens:e.target.value ? Number(e.target.value) : profileConnection?.provider_type === 'ollama' ? null : 1024})} /></label>
+        <datalist id="model-output-presets">{MODEL_OUTPUT_PRESETS.filter(v=>profile.context_window==null||v<profile.context_window).map(v=><option key={v} value={v}/>)}</datalist>
         <small>这是单次响应的输出上限，与 Task 累计 Token 预算不同。过小可能截断工具参数或最终报告；请按模型实际能力配置。</small>
         {profileConnection?.provider_type === 'openai_compatible' ? <button onClick={() => editProfile(codingOutputProfile(profile))}>Use coding output limit</button> : null}
         <label className="settings-field">Temperature<input aria-label="Profile temperature" type="number" step="0.1" value={profile.temperature ?? ""} onChange={e => editProfile({temperature:e.target.value ? Number(e.target.value) : null})} /></label>
