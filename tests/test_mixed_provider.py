@@ -30,6 +30,31 @@ class OutputProfileTests(unittest.TestCase):
             validate_catalog(catalog)
 
 
+class ContextMigrationTests(unittest.TestCase):
+    def test_saved_catalog_preserves_explicit_limits_and_original_data(self):
+        from unittest.mock import Mock
+        connection = {"connection_id":"api","display_name":"API","provider_type":"openai_compatible",
+                      "base_url":"https://example.invalid/v1","credential_reference":"connection-api","enabled":True}
+        profiles = [
+            {"model_profile_id":"a","connection_id":"api","model_id":"a","display_name":"A","context_window":1000000,"max_output_tokens":65536},
+            {"model_profile_id":"b","connection_id":"api","model_id":"b","display_name":"B","context_window":1024,"max_output_tokens":1024},
+            {"model_profile_id":"c","connection_id":"api","model_id":"c","display_name":"C","context_window":1024}
+        ]
+        raw = json.dumps({"connections":[connection],"profiles":profiles})
+        store = Mock()
+        store.get_setting.return_value = raw
+        catalog = ModelCatalog(store, None)
+        loaded = catalog.load()
+        self.assertEqual(loaded["profiles"][0], validate_catalog({"connections":[connection],"profiles":[profiles[0]]})["profiles"][0])
+        self.assertEqual(loaded["profiles"][1]["max_output_tokens"],256)
+        self.assertEqual(loaded["profiles"][2]["max_output_tokens"],256)
+        self.assertEqual(loaded["connections"][0]["credential_reference"],"connection-api")
+        self.assertEqual(catalog.load(),loaded)
+        store.set_setting.assert_not_called()
+        with self.assertRaises(ValueError):
+            validate_catalog({"connections":[connection],"profiles":[profiles[1]]})
+
+
 class MixedProviderTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = legacy.TaskTests.asyncSetUp
     asyncTearDown = legacy.TaskTests.asyncTearDown
