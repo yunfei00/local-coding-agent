@@ -59,13 +59,16 @@ def validate_config(raw: dict | None = None) -> dict:
             raise ValueError("Invalid route or tool mode")
         if not isinstance(profile["model"], str) or len(profile["model"]) > 200:
             raise ValueError("Invalid model name")
-        for key, minimum, maximum in (("output_limit", 64, 32768), ("context_window", 1024, 1048576)):
+        for key, minimum, maximum in (("output_limit", 64, 131072), ("context_window", 1024, 1048576)):
             value = profile[key]
             if value is None and (key == "context_window" or profile["route"] == "local"
                                   or bool(profile.get("model_profile_id"))):
                 continue
             if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
                 raise ValueError(f"Invalid {key}")
+        if (profile["context_window"] is not None and profile["output_limit"] is not None
+                and profile["output_limit"] >= profile["context_window"]):
+            raise ValueError("Output limit must be smaller than context window")
         for key in ("input_price", "output_price"):
             value = profile[key]
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0):
