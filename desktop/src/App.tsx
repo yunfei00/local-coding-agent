@@ -329,6 +329,7 @@ function App() {
   const [followupNotice,setFollowupNotice]=useState<string | null>(null);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
+  const [contextCompaction,setContextCompaction]=useState<string|null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const refreshVision=(force=false)=>{
     const seq=++visionSequence.current;
@@ -627,9 +628,16 @@ function App() {
         streamSegments.current.set(event.turn_id,0);
         setRunningTurnId(event.turn_id);
         setContextUsage(null);
+        setContextCompaction(null);
         return;
       }
 
+      if(event.type === "context.compaction") {
+        const phase=event.payload?.phase;
+        if(phase==="started"||phase==="ended"||phase==="failed")setContextCompaction(phase);
+        if(phase==="ended")setContextUsage(null);
+        return;
+      }
       if (event.type === "context.updated") {
         const payload = event.payload;
         if (
@@ -1161,7 +1169,7 @@ function App() {
         : String(used);
     return usedLabel + " / " + windowLabel;
   }, [provider, contextUsage, selectedProfile, selectedModel]);
-  useEffect(() => { setContextUsage(null); }, [selectedModel, activeThread?.id]);
+  useEffect(() => { setContextUsage(null); setContextCompaction(null); }, [selectedModel, activeThread?.id]);
   const contextPercent = contextUsage && contextUsage.context_window_tokens > 0 ? Math.max(0, Math.min(100, contextUsage.estimated_input_tokens / contextUsage.context_window_tokens * 100)) : null;
   const selectedLabel = selectedModel==='auto' ? `自动选择 · ${unifiedRun?.model || '按任务能力匹配'}` : selectedProfile ? `${selectedProfile.connection_name || ""} / ${selectedProfile.display_name || selectedProfile.model_id || selectedProfile.name}` : selectedModel;
   const modelAvailable = selectedModel==='auto' ? Boolean(provider?.models.some(m=>m.enabled!==false)) : Boolean(selectedModel && selectedProfile && selectedProfile.enabled !== false);
@@ -2087,6 +2095,7 @@ function App() {
                     Context {contextLabel}{contextPercent!==null ? ` · ${contextUsage?.usage_source==='provider'?'实测':'估算'} ${Math.round(contextPercent)}%` : " · 待统计"}
                   </span>
                 ) : null}
+                {contextCompaction && <span role="status">{contextCompaction==='started'?'上下文压缩中…':contextCompaction==='ended'?'上下文已压缩':'上下文压缩失败'}</span>}
                 <span>@file adds one-turn context</span>
                 <span>Enter to send</span>
                 <span>Shift+Enter newline</span>
