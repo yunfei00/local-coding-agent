@@ -22,4 +22,13 @@ describe("shared local profiles",()=>{
   const profiles=[{connection_id:"lan",model_profile_id:"lan-model",model_id:"gemma4:31b",context_window:32768,max_output_tokens:8192}];
   expect(sharedLocalProfiles({connections,profiles})).toEqual([{id:"lan-model",label:"gemma4:31b",model:"gemma4:31b",port:11435,baseUrl:"http://192.168.1.20:11435",context:32768,maxOutput:8192}]);
  });
+
+ it("preserves 1M context and rejects invalid output limits",()=>{
+  const connections=[{connection_id:"lan",provider_type:"ollama",enabled:true,base_url:"http://192.168.1.20:11434"}];
+  const profile={connection_id:"lan",model_profile_id:"large",model_id:"qwen4:35b",context_window:1048576,max_output_tokens:131072};
+  expect(sharedLocalProfiles({connections,profiles:[profile]})[0]).toMatchObject({context:1048576,maxOutput:131072});
+  for(const patch of [{context_window:1048577},{max_output_tokens:131073},{max_output_tokens:63},{context_window:8192,max_output_tokens:8192}]){
+   expect(sharedLocalProfiles({connections,profiles:[{...profile,...patch}]})).toEqual([]);
+  }
+ });
 });
