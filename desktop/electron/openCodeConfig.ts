@@ -22,6 +22,17 @@ export type OpenCodeConfig = {
   media?:{image:{auto_resize:boolean;max_width:number;max_height:number;max_base64_bytes:number}};
 };
 
+// Use one effective limit pair for the engine and its request gateway.
+export function resolveOpenCodeModelLimits(profile: ModelProfile): {context:number;output:number} {
+  const context = profile.context_window ?? 32768;
+  const output = profile.max_output_tokens ?? Math.min(2048, Math.floor(context / 4));
+  if (!Number.isSafeInteger(context) || context < 1024 || context > 1048576)
+    throw new Error("Invalid OpenCode context window: " + profile.display_name);
+  if (!Number.isSafeInteger(output) || output < 64 || output > 131072 || output >= context)
+    throw new Error("Invalid OpenCode output limit: " + profile.display_name);
+  return {context, output};
+}
+
 export function buildOpenCodeConfig(options: {
   catalog: ModelCatalog;
   config: TaskConfig;
@@ -56,10 +67,7 @@ export function buildOpenCodeConfig(options: {
     provider.models[sanitizeModelKey(profile.model_id)] = {
       name: profile.display_name || profile.model_id,
       capabilities: { tools: profile.tool_mode !== "none" },
-      limit: {
-        ...(typeof profile.context_window === "number" ? { context: profile.context_window } : {}),
-        ...(typeof profile.max_output_tokens === "number" ? { output: profile.max_output_tokens } : {}),
-      },
+      limit: resolveOpenCodeModelLimits(profile),
     };
     providers[providerId] = provider;
   }
@@ -166,8 +174,7 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
     // Keep native size checks, while avoiding the pinned Windows Photon resize path.
     spec.media={image:{auto_resize:false,max_width:MAX_SIDE,max_height:MAX_SIDE,max_base64_bytes:Math.ceil(MAX_IMAGE_BYTES/3)*4}};
   }
-  const limits = provider.models[profile.model_id].limit ?? {};
-  const maxOutput = limits.output ?? 2048;
+  const {output:maxOutput} = resolveOpenCodeModelLimits(profile);
   const budget = config.budget ?? {};
   const online = connection.provider_type === "openai_compatible";
   // Migrated legacy profiles use this reference even when the original endpoint
