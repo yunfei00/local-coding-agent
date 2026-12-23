@@ -1,7 +1,19 @@
 import type {NativeMcpConfig} from "./openCodeMcpConfig";
 import {MAX_IMAGE_BYTES,MAX_SIDE} from "./visionInput";
+import {resolveLocalModelLimits} from "./sharedLocalProfiles";
 type Connection = { connection_id: string; display_name: string; provider_type: "ollama" | "openai_compatible"; base_url: string; credential_reference: string | null; enabled: boolean };
 type ModelProfile = { model_profile_id: string; connection_id: string; model_id: string; display_name: string; context_window?: number | null; max_output_tokens?: number | null; temperature?: number | null; tool_mode?: string; supports_vision?: boolean; ollama_thinking?:"auto"|"on"|"off" };
+export function modelRequestByteLimit(context:number,vision=false):number {
+  const textBytes=Math.max(2_000_000,context*12+1024*1024);
+  return Math.min(32*1024*1024,textBytes+(vision?18*1024*1024:0));
+}
+export function resolveOpenCodeModelLimits(profile:ModelProfile,local=false):{context:number;output:number}{
+  const context=profile.context_window??32768;
+  const output=local?resolveLocalModelLimits(profile.context_window,profile.max_output_tokens).maxOutput:(profile.max_output_tokens??Math.min(2048,Math.floor(context/4)));
+  if(!Number.isSafeInteger(context)||context<1024||context>1048576)throw new Error("Invalid OpenCode context window: "+profile.display_name);
+  if(!Number.isSafeInteger(output)||output<64||output>131072||output>=context)throw new Error("Invalid OpenCode output limit: "+profile.display_name);
+  return {context,output};
+}
 export type ModelCatalog = { connections: Connection[]; profiles: ModelProfile[] };
 type TaskConfig = { roles?: Record<string, { model_profile_id?: string | null }>; budget?: Record<string, number | null> };
 
@@ -21,23 +33,6 @@ export type OpenCodeConfig = {
   mcp?: NativeMcpConfig;
   media?:{image:{auto_resize:boolean;max_width:number;max_height:number;max_base64_bytes:number}};
 };
-
-// Use one effective limit pair for the engine and its request gateway.
-// Transport bytes are not tokens; allow JSON escaping and tool schemas.
-export function modelRequestByteLimit(context:number, vision=false):number {
-  const textBytes=Math.max(2_000_000,context*12+1024*1024);
-  return Math.min(32*1024*1024,textBytes+(vision?18*1024*1024:0));
-}
-
-export function resolveOpenCodeModelLimits(profile: ModelProfile): {context:number;output:number} {
-  const context = profile.context_window ?? 32768;
-  const output = profile.max_output_tokens ?? Math.min(2048, Math.floor(context / 4));
-  if (!Number.isSafeInteger(context) || context < 1024 || context > 1048576)
-    throw new Error("Invalid OpenCode context window: " + profile.display_name);
-  if (!Number.isSafeInteger(output) || output < 64 || output > 131072 || output >= context)
-    throw new Error("Invalid OpenCode output limit: " + profile.display_name);
-  return {context, output};
-}
 
 export function buildOpenCodeConfig(options: {
   catalog: ModelCatalog;
@@ -73,7 +68,7 @@ export function buildOpenCodeConfig(options: {
     provider.models[sanitizeModelKey(profile.model_id)] = {
       name: profile.display_name || profile.model_id,
       capabilities: { tools: profile.tool_mode !== "none" },
-      limit: resolveOpenCodeModelLimits(profile),
+      limit: resolveOpenCodeModelLimits(profile,connection.provider_type === "ollama"),
     };
     providers[providerId] = provider;
   }
@@ -143,7 +138,7 @@ export function buildDiagnosticOpenCodeConfig(): OpenCodeConfig {
     policies: [{ action: "provider.use", resource: "*", effect: "deny" }],
   };
 }
-import { startCompatibleGateway } from "./localModelGateway";
+import { startCompatibleGateway, type GatewayVision } from "./localModelGateway";
 
 
 export function selectOpenCodeProfile(catalog: ModelCatalog, selection: string | undefined, saved: unknown, config: TaskConfig): string {
@@ -166,7 +161,7 @@ export function selectOpenCodeProfile(catalog: ModelCatalog, selection: string |
 export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConfig, credentials: Record<string, string>,
   profileId: string, globalUsage: {api_calls?:number; reserved_tokens?:number} = {},
   reserveOnline?: (inputBytes:number,maxOutput:number)=>Promise<void>,
-  skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: {minImages:number;recoveryImages?:readonly string[]}, request?:typeof fetch,
+  skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: GatewayVision, request?:typeof fetch,
   analysis?:{reserve:(inputBytes:number,maxOutput:number)=>Promise<void>},
   execution?:{customBudget?:boolean;unlimitedOnline?:boolean;firstActivityMs?:number;idleActivityMs?:number;onContext?:(sample:import("./localModelGateway").ContextSample,context:number,output:number)=>void}) {
   const spec = buildOpenCodeConfig({catalog, config, credentials, selectedProfileId:profileId,skillDirectories,mcp});
@@ -180,7 +175,8 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
     // Keep native size checks, while avoiding the pinned Windows Photon resize path.
     spec.media={image:{auto_resize:false,max_width:MAX_SIDE,max_height:MAX_SIDE,max_base64_bytes:Math.ceil(MAX_IMAGE_BYTES/3)*4}};
   }
-  const {context,output:maxOutput} = resolveOpenCodeModelLimits(profile);
+  const limits = provider.models[profile.model_id].limit ?? {};
+  const maxOutput = limits.output ?? 2048;
   const budget = config.budget ?? {};
   const online = connection.provider_type === "openai_compatible";
   // Migrated legacy profiles use this reference even when the original endpoint
@@ -204,8 +200,8 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   const reasoningEffort=thinking==="on"?"high":thinking==="off"?"none":
     thinking===undefined&&!analysis&&connection.provider_type==="ollama"&&profile.model_id==="qwen3:4b"?"none":undefined;
   const gateway = await startCompatibleGateway(profile.model_id, {baseUrl:provider.settings.baseURL, apiKey:provider.settings.apiKey}, {
-    onContext:sample=>execution?.onContext?.(sample,context,maxOutput),
-    requests, reserveTokens, inputBytes:modelRequestByteLimit(context,!!vision), maxOutput, durationMs, vision, request,retryConnection:!online,
+    onContext:sample=>execution?.onContext?.(sample,limits.context??32768,maxOutput),
+    requests, reserveTokens, inputBytes:modelRequestByteLimit(limits.context??32768,!!vision), maxOutput, durationMs, vision, request,retryConnection:!online,
     ...(durationMs===null?{firstActivityMs:execution?.firstActivityMs??600_000,idleActivityMs:execution?.idleActivityMs??300_000}:
       {requestMs:Math.min((budget.request_seconds??120)*1000,durationMs)}),
     temperature: profile.temperature ?? undefined, allowTools: profile.tool_mode !== "none",

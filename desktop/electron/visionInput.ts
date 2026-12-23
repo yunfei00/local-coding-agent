@@ -15,6 +15,12 @@ export const MAX_SIDE = 8192;
 export const DEFAULT_IMAGE_PROMPT = "请识别这条消息所附图片中的内容，并说明可见细节。";
 export type ImageMime = "image/png" | "image/jpeg";
 export type VisionState = "supported" | "unsupported" | "unknown";
+// Explicit capability declarations are an opt-in for manual execution, not
+// a claim that the provider's synthetic recognition challenge passed.
+export async function resolveVisionInput(declared:boolean|undefined,detect:()=>Promise<VisionState>):Promise<VisionState>{
+  if(declared===true)return "supported";
+  try{return await detect();}catch{return "unknown";}
+}
 export type ImageMeta = { id: string; name: string; mime: ImageMime; size: number; width: number; height: number; sha256: string };
 export type ImagePromptFile = { uri: string; name: string };
 export type VisionSendMode = "allow" | "trusted" | "ask";

@@ -1,0 +1,43 @@
+.cu{--cu-line:color-mix(in srgb,currentColor 16%,transparent);--cu-tint:color-mix(in srgb,currentColor 5%,transparent);--cu-pick:color-mix(in srgb,#18a68c 14%,transparent);font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif;min-width:0;border:1px solid var(--cu-line);border-radius:15px;overflow:auto;max-height: min(55vh,580px);margin:4px 0 10px;grid-column:1/-1;text-align:left;overflow-wrap:anywhere}
+.cu *{box-sizing:border-box}
+.cu header,.cu footer,.cu-row,.cu-target{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cu header{padding:10px 14px;border-bottom:1px solid var(--cu-line);background:var(--cu-tint)}
+.cu .cu-grow{flex:1}
+.cu .cu-badge{background:var(--cu-pick);padding:2px 9px;border-radius:30px;font-size:12px}
+.cu .cu-content{padding:12px 15px;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.cu button,.cu select,.cu input:not([type=checkbox]){font:inherit;color:inherit;box-shadow:none;border:1px solid var(--cu-line);background:transparent;border-radius:8px;padding:5px 9px;min-height:30px;width:auto;max-width:100%}
+.cu select option{background:Canvas;color:CanvasText}
+.cu button{cursor:pointer}
+.cu button:hover:not(:disabled){background:var(--cu-tint)}
+.cu button:disabled{opacity:.45;cursor:default}
+.cu button.cu-primary{background:#087665;color:white;font-weight:600;padding:7px 16px}
+.cu button.cu-primary:hover:not(:disabled){background:#075f53}
+.cu button.cu-stop{border-color:#d35d5d80}
+.cu .cu-windows{max-height:165px;overflow:auto;border:1px solid var(--cu-line);border-radius:10px}
+.cu .cu-target{flex-wrap:nowrap;padding:3px 6px}
+.cu .cu-target[data-picked=true]{background:var(--cu-pick)}
+.cu .cu-target button{display:flex;gap:9px;flex:1;min-width:0;align-items:center;border:none;text-align:left}
+.cu .cu-target button span{border:1px solid var(--cu-line);width:20px;height:20px;border-radius:6px;text-align:center;flex:none}
+.cu .cu-target[data-picked=true] span{background:#087665;color:#fff}
+.cu .cu-target b{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:1;font-weight:500}
+.cu .cu-target input:not([type=checkbox]){width:28%}
+.cu .cu-target small{opacity:.6}
+.cu .cu-row label{display:flex;align-items:center;gap:5px;font:inherit}
+.cu .cu-row input[type=number]{width:80px}
+.cu p,.cu pre,.cu footer{font-size:12px;opacity:.84;margin:0}
+.cu pre{white-space:pre-wrap;max-height:140px;overflow:auto}
+.cu summary{cursor:pointer;font-weight:500}
+.cu details[open]>*{margin-top:6px}
+.cu .cu-live{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+.cu .cu-live>div{flex:1 1 180px;min-width:0}
+.cu .cu-live img{width:48%;max-height:245px;object-fit:contain;border-radius:9px;background:var(--cu-tint)}
+.cu .cu-live p{margin-top:4px}
+.cu footer{opacity:1}
+@media(max-width:720px){.cu .cu-live img{width:100%}.cu .cu-target small{display:none}}
+.cu header{position:sticky;top:0;z-index:1;background:var(--surface,Canvas)}
+.cu .cu-content>footer{position:sticky;bottom:0;background:var(--surface,Canvas);padding:8px 0;border-top:1px solid var(--cu-line)}
+.cu .cu-live pre{padding:8px;background:var(--cu-tint);border-radius:7px;margin:6px 0;font:inherit}
+.cu .cu-live button+button{margin-left:6px}
+.cu .cu-target button span{line-height:18px}
+.cu .cu-target button{color:inherit}
+.cu .cu-content>input[type=search]{width:100%}

@@ -290,7 +290,7 @@ assert(!approvalAllowed({tool:'run_command',arguments:{command,cwd:'C:/outside'}
         self.assertEqual(adjusted['profiles'][0]['model_id'],'qwen3.8-flash')
         self.assertEqual(adjusted['connections'],original['connections'])
         self.assertEqual(live.configure_run_output(original,'qwen',None)['profiles'][0]['max_output_tokens'],1024)
-        for value in (0,True,32769):
+        for value in (0,True,131073):
             with self.assertRaises(ValueError):
                 live.configure_run_output(original,'qwen',value)
 

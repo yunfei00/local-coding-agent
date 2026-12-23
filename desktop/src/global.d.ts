@@ -13,6 +13,11 @@ declare global {
 
   interface Window {
     localAgent: {
+      computerAvailable:boolean;
+      computerStart:(model:string,task:string)=>Promise<string>;
+      computerReply:(reply:Record<string,unknown>)=>Promise<boolean>;
+      computerStop:()=>Promise<void>;
+      computerProgress:(callback:(line:string)=>void)=>()=>void;
       platform: string;
       scheduler: (operation:string,payload?:Record<string,unknown>)=>Promise<Record<string,unknown>>;
       auditSkill:(name:string,scope?:string)=>Promise<{files:number;issues:{file:string;risk:string}[]}>;

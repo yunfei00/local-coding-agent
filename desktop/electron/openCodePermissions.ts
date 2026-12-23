@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 
 export type OpenCodePermissionMode = "read_only" | "workspace" | "full_access";
@@ -9,7 +9,7 @@ export function productionPermissions(mode: OpenCodePermissionMode, mcpActions: 
     ({ action, resource: "*", effect });
   const rules = [
     rule("*", "deny"),
-    rule("external_directory", "deny"),
+    rule("external_directory", mode === "full_access" ? "ask" : "deny"),
     rule("skill", "ask"),
     ...["read", "glob", "grep"].map(action => rule(action, "ask")),
   ];
@@ -27,12 +27,41 @@ function contains(root: string, candidate: string): boolean {
   return relative === "" || (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep));
 }
 
+const secretName = /^(?:\.git|\.ssh|\.env(?:\..*)?|\.npmrc|(?:provider|model|mcp)-secrets\.json|id_(?:rsa|ed25519))$/i;
+function hasSensitiveSegment(candidate:string):boolean {
+  return candidate.split(/[\\/]/).some(segment=>secretName.test(segment));
+}
+// Only concrete existing paths are accepted. The directory gate is separate
+// from read/edit; approving it does not grant permission to native edit.
+function safeExternalPath(project:string,resource:unknown,kind:"file"|"directory"):boolean {
+  if(typeof resource!=="string" || !resource || resource.length>2000 || /[\0*?]/.test(resource))return false;
+  if(resource.slice(path.parse(resource).root.length).includes(":"))return false;
+  try {
+    const candidate=path.resolve(project,resource);
+    if(hasSensitiveSegment(candidate))return false;
+    const canonical=realpathSync.native(candidate);
+    if(hasSensitiveSegment(canonical))return false;
+    const info=statSync(canonical);
+    return kind==="file"?info.isFile():info.isDirectory();
+  } catch{return false;}
+}
+
+export function isFullAccessReadResource(project:string,resource:unknown):boolean {
+  return isScopedResource(project,resource)||safeExternalPath(project,resource,"file");
+}
+
+export function isExternalDirectoryBoundary(project:string,resource:unknown):boolean {
+  if(typeof resource!=="string" || resource==="*")return false;
+  // V2 native directory requests normally end in /* (or \\* on Windows).
+  const directory=resource.replace(/([\\/])\*$/,"$1");
+  return path.isAbsolute(directory)&&safeExternalPath(project,directory,"directory");
+}
+
 export function isScopedResource(project: string, resource: unknown): boolean {
   if (typeof resource !== "string" || !resource || resource.length > 2000 || /[\0*?]/.test(resource)) return false;
   if (resource.slice(path.parse(resource).root.length).includes(":")) return false;
   let candidate = path.resolve(project, resource);
   if (!contains(project, candidate)) return false;
-  const secretName = /^(?:\.git|\.ssh|\.env(?:\..*)?|\.npmrc|(?:provider|model|mcp)-secrets\.json|id_(?:rsa|ed25519))$/i;
   if (path.relative(project, candidate).split(path.sep).some(segment => secretName.test(segment))) return false;
   try {
     const root = realpathSync.native(project);

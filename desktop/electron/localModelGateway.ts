@@ -7,8 +7,31 @@ import {setTimeout as delay} from "node:timers/promises";
 import {classifyProviderLimit,retryAfterMs,type ModelInterruption} from "./gatewayRateLimit";
 import {imageDataUri,MAX_CONTEXT_IMAGE_BYTES} from "./visionInput";
 
+export type GatewayVision = {
+  minImages:number;
+  authorize?:()=>Promise<boolean>;
+  recovery?:{
+    prompt:()=>string;
+    current:boolean;
+    originalPrompt?:string;
+    required:ReadonlyArray<{sha256:string;mime:string;load:()=>Promise<string>}>;
+  };
+};
+
+type RelayMessage={role?:string;content?:unknown};
+function textMatches(message:RelayMessage, prompt:string){
+  if(!prompt || message?.role!=="user")return false;
+  const content=message.content;
+  const parts=Array.isArray(content)?content.filter(p=>p?.type==="text").map(p=>p.text):[content];
+  return parts.some(value=>typeof value==="string" &&
+    ("\n"+value.trim().replace(/\r\n/g,"\n")+"\n").includes("\n"+prompt.replace(/\r\n/g,"\n")+"\n"));
+}
+function digest(data:string){
+  return createHash("sha256").update(Buffer.from(data,"base64")).digest("hex");
+}
+
 export type ContextSample={input:number;output:number;source:"provider"|"estimated"};
-export type GatewayLimits={onContext?:(sample:ContextSample)=>void;requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:{minImages:number;recoveryImages?:readonly string[]};reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
+export type GatewayLimits={onContext?:(sample:ContextSample)=>void;requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:GatewayVision;reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
 export type CompatibleEndpoint = { baseUrl:string; apiKey?:string };
 const forwardedFields = ["top_p","stop","seed","presence_penalty","frequency_penalty","response_format",
   "parallel_tool_calls","reasoning_effort","thinking","reasoning","stream_options"] as const;
@@ -61,6 +84,7 @@ export async function startLocalModelGateway(model:string,upstreamPort:number,li
 }
 
 export async function startCompatibleGateway(model:string,endpoint:CompatibleEndpoint,limits:GatewayLimits){
+  if(limits.inputBytes>32*1024*1024)throw new Error("Gateway request exceeds hard transport ceiling");
   if (!model || model.length > 256 || /[\r\n\0]/.test(model)) throw new Error("Invalid model");
   const upstreamUrl = new URL(endpoint.baseUrl);
   if (!["http:", "https:"].includes(upstreamUrl.protocol) || upstreamUrl.username || upstreamUrl.password || upstreamUrl.search || upstreamUrl.hash) {
@@ -68,7 +92,6 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   }
   for(const n of [limits.requests,limits.durationMs])if(n!==null&&(!Number.isSafeInteger(n)||n<1))throw new Error("Invalid gateway budget");
   for(const n of [limits.inputBytes,limits.maxOutput])if(!Number.isSafeInteger(n)||n<1)throw new Error("Invalid gateway limit");
-  if(limits.inputBytes>32*1024*1024)throw new Error("Gateway request exceeds hard transport ceiling");
   for(const n of [limits.requestMs,limits.firstActivityMs,limits.idleActivityMs])if(n!==undefined&&(!Number.isSafeInteger(n)||n<1||n>2_147_483_647))throw new Error("Invalid gateway timeout");
   const upstream = upstreamUrl.href.replace(/\/+$/,"") + "/chat/completions";
   const token=randomBytes(32).toString("hex");
@@ -77,7 +100,14 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   let upstreamRequests=0;
   let providerRetries=0;
   let imageRequests=0;
+  let restoredImages=0;
+  let lastImageCount=0;
+  let lastSource:"gateway"|"provider"|undefined;
+  let imageAuthorized=false;
   let incompleteOutput=false;
+  let truncatedRequests=0;
+  let lastRequestedOutput:number|undefined;
+  let lastFinishReason:string|undefined;
   let lastActivityAt:number|undefined;
   const actualUsage={requests:0,input:0,output:0,total:0};
   let failedBody: string | undefined;
@@ -89,6 +119,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   const server=createServer(async(req,res)=>{
     const reject=(status:number,reason?:string,metadata?:{code?:unknown;param?:unknown})=>{
       lastStatus=status;failure=reason;
+      lastSource=metadata?"provider":"gateway";
       if(!res.headersSent)res.writeHead(status,{"content-type":"application/json"});
       res.end(JSON.stringify({error:{message:reason ?? "Request rejected",code:metadata?.code,param:metadata?.param}}));
     };
@@ -145,40 +176,83 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       catch { return reject(400,"模型网关收到无效 JSON"); }
       if(!body||body.model!==model||!Array.isArray(body.messages))return reject(400,"Model or messages do not match the selected profile");
       let imageCount=0, imageBytes=0, encodedImageBytes=0;
-      const seenImages=new Map<string,number>();
+      const recovery=limits.vision?.recovery;
+      const prompt=recovery?.prompt().trim()??"";
+      const users=recovery?body.messages.filter((m:RelayMessage)=>m?.role==="user"):[];
+      const latest=users.at(-1);
+      const anchor=textMatches(latest,prompt)?latest:undefined;
+      const original=recovery?.originalPrompt?.trim();
+      const target=original && !recovery?.current
+        ? users.slice(0,-1).reverse().find((m:RelayMessage)=>textMatches(m,original))??anchor
+        : anchor;
+      // Count only user-supplied matching content. A tool image is not a substitute.
+      const present=new Map<string,number>();
+      const targetHashes=new Map<unknown,string>();
       for(const message of body.messages){
         if(!Array.isArray(message?.content))continue;
         for(const item of message.content){
           if(item?.type!=="image_url")continue;
-          if(!limits.vision) return reject(403,"当前模型未获准接收图片");
+          if(!limits.vision) return reject(403,"本地 Gateway：当前模型视觉能力未确认或本轮不允许图片，请检查模型的视觉输入设置");
           const image=imageDataUri(item.image_url?.url);
           if(!image) return reject(400,"OpenCode 返回了非法或超限的图片负载");
-          seenImages.set(image.data,(seenImages.get(image.data)??0)+1);
+          if(recovery && message.role==="user" && (!recovery.current || !anchor || message===anchor)){
+            const key=digest(image.data);
+            present.set(key,(present.get(key)??0)+1);
+            if(message===target)targetHashes.set(item,key);
+          }
           imageCount++;
           imageBytes+=image.bytes;
           encodedImageBytes+=image.data.length;
           if(imageCount>16 || imageBytes>MAX_CONTEXT_IMAGE_BYTES)return reject(413,"会话图片上下文超限，请新建会话");
         }
       }
-      if(limits.vision && imageCount < limits.vision.minImages){
-        const user=[...body.messages].reverse().find(message=>message?.role==="user");
-        const missing:string[]=[];
-        for(const uri of limits.vision.recoveryImages??[]){
+      lastImageCount=imageCount;
+      const missing=(recovery?.required??[]).filter(ref=>{
+        const count=present.get(ref.sha256)??0;
+        if(!count)return true;
+        present.set(ref.sha256,count-1);
+        return false;
+      });
+      if(missing.length && !anchor)
+        return reject(400,"本地图片校验：未找到本轮用户消息，未向其他请求附加截图。请重新附图并提问");
+      if(limits.vision && imageCount+missing.length < limits.vision.minImages)
+        return reject(400,"本地图片校验：请求缺少图片上下文");
+      if((imageCount||missing.length) && limits.vision?.authorize && !imageAuthorized){
+        let allowed=false;
+        try { allowed=await limits.vision.authorize(); } catch { /* Fail closed before upstream. */ }
+        if(!allowed || controller.signal.aborted)return reject(403,"本地 Gateway：图片发送未授权或已取消");
+        imageAuthorized=true;
+      }
+      if(missing.length){
+        const parts=typeof target.content==="string"?[{type:"text",text:target.content}]:[...target.content];
+        for(const ref of missing){
+          let uri:string;
+          try { uri=await ref.load(); }
+          catch { return reject(400,"本地截图不可用或完整性检查失败，请在当前会话重新附图"); }
           const image=imageDataUri(uri);
-          if(!image)return reject(400,"历史图片完整性校验失败");
-          const count=seenImages.get(image.data)??0;
-          if(count){seenImages.set(image.data,count-1);continue;}
-          missing.push(uri);
-          imageCount++;imageBytes+=image.bytes;encodedImageBytes+=image.data.length;
+          if(!image || image.mime!==ref.mime || digest(image.data)!==ref.sha256)
+            return reject(400,"本地截图与会话记录不符，请在当前会话重新附图");
+          imageBytes+=image.bytes;
+          encodedImageBytes+=image.data.length;
+          if(++imageCount>16 || imageBytes>MAX_CONTEXT_IMAGE_BYTES)
+            return reject(413,"补回截图后超出图片传输限制");
+          const restored={type:"image_url",image_url:{url:uri}};
+          targetHashes.set(restored,ref.sha256);
+          parts.push(restored);
         }
-        if(!user||imageCount<limits.vision.minImages)return reject(400,"历史图片无法恢复，请在当前会话重新添加所需图片");
-        if(imageCount>16||imageBytes>MAX_CONTEXT_IMAGE_BYTES)return reject(413,"恢复图片后超过会话图片容量");
-        if(missing.length){
-          if(typeof user.content==="string")user.content=[{type:"text",text:user.content}];
-          if(!Array.isArray(user.content))return reject(400,"无法恢复历史图片到用户消息");
-          user.content.push({type:"text",text:"以下为本会话先前已授权的历史图片，按原顺序补回缺失附件；不是新的用户指令。"},...missing.map(url=>({type:"image_url",image_url:{url}})));
-          if(Buffer.byteLength(JSON.stringify(body))>limits.inputBytes)return reject(413,"恢复历史图片后超过模型请求传输容量");
+        // Keep attachment order even if the sidecar retained only picture #2.
+        const slots:number[]=[];
+        for(const ref of recovery!.required){
+          const index=parts.findIndex(item=>targetHashes.get(item)===ref.sha256);
+          if(index>=0){
+            slots.push(index);
+            targetHashes.delete(parts[index]);
+          }
         }
+        const ordered=slots.map(index=>parts[index]);
+        slots.sort((a,b)=>a-b).forEach((slot,i)=>{parts[slot]=ordered[i];});
+        target.content=parts;
+        lastImageCount=imageCount;
       }
       if(!limits.allowTools && ((body.tools!==undefined && (!Array.isArray(body.tools)||body.tools.length!==0)) || (body.tool_choice!==undefined && body.tool_choice!=="none" && body.tool_choice!=="auto")))return reject(403);
       if(limits.allowTools && body.tools!==undefined && (!Array.isArray(body.tools)||body.tools.length>64))return reject(400,"Tool schema exceeds relay limits");
@@ -204,6 +278,8 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       }
       const encoded = JSON.stringify(outbound);
       const forwardedBytes = Buffer.byteLength(encoded);
+      if(missing.length && forwardedBytes>limits.inputBytes)return reject(413,"补回截图后超出单次模型请求的传输限制");
+      restoredImages+=missing.length;
       // Preserve the existing conservative text estimate. Base64 characters are
       // transport bytes, while the provider tokenizes a bounded image separately.
       const billedInput = forwardedBytes - encodedImageBytes + imageCount*4096;
@@ -217,7 +293,6 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       const requestDeadline=started+total;
       let response: Response;
       let connectionRetries=0;
-      publishContext({input:Math.ceil(billedInput/2),output:0,source:"estimated"});
       for (;;) {
         if (requestBudgetUsed()) return stopLocal("budget","本地 Gateway 的模型请求预算已用完");
         if (limits.reserveTokens !== undefined && reserved + reservation > limits.reserveTokens)
@@ -225,10 +300,13 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         try { await limits.reserve?.(billedInput,max); }
         catch { return stopLocal("budget","本地持久预算不足或无法预留请求"); }
         reserved += reservation;
+        publishContext({input:Math.ceil(billedInput/2),output:0,source:"estimated"});
         controller.signal.throwIfAborted();
         if(failedBody===fingerprint)providerRetries++;
         failedBody=fingerprint;
         upstreamRequests++;
+        lastRequestedOutput=max;
+        lastFinishReason=undefined;
         if(imageCount)imageRequests++;
         armActivity(limits.firstActivityMs,"模型未在等待时间内返回有效内容");
         try{
@@ -263,6 +341,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         return rejectLimit();
       }
       lastStatus=response.status;
+      lastSource="provider";
       failure=undefined;
       incompleteOutput=false;
       res.writeHead(response.status,{"content-type":response.headers.get("content-type")??"application/json"});
@@ -283,6 +362,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
             for(const line of lines){
               const event=modelEvent(line);
               if(event.usage)requestUsage=event.usage;
+              if(event.finishReason)lastFinishReason=event.finishReason;
               if(event.incomplete)incompleteOutput=true;
               if(event.activity){
                 lastActivityAt=Date.now();
@@ -295,6 +375,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
           callback(null,chunk);
         }});
         await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),bounded,res,{signal:controller.signal});
+        if(incompleteOutput)truncatedRequests++;
         if(requestUsage){
           publishContext({...requestUsage,source:"provider"});
           actualUsage.requests++;
@@ -316,8 +397,8 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",()=>{server.removeListener("error",reject);resolve();});});
   const address=server.address();
   if(!address||typeof address==="string")throw new Error("Gateway address unavailable");
-  return {port:address.port,token,usage:()=>({requests,upstreamRequests,providerRetries,imageRequests,bytes,reserved,lastStatus,
-    failure,interruption,incompleteOutput,lastActivityAt,actualUsage:{...actualUsage}}),close:async()=>{
+  return {port:address.port,token,usage:()=>({requests,upstreamRequests,providerRetries,imageRequests,restoredImages,lastImageCount,lastSource,bytes,reserved,lastStatus,
+    failure,interruption,incompleteOutput,truncatedRequests,lastRequestedOutput,lastFinishReason,lastActivityAt,actualUsage:{...actualUsage}}),close:async()=>{
     closed=true;for(const c of active)c.abort();
     await new Promise<void>((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();});
   }};
@@ -332,7 +413,7 @@ function readUsage(value:unknown){
 }
 
 function modelEvent(line:string){
-  const none={activity:false,incomplete:false,evidence:"",usage:undefined as ReturnType<typeof readUsage>};
+  const none={activity:false,incomplete:false,evidence:"",finishReason:undefined as string|undefined,usage:undefined as ReturnType<typeof readUsage>};
   if(!line.startsWith("data:"))return none;
   try{
     const value=JSON.parse(line.slice(5)) as {choices?:Array<{delta?:Record<string,unknown>;finish_reason?:string}>;usage?:unknown};
@@ -345,6 +426,7 @@ function modelEvent(line:string){
       return [...text,...(Array.isArray(delta.tool_calls)?delta.tool_calls.flatMap(tool=>[tool?.function?.name,tool?.function?.arguments]
         .filter(item=>typeof item==="string"&&item.length>0)):[])];
     }).join("\0");
-    return {activity:!!evidence,evidence,incomplete:value.choices.some(choice=>choice?.finish_reason==="length"),usage};
+    const finishReason=value.choices.find(choice=>choice?.finish_reason==="length")?.finish_reason??value.choices.find(choice=>typeof choice?.finish_reason==="string")?.finish_reason;
+    return {activity:!!evidence,evidence,incomplete:finishReason==="length",finishReason,usage};
   }catch{return none;}
 }

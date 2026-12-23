@@ -43,3 +43,19 @@ Windows 打包通过 `scripts/build/package-windows.ps1`。候选 CI 绑定 Git 
 运行 `node scripts/validation/scheduler-desktop.cjs --v240`、`node scripts/validation/opencode/vision-input.cjs --mock --processing` 和 `node scripts/validation/network-proxy.cjs` 验证 Windows 专项。打包验收可传入 `--exe=程序路径`。真实模型专项仅使用指定的 gemma4:31b，测试数据库独立于日常应用数据。
 
 [开发与架构](../development/v2.4.0-architecture.md) · [验收](../validation/v2.4.0-acceptance-report.md) · [使用与故障排查](../releases/v2.4.0.md)
+
+## 本地磁盘清理（Windows）
+
+在仓库根目录打开 PowerShell，关闭本项目、OpenCode 和测试/打包进程后运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\maintenance\cleanup.ps1
+```
+
+先列出保留项目、待删除目录和逻辑大小，只有输入大写 `CLEAN` 才删除；直接回车取消。只查看不删除时添加 `-PreviewOnly`。默认仅检查 `build/` 和 `validation-reports/` 的一级产物，按其中最新文件/目录修改时间保留各自最近三组（同名 JSON/LOG 作为一组），其他忽略产物列入清理预览；`-KeepLatest 5` 可调整保留组数。使用 `-IncludeRelease` 可额外检查历史 Setup/Portable EXE，按版本成组保留；默认不清理安装包。
+
+脚本保留 `build/opencode-runtime`、`build/agent-dist`、`build/opencode-p0`、源代码、Git 数据、依赖环境及指定环境变量指向的数据/运行路径，不扫描 AppData。跳过 Git 跟踪文件、未被忽略的产物、内嵌 Git 仓库/Worktree、重解析点/链接及含执行锁的目录。清理前再次核对清单，清理后显示实际可用空间变化。该工具不是通用磁盘清理工具；不会主动杀进程，不自动下载依赖。
+
+**注意：** 忽略的历史验收数据可能是唯一证据，Git 无法恢复。请检查预览并另行备份需要长期保存的证据。退出所有开发进程后再确认，不在清理过程中启动其他任务。脚本不会修改产品功能或正常用户数据库；若曾手工将真实用户数据放入未声明的测试目录，请先备份并将其移出清理范围。大小为逻辑大小，实际释放取决于文件系统。若遇到链接、旧 Worktree 或无法访问的目录，默认保留以便人工核查。
+
+专项测试：`uv run --locked python -m unittest tests.test_cleanup_artifacts`（或 `python -m unittest discover -s tests -p test_cleanup_artifacts.py`）。

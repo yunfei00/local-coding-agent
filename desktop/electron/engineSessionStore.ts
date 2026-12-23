@@ -15,7 +15,8 @@ export class EngineSessionStore {
       for(const item of value){
         if(!item || typeof item.threadId!=="string" || !item.threadId || ids.has(item.threadId) ||
           !["legacy","opencode"].includes(item.engine) || typeof item.sessionId!=="string" || !item.sessionId ||
-          typeof item.projectRoot!=="string" || !path.isAbsolute(item.projectRoot))throw new Error("Invalid engine binding");
+          typeof item.projectRoot!=="string" || !path.isAbsolute(item.projectRoot) ||
+          (item.visionBinding!==undefined && (typeof item.visionBinding!=="string" || !/^[a-f0-9]{64}$/.test(item.visionBinding))))throw new Error("Invalid engine binding");
         ids.add(item.threadId);
       }
       return value;

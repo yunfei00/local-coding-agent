@@ -113,7 +113,7 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
           <small>按当前模型独立保存；可直接输入 Token 数量。请勿超过服务端实际支持的容量。本地模型还受显存限制。</small>
         </label>
         <label className="settings-field">单次输出 Token 上限<input aria-label="Profile output limit" type="number" min={64} max={Math.min(MAX_MODEL_OUTPUT, (profile.context_window ?? (MAX_MODEL_OUTPUT+1))-1)} step={1} list="model-output-presets"
-          placeholder={profileConnection?.provider_type === 'ollama' ? "使用 Ollama 默认值" : undefined}
+          placeholder={profileConnection?.provider_type === 'ollama' ? "自动（OpenCode 按上下文计算）" : undefined}
           value={profile.max_output_tokens ?? (profileConnection?.provider_type === 'ollama' ? "" : 1024)}
           onChange={e => editProfile({max_output_tokens:e.target.value ? Number(e.target.value) : profileConnection?.provider_type === 'ollama' ? null : 1024})} /></label>
         <datalist id="model-output-presets">{MODEL_OUTPUT_PRESETS.filter(v=>profile.context_window==null||v<profile.context_window).map(v=><option key={v} value={v}/>)}</datalist>
@@ -127,7 +127,7 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
           <small>仅在确认模型支持 Ollama 的 reasoning_effort 参数后设置开启或关闭。自动使用提供商默认行为。</small>
         </label>}
         <label className="settings-field">Tool compatibility<select value={profile.tool_mode ?? "auto"} onChange={e => editProfile({tool_mode:e.target.value})}><option value="auto">Auto</option><option value="native">Native tools</option><option value="json">JSON compatibility</option></select></label>
-        <label className="settings-field"><span>Vision image input</span><input aria-label="Profile supports vision" type="checkbox" checked={profile.supports_vision ?? false} onChange={e => editProfile({supports_vision:e.target.checked})} /><small>仅为支持图像的模型启用。截图默认保存在本机；每次授权发送截图时，在线模型服务可能收到图像。</small></label>
+        <label className="settings-field"><span>Vision image input</span><input aria-label="Profile supports vision" type="checkbox" checked={profile.supports_vision ?? false} onChange={e => editProfile({supports_vision:e.target.checked})} /><small>仅为支持图像的模型启用。勾选后，手动 OpenCode 执行将允许模型接收图片（不代表视觉测试已通过），仍遵守图片发送策略。在线模型服务可能收到图像。</small></label>
         {(["input_price", "output_price"] as const).map(k => <label className="settings-field" key={k}>{k} per million tokens<input aria-label={"Profile " + k} type="number" step="0.01" value={profile.pricing?.[k] ?? ""} onChange={e => editProfile({pricing:{...profile.pricing, [k]:e.target.value ? Number(e.target.value) : undefined}})} /></label>)}
         <button onClick={() => {if (bound(profileId)) {setError("Rebind all roles using this model before deletion."); return;} setCatalog({...catalog, profiles:catalog.profiles.filter(p => p.model_profile_id !== profileId)}); setProfileId("");}}>Delete model profile</button>
       </div> : null}

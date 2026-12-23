@@ -1,3 +1,4 @@
+import {ComputerPanel,type PanelEvent} from "./components/ComputerPanel";
 import {ChatImageTile, IMAGE_PROMPT, type DraftImage, type HistoryImage, type VisionStatus} from "./components/ChatImages";
 import {ProjectDiffDialog} from "./components/ProjectDiffDialog";
 import {ProjectSearchDialog} from "./components/ProjectSearchDialog";
@@ -351,6 +352,13 @@ function App() {
   const conversationRef = useRef<HTMLElement | null>(null);
   const autoFollowRef = useRef(true);
   const navigationInitializedRef = useRef(localStorage.getItem("lca-expanded-projects") !== null);
+  const [computerPacket,setComputerPacket]=useState<PanelEvent>();
+  const [computerMode,setComputerMode]=useState(false);
+  const [computerBusy,setComputerBusy]=useState(false);
+  const [computerStatus,setComputerStatus]=useState("");
+  const [computerFrame,setComputerFrame]=useState("");
+  const [computerLog,setComputerLog]=useState<string[]>([]);
+  const computerOwner=useRef<string|null>(null);
   const sendingRef = useRef(false);
   const followupRetryRef=useRef<{owner:string;prompt:string;id:string}|undefined>(undefined);
   const streamSegments=useRef(new Map<string,number>());
@@ -1501,8 +1509,58 @@ function App() {
       name:file.name||"clipboard.png",bytes:new Uint8Array(await file.arrayBuffer()),
     }))),current);
   });
+  useEffect(()=>{
+    if(computerOwner.current!==null && computerOwner.current!==inputOwner){
+      computerOwner.current=null;
+      setComputerPacket(undefined);setComputerMode(false);
+      setComputerFrame("");
+      setComputerLog([]);
+      setComputerStatus("");
+      if(computerBusy) void window.localAgent.computerStop();
+    }
+  },[inputOwner,computerBusy]);
+
+  const startComputer=async()=>{
+    if(computerBusy || sendingRef.current || runningTurnId || conversationTasks.active || !input.trim())return;
+    computerOwner.current=inputOwner;
+    setComputerFrame("");
+    setComputerLog([]);
+    setComputerPacket(undefined);
+    setComputerBusy(true);
+    setComputerStatus("正在读取当前模型配置…");
+    const unsubscribe=window.localAgent.computerProgress(line=>{
+      if(computerOwner.current!==inputOwner)return;
+      if(line.startsWith("@panel:")){
+        const packet=JSON.parse(line.slice(7)) as PanelEvent;
+        setComputerPacket(packet);
+        if(packet.event==="select")setComputerFrame("");
+        return;
+      }
+      if(line.startsWith("data:image/jpeg;base64,")){
+        setComputerFrame(line);
+        return;
+      }
+      setComputerStatus(line);
+      setComputerLog(entries=>[...entries.slice(-99),line]);
+    });
+    try {
+      const result=await window.localAgent.computerStart(selectedModel,input.trim());
+      if(computerOwner.current===inputOwner)setComputerStatus(result);
+    } catch(error) {
+      if(computerOwner.current===inputOwner)setComputerStatus(String(error));
+    } finally {
+      unsubscribe();
+      setComputerPacket(old=>old?.event==="report"?old:undefined);
+      setComputerBusy(false);
+    }
+  };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if(computerBusy)return;
+    if(computerMode){
+      if(draftImages.length || !modelAvailable || scheduleDraftBusy || skillDraftBusy || status.state!=="ready")return;
+      await startComputer();return;
+    }
     const attached=draftImages;
     const original=input.trim();
     const prompt = original || (attached.length ? IMAGE_PROMPT : "");
@@ -2000,6 +2058,13 @@ function App() {
           </div> : null}
           {uiError ? <div className="error-banner">{uiError}</div> : null}
           {followupNotice?<div className="composer-hints" role="status">{followupNotice}</div>:null}
+          {computerStatus && computerOwner.current===inputOwner && <ComputerPanel
+            packet={computerPacket} status={computerStatus} frame={computerFrame} log={computerLog}
+            busy={computerBusy} onClear={()=>{setComputerStatus("");setComputerFrame("");setComputerLog([]);setComputerPacket(undefined);}}
+            onSent={token=>{
+              setComputerPacket(old=>old&&old.event!=="report"&&old.token===token?undefined:old);
+              setComputerStatus("正在处理…");
+            }}/>}
           {draftImages.length>0?<section className="composer-images" aria-label="待发送图片">
             <div className="chat-image-list">{draftImages.map((image,index)=><ChatImageTile key={index} image={image}
               onRemove={()=>replaceImages(draftImages.filter((_item,itemIndex)=>itemIndex!==index))}/>)}</div>
@@ -2013,7 +2078,7 @@ function App() {
             value={input}
             onPaste={event=>{
               const images=Array.from(event.clipboardData.files).filter(file=>file.type.startsWith("image/") || /\.(?:png|jpg|jpeg|webp|bmp)$/i.test(file.name));
-              if(images.length){event.preventDefault();void addImageFiles(images);}
+              if(images.length){event.preventDefault();if(!computerMode)void addImageFiles(images);}
             }}
             onChange={(event) => {setInput(event.target.value); inputDrafts.current.set(inputOwner, event.target.value);}}
             onKeyDown={(event) => {
@@ -2028,8 +2093,8 @@ function App() {
                 event.currentTarget.form?.requestSubmit();
               }
             }}
-            disabled={!workspace}
-            placeholder={
+            disabled={!workspace||computerBusy}
+            placeholder={computerMode?"描述电脑操作目标，例如：在记事本中输入测试记录并核对…":
               !workspace
                 ? "Open a project first."
                 : !provider?.online
@@ -2041,7 +2106,12 @@ function App() {
           />
           <div className="composer-row">
             <div className="model-controls">
-              <button type="button" disabled={!workspace||status.state!=="ready"} onClick={()=>void addImages(window.localAgent.selectChatImages)}>添加图片</button>
+              {window.localAgent.computerAvailable && <button type="button" aria-pressed={computerMode}
+                style={computerMode?{background:"#087665",color:"#fff"}:undefined}
+                title="切换电脑操作模式，输入目标后按回车"
+                disabled={computerBusy||!!draftImages.length||!!runningTurnId||!!conversationTasks.active||skillDraftBusy||scheduleDraftBusy}
+                onClick={()=>setComputerMode(value=>!value)}>{computerMode?"✓ 电脑操作":"电脑操作"}</button>}
+              <button type="button" disabled={computerMode||!workspace||status.state!=="ready"} onClick={()=>void addImages(window.localAgent.selectChatImages)}>添加图片</button>
               {visionState==="supported" ? <span className="composer-hints">支持图片识别</span> :
                 <button type="button" onClick={()=>{refreshVision(true); if(visionState==="unknown" && selectedModel) setSettingsOpen(true);}}
                   disabled={!selectedModel || status.state!=="ready"}>检测图片能力</button>}
@@ -2120,13 +2190,13 @@ function App() {
                 className="send-button"
                 disabled={
                   !workspace ||
-                  (!input.trim() && !draftImages.length) ||
+                  computerBusy || (!input.trim() && !draftImages.length) ||
                   (draftImages.length>0 && visionState!=="supported") ||
                   status.state !== "ready" ||
-                  (!providerReady && !isScheduleIntent(input.trim())) || scheduleDraftBusy
+                  (computerMode ? !modelAvailable : !providerReady && !isScheduleIntent(input.trim())) || scheduleDraftBusy
                 }
               >
-                {scheduleDraftBusy?"生成任务草稿…":"Send"}
+                {computerMode?(computerBusy?"操作中…":"选择窗口"):scheduleDraftBusy?"生成任务草稿…":"Send"}
               </button>
             )}
           </div>

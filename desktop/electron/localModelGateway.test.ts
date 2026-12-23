@@ -1,8 +1,65 @@
 import {describe,it,expect} from "vitest";
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {createServer} from "node:http";
 import {startCompatibleGateway,startLocalModelGateway} from "./localModelGateway";
 describe("local model gateway",()=>{
+  it("authorizes tool-origin images on demand even with zero initial attachments",async()=>{
+    const received:unknown[]=[];
+    let approvals=0, allow=false;
+    const gateway=await startCompatibleGateway("glm-5.3-flash",{baseUrl:"http://127.0.0.1:1/v1"},{
+      requests:null,inputBytes:4096,maxOutput:128,durationMs:5000,allowTools:true,
+      vision:{minImages:0,authorize:async()=>{approvals++;return allow;}},
+      request:async(_url,init)=>{received.push(JSON.parse(String(init?.body)));return new Response("{}");}
+    });
+    const call=async(messages:unknown[])=>{
+      const response=await fetch("http://127.0.0.1:"+gateway.port+"/v1/chat/completions",{
+        method:"POST",headers:{authorization:"Bearer "+gateway.token},
+        body:JSON.stringify({model:"glm-5.3-flash",messages})
+      }); await response.text(); return response.status;
+    };
+    const text={role:"user",content:"read file"};
+    const toolImage={role:"tool",tool_call_id:"read1",content:[{type:"image_url",image_url:{url:"data:image/png;base64,AAAA"}}]};
+    try{
+      expect(await call([text])).toBe(200);
+      expect(approvals).toBe(0);
+      expect(await call([text,toolImage])).toBe(403);
+      expect(received).toHaveLength(1);
+      allow=true;
+      expect(await call([text,toolImage])).toBe(200);
+      expect(await call([text,toolImage])).toBe(200);
+      expect(approvals).toBe(2);
+      expect(received).toHaveLength(3);
+      expect(received[2]).toMatchObject({messages:[text,toolImage]});
+    }finally{await gateway.close();}
+  });
+  it("records effective output limits and upstream truncations without replaying requests",async()=>{
+    const caps:number[]=[];
+    const gateway=await startCompatibleGateway("gemma4:31b",{baseUrl:"http://127.0.0.1:1/v1"},{
+      requests:null,inputBytes:4096,maxOutput:8192,durationMs:5000,
+      request:async(_url,init)=>{
+        const body=JSON.parse(String(init?.body));
+        caps.push(body.max_tokens);
+        const reason=caps.length===1?"length":"stop";
+        return new Response("data: "+JSON.stringify({choices:[{delta:{content:"fixture"},finish_reason:reason}]})+"\n\ndata: [DONE]\n\n",
+          {headers:{"content-type":"text/event-stream"}});
+      }
+    });
+    const call=async(max_tokens:number)=>{
+      const response=await fetch("http://127.0.0.1:"+gateway.port+"/v1/chat/completions",{
+        method:"POST",headers:{authorization:"Bearer "+gateway.token},
+        body:JSON.stringify({model:"gemma4:31b",messages:[{role:"user",content:"fixture"}],stream:true,max_tokens})
+      });
+      expect(response.status).toBe(200);
+      await response.text();
+    };
+    try{
+      await call(16384);
+      await expect.poll(()=>gateway.usage()).toMatchObject({lastRequestedOutput:8192,lastFinishReason:"length",truncatedRequests:1,incompleteOutput:true});
+      await call(4096);
+      await expect.poll(()=>gateway.usage()).toMatchObject({lastRequestedOutput:4096,lastFinishReason:"stop",truncatedRequests:1,incompleteOutput:false});
+      expect(caps).toEqual([8192,4096]);
+    }finally{await gateway.close();}
+  });
   it("authenticates, restricts model and tools, and enforces request budget",async()=>{
     let forwarded=0;
     const upstream=createServer(async(req,res)=>{
@@ -167,6 +224,7 @@ describe("local model gateway",()=>{
         headers:{authorization:"Bearer "+gateway.token},body:JSON.stringify({model:"kimi-k3.1-pro",messages:[message],
           max_tokens:500,reasoning_effort:"none",thinking:{type:"disabled"},top_p:0.1,stream:true,tool_choice:"auto"})});
       expect(response.status).toBe(400);
+      expect(gateway.usage().lastSource).toBe("provider");
       const report=await response.text();
       expect(report).toContain("code=invalid_parameter");
       expect(report).toContain("param=reasoning_content");
@@ -178,5 +236,99 @@ describe("local model gateway",()=>{
       await gateway.close();
       await new Promise<void>(resolve=>{upstream.close(()=>resolve());upstream.closeAllConnections();});
     }
+  });
+});
+
+describe("bound visual turns after native context compaction",()=>{
+  const uri="data:image/png;base64,AQID";
+  const other="data:image/png;base64,BAUG";
+  const picture=(url:string)=>({type:"image_url",image_url:{url}});
+  const prompt="这张截图包含哪些内容？";
+  const question={role:"user",content:prompt};
+  const meta=(url:string)=>({mime:"image/png",sha256:createHash("sha256")
+    .update(Buffer.from(url.split(",")[1],"base64")).digest("hex"),load:async()=>url});
+  async function setup(current=false,required=[meta(uri)],authorized=true,inputBytes=4096){
+    const calls:unknown[]=[];
+    const model="qwen4:35b-a3b";
+    const gateway=await startCompatibleGateway(model,{baseUrl:"http://127.0.0.1:1/v1"},{
+      requests:null,durationMs:5000,inputBytes,maxOutput:128,allowTools:true,
+      vision:{minImages:required.length,authorize:async()=>authorized,recovery:{prompt:()=>prompt,current,originalPrompt:"网页截图",required}},
+      request:async(_url,init)=>{calls.push(JSON.parse(String(init?.body)));return new Response("{}");}
+    });
+    async function call(messages:unknown[]){
+      const response=await fetch("http://127.0.0.1:"+gateway.port+"/v1/chat/completions",{
+        method:"POST",headers:{authorization:"Bearer "+gateway.token},body:JSON.stringify({model,messages})
+      });
+      await response.text();return response.status;
+    }
+    return {gateway,call,calls};
+  }
+  it("restores a dropped follow-up screenshot without changing SSH or tool messages",async()=>{
+    const {call,gateway,calls}=await setup();
+    const before={role:"assistant",content:"SSH connected /project"};
+    const tool={role:"tool",tool_call_id:"1",content:[picture(other)]};
+    try{
+      expect(await call([before,question,tool])).toBe(200);
+      expect(calls[0]).toMatchObject({messages:[before,{role:"user",content:[{type:"text",text:prompt},picture(uri)]},tool]});
+      expect(gateway.usage()).toMatchObject({restoredImages:1,lastImageCount:2,upstreamRequests:1});
+    }finally{await gateway.close();}
+  });
+  it("does not append a duplicate on intact follow-ups",async()=>{
+    const {call,gateway,calls}=await setup(false,[{...meta(uri),load:async()=>{throw Error("unexpected read");}}]);
+    const messages=[{role:"user",content:[picture(uri)]},question];
+    try{
+      expect(await call(messages)).toBe(200);
+      expect(calls[0]).toMatchObject({messages});
+      expect(gateway.usage().restoredImages).toBe(0);
+    }finally{await gateway.close();}
+  });
+  it("restores the current image even if an older user image remains",async()=>{
+    const {call,gateway,calls}=await setup(true);
+    const old={role:"user",content:[picture(other)]};
+    try{
+      expect(await call([old,{role:"user",content:[{type:"text",text:prompt}]}])).toBe(200);
+      expect(calls[0]).toMatchObject({messages:[old,{role:"user",content:[{type:"text",text:prompt},picture(uri)]}]});
+    }finally{await gateway.close();}
+  });
+  it("keeps the original order when only the second attachment survived",async()=>{
+    const {call,gateway,calls}=await setup(false,[meta(uri),meta(other)]);
+    const caption={type:"text",text:"网页截图"};
+    try{
+      expect(await call([{role:"user",content:[caption,picture(other)]},question])).toBe(200);
+      expect(calls[0]).toMatchObject({messages:[{role:"user",content:[caption,picture(uri),picture(other)]},question]});
+      expect(gateway.usage().restoredImages).toBe(1);
+    }finally{await gateway.close();}
+  });
+  it("never injects into unrelated requests, or reads after denied approval",async()=>{
+    let reads=0;
+    const ref={...meta(uri),load:async()=>{reads++;return uri;}};
+    for(const allowed of [false,true]){
+      const {call,gateway,calls}=await setup(false,[ref],allowed);
+      try{
+        expect(await call([{role:"system",content:prompt},question,{role:"user",content:"different"}])).toBe(400);
+        if(!allowed)expect(await call([question])).toBe(403);
+        expect(reads).toBe(0);
+        expect(calls).toHaveLength(0);
+        expect(gateway.usage().lastSource).toBe("gateway");
+      }finally{await gateway.close();}
+    }
+  });
+  it("rejects missing or modified images without disclosure",async()=>{
+    for(const load of [async()=>other,async()=>{throw Error("private-path");}]){
+      const {call,gateway,calls}=await setup(false,[{...meta(uri),load}]);
+      try{
+        expect(await call([question])).toBe(400);
+        expect(calls).toHaveLength(0);
+        expect(JSON.stringify(gateway.usage())).not.toContain("private-path");
+      }finally{await gateway.close();}
+    }
+  });
+  it("rechecks request size after restoring image data",async()=>{
+    const big="data:image/png;base64,"+"AAAA".repeat(300);
+    const {call,gateway,calls}=await setup(false,[meta(big)],true,512);
+    try{
+      expect(await call([question])).toBe(413);
+      expect(calls).toHaveLength(0);
+    }finally{await gateway.close();}
   });
 });
