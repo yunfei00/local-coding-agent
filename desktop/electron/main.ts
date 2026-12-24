@@ -2988,11 +2988,12 @@ ipcMain.handle("agent:task-request", async (_event, threadId: string, operation:
     } catch(error) {
       if(prepareLease){
         if(preparedTask){
+          const preparedTaskId=preparedTask.id;
           // Startup rejected before transfer. Only release after Python has
           // acknowledged that no Task execution/verification is pending.
           try{
             await finishOwnedExecution([],async()=>{
-              const result=await sendRequest("task.external.finish","task.loaded",{task_id:preparedTask.id,outcome:"failed"},{threadId});
+              const result=await sendRequest("task.external.finish","task.loaded",{task_id:preparedTaskId,outcome:"failed"},{threadId});
               const state=result.payload?.task as {status?:string;cleanup_error?:unknown}|undefined;
               if(state?.status!=="paused"||state.cleanup_error)throw new OwnedCleanupError(["Task preparation"]);
             },prepareLease);
