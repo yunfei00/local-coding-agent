@@ -144,6 +144,22 @@ class WindowsJob:
         user.EnumWindows(visit,0)
         return requested
 
+    def active_process_count(self) -> int:
+        """Kernel Job accounting also sees children born after a PID snapshot."""
+        if not self.handle:
+            raise OSError("Job identity unavailable")
+        class Accounting(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_int64) for name in
+                        ("total_user", "total_kernel", "period_user", "period_kernel")] + [
+                        (name, wintypes.DWORD) for name in
+                        ("page_faults", "total_processes", "active_processes", "terminated_processes")]
+        value = Accounting()
+        self.kernel.QueryInformationJobObject.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        if not self.kernel.QueryInformationJobObject(self.handle, 1, ctypes.byref(value), ctypes.sizeof(value), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return value.active_processes
+
     def terminate_and_wait_sync(self, timeout=30) -> None:
         """Wait for the owned process handles, not merely a queued kill signal.
 
@@ -219,18 +235,19 @@ class WindowsJob:
                         direct_errors[str(pid)]=ctypes.get_last_error()
             graceful.update(direct_termination_requests=direct_requests,
                             direct_termination_errors=direct_errors)
-            # All subsequent waits use retained process handles. Release the
-            # kill-on-close Job now as well: keeping it until after confirmation
-            # leaves the fallback kill action behind the very wait it protects.
-            self.close()
+            # Retain the Job until its kernel active count is zero, in addition
+            # to checking the handles from the earlier snapshot. A child could
+            # have appeared between enumeration and termination.
             deadline = time.monotonic()+timeout
             while True:
                 states = [kernel.WaitForSingleObject(handle,0) for _,handle in handles]
                 if any(state not in (0,258) for state in states):
                     raise ctypes.WinError(ctypes.get_last_error())
-                if 258 not in states:
-                    self.last_cleanup={**graceful,'confirmed_exit':True,'owned_process_count':len(handles),
+                active = self.active_process_count()
+                if 258 not in states and active == 0:
+                    self.last_cleanup={**graceful,'confirmed_exit':True,'active_processes':0,'owned_process_count':len(handles),
                                        'elapsed_seconds':round(time.monotonic()-started,3),'timeout_seconds':timeout}
+                    self.close()
                     break
                 if time.monotonic() >= deadline:
                     pending = [pid for (pid,_),state in zip(handles,states) if state==258]
@@ -239,7 +256,7 @@ class WindowsJob:
                         if state==258:
                             code=wintypes.DWORD()
                             exit_codes[str(pid)]=code.value if kernel.GetExitCodeProcess(handle,ctypes.byref(code)) else None
-                    self.last_cleanup={**graceful,'confirmed_exit':False,'owned_process_count':len(handles),
+                    self.last_cleanup={**graceful,'confirmed_exit':False,'active_processes':active,'owned_process_count':len(handles),
                                        'elapsed_seconds':round(time.monotonic()-started,3),'timeout_seconds':timeout,
                                        'pending_owned_pids':pending[:16],'pending_exit_codes':exit_codes}
                     raise TimeoutError(f'Owned process tree did not finish terminating before cleanup deadline; pending owned PIDs={pending[:16]}')

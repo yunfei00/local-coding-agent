@@ -7,6 +7,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { compareVersions } from "./updateCheck";
+import {OwnedCleanupError} from "./ownedEngineLifecycle";
 
 const upstream = "https://github.com/anomalyco/opencode";
 const latestRelease = "https://api.github.com/repos/anomalyco/opencode/releases/latest";
@@ -126,6 +127,10 @@ export class OpenCodeUpdateManager {
       await writeFile(next,JSON.stringify({version:offer.version,sha256}),{flag:"wx"});
       await rename(next,this.pointer);
       return this.current();
+    } catch(error) {
+      // Retain the compatibility workspace/receipt when process ownership is unknown.
+      if(error instanceof OwnedCleanupError)stage=undefined;
+      throw error;
     } finally {
       if (stage) await rm(stage,{recursive:true,force:true}).catch(()=>{});
       this.busy = false;

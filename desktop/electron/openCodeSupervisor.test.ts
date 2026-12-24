@@ -24,3 +24,29 @@ describe("diagnostic transport gate",()=>{
     }finally{fetchSpy.mockRestore();}
   });
 });
+
+describe("owned native host cleanup",()=>{
+  it("retains a stopped host identity until a matching empty Job receipt exists",async()=>{
+    const {mkdtemp,writeFile,rm}=await import("node:fs/promises");
+    const {tmpdir}=await import("node:os");
+    const path=await import("node:path");
+    const folder=await mkdtemp(path.join(tmpdir(),"lca-owner-test-"));
+    try{
+      const supervisor=new OpenCodeSupervisor();
+      const fake={pid:1234,exitCode:0,signalCode:null};
+      const state=supervisor as unknown as {child?:typeof fake;hostProof?:{file:string;token:string};hostClosed:boolean};
+      const receipt=path.join(folder,"receipt.json");
+      state.child=fake;state.hostProof={file:receipt,token:"fixture"};state.hostClosed=true;
+      for(const proof of [undefined,{token:"fixture",host_pid:1234,state:"unknown",confirmed_exit:false},
+        {token:"wrong",host_pid:1234,state:"clean",confirmed_exit:true,active_processes:0}]){
+        if(proof)await writeFile(receipt,JSON.stringify(proof));
+        await expect(supervisor.stop()).rejects.toThrow("OpenCode Job receipt");
+        expect(state.child).toBe(fake);
+      }
+      await writeFile(receipt,JSON.stringify({token:"fixture",host_pid:1234,state:"clean",confirmed_exit:true,active_processes:0}));
+      await expect(Promise.all([supervisor.stop(),supervisor.stop()])).resolves.toEqual([undefined,undefined]);
+      expect(state.child).toBeUndefined();
+      await expect(supervisor.stop()).resolves.toBeUndefined();
+    }finally{await rm(folder,{recursive:true,force:true});}
+  });
+});

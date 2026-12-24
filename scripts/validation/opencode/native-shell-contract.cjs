@@ -20,7 +20,8 @@ function inspectAsk(data, expected) {
     cwdExact: typeof cwd === "string" && path.resolve(cwd) === path.resolve(expected.cwd),
     sessionExact: data.sessionID === expected.session,
     operationIdentity: typeof identity === "string" && identity.length > 0,
-    requestIdentity: typeof (data.requestID ?? data.id) === "string",
+    requestIdentity: typeof (data.requestID ?? data.requestId ?? data.id) === "string",
+    operationId:typeof identity === "string" ? identity : undefined,
     fields: Object.keys(data), metadataFields: Object.keys(metadata), inputFields: Object.keys(input)
   };
 }
@@ -110,6 +111,7 @@ async function main() {
       assert(requestId,"permission request identity");
       assert(["shell","bash"].includes(evidence.action),"unexpected native action");
       assert(!report.checks.some(c=>c.requestId===requestId),"duplicate native permission identity");
+      if(evidence.operationId)assert(!report.checks.some(c=>c.operationId===evidence.operationId),"duplicate tool operation identity");
       const once=promptIndex===1;
       await api(route+"/permission/"+encodeURIComponent(requestId)+"/reply","POST",{decision:once?"once":"reject"});
       await pending;

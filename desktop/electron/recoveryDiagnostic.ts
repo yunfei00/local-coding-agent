@@ -1,4 +1,5 @@
 import {acquireEngineLease} from "./engineLease";
+import {finishOwnedExecution} from "./ownedEngineLifecycle";
 import {resolveRecoveryStorage} from "./recoveryStorage";
 import {inspectOriginalSession} from "./openCodeRecovery";
 import {OpenCodeSupervisor} from "./openCodeSupervisor";
@@ -14,7 +15,6 @@ export async function diagnoseHistorySession(input:{binary:string;userData:strin
   return await inspectOriginalSession(supervisor,entry.sessionId);
  }finally{
   // Retain the lease if process cleanup cannot be confirmed.
-  await supervisor.stop();
-  await release();
+  await finishOwnedExecution([["OpenCode process tree",()=>supervisor.stop()]],undefined,release);
  }
 }

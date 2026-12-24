@@ -2,6 +2,8 @@ import { imageDataUri, MAX_IMAGES, MAX_TURN_IMAGE_BYTES } from "./visionInput";
 import {buildLocalModelConfig, type LocalModelProfile} from "./openCodeModelConfig";
 import { spawn, ChildProcess } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import {confirmedHostExit, OwnedCleanupError} from "./ownedEngineLifecycle";
 import { readFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 
@@ -18,6 +20,9 @@ export type OpenCodeSupervisorOptions = {
 };
 export class OpenCodeSupervisor {
   private child?: ChildProcess;
+  private hostProof?: {file:string;token:string};
+  private hostClosed = false;
+  private cleanup?: Promise<void>;
   private origin?: string;
   private password?: string;
   private localChat = false;
@@ -57,12 +62,28 @@ export class OpenCodeSupervisor {
         OPENCODE_PASSWORD:password, OPENCODE_DISABLE_MODELS_FETCH:"1", OPENCODE_DISABLE_PROJECT_CONFIG:"1",
         OPENCODE_DISABLE_CLAUDE_CODE:"1", OPENCODE_CONFIG_CONTENT:configContent});
       const serveCwd = options.cwd ?? isolatedRoot;
-      const child = spawn(binary,["serve","--hostname","127.0.0.1","--port","0"],{cwd:serveCwd,env,windowsHide:true,stdio:["ignore","pipe","pipe"]});
-      this.child = child;
+      const root=path.resolve(__dirname,"../..");
+      const packaged=process.resourcesPath && path.join(process.resourcesPath,"agent","lca-agent.exe");
+      const executable=process.env.LCA_AGENT_EXECUTABLE || (packaged && existsSync(packaged) ? packaged : undefined);
+      const python=process.env.LCA_PYTHON || path.join(root,".venv","Scripts","python.exe");
+      const ownerToken=randomBytes(16).toString("hex");
+      const receipts=path.join(isolatedRoot,"owned-processes");
+      await mkdir(receipts,{recursive:true});
+      const receipt=path.join(receipts,ownerToken+".json");
+      const hostArgs=executable?["--opencode-host"]:["-m","agent.tools.opencode_host"];
+      hostArgs.push("--binary",binary,"--cwd",serveCwd,"--receipt",receipt,"--token",ownerToken);
+      // The helper must assign the suspended native process to its Job before
+      // resuming it. EOF is a liveness signal, not proof of an empty Job.
+      const child=spawn(executable||python,hostArgs,{cwd:executable?path.dirname(executable):root,
+        env:{...env,PYTHONUTF8:"1",PYTHONUNBUFFERED:"1"},windowsHide:true,stdio:["pipe","pipe","pipe"]});
+      this.child=child;
+      this.hostProof={file:receipt,token:ownerToken};
+      this.hostClosed=false;
+      child.stdin?.on("error",()=>{/* The owner may already be exiting. Receipt still required. */});
       child.stderr?.resume();
       child.on("error",()=>{this.origin=undefined;});
       child.once("close",(code,signal)=>{if(this.child===child){
-        this.lastExit=signal??String(code??"unknown");this.child=undefined;this.origin=undefined;this.password=undefined;
+        this.lastExit=signal??String(code??"unknown");this.hostClosed=true;this.origin=undefined;this.password=undefined;
       }});
       const origin = await new Promise<string>((resolve,reject)=>{
         let buffer="";
@@ -81,7 +102,7 @@ export class OpenCodeSupervisor {
         }
         child.once("error",onError);child.once("close",onExit);child.stdout?.on("data",onData);
       });
-      if(this.child!==child) throw new Error("Sidecar exited");
+      if(this.child!==child || this.hostClosed) throw new Error("Sidecar exited");
       this.origin=origin;
       const unauth=await fetch(origin+"/api/info",{redirect:"error",signal:AbortSignal.timeout(8000)});
       await unauth.body?.cancel();
@@ -216,17 +237,34 @@ export class OpenCodeSupervisor {
   }
   isRunning():boolean{ return !!this.child && !!this.origin && !!this.password && !this.stopping; }
   async stop():Promise<void>{
+    if(this.cleanup)return this.cleanup;
     this.origin=undefined;this.password=undefined;this.localChat=false;this.fixtureTools=false;
     const child=this.child;
-    if(!child || this.stopping)return;
+    const proof=this.hostProof;
+    if(!child)return;
     this.stopping=true;
-    try {
-      if(child.pid && child.exitCode===null && child.signalCode===null){
-        const killer=spawn(path.join(process.env.SystemRoot || "C:\\Windows","System32","taskkill.exe"),["/PID",String(child.pid),"/T","/F"],{windowsHide:true,stdio:"ignore"});
-        await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>{killer.kill();reject(new Error("Sidecar cleanup timeout"));},8000);killer.once("error",e=>{clearTimeout(timer);reject(e);});killer.once("close",code=>{clearTimeout(timer);if(code===0 || child.exitCode!==null || child.signalCode!==null)resolve();else reject(new Error("Sidecar cleanup failed"));});});
+    const cleanup=async()=>{
+      if(!this.hostClosed){
+        child.stdin?.end();
+        await new Promise<void>((resolve,reject)=>{
+          const timer=setTimeout(()=>{child.removeListener("close",done);reject(new OwnedCleanupError(["OpenCode host timeout"],proof?[proof.file]:[]));},45000);
+          function done(){clearTimeout(timer);resolve();}
+          child.once("close",done);
+          if(this.hostClosed){child.removeListener("close",done);done();}
+        });
       }
-      if(this.child===child) await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>{child.removeListener("close",done);reject(new Error("Sidecar close timeout"));},5000);function done(){clearTimeout(timer);resolve();}child.once("close",done);});
-    } finally {this.stopping=false;}
+      // No PID after a completed spawn error is the only no-process case.
+      if(child.pid!==undefined){
+        let receipt:unknown;
+        try{receipt=proof&&JSON.parse(await readFile(proof.file,"utf8"));}catch{/* missing/invalid proof */}
+        if(!proof||!confirmedHostExit(receipt,proof.token,child.pid))
+          throw new OwnedCleanupError(["OpenCode Job receipt"],proof?[proof.file]:[]);
+      }
+      this.child=undefined;
+      this.hostProof=undefined;
+    };
+    this.cleanup=cleanup().finally(()=>{this.stopping=false;this.cleanup=undefined;});
+    return this.cleanup;
   }
 }
 

@@ -22,6 +22,8 @@ async def prepare_task(service, ws, project, thread_id, payload):
         task = runtime.get(task_id)
         if task["thread_id"] != thread_id or Path(task["source"]).resolve() != project.workspace.root:
             raise ValueError("Task belongs to another workspace")
+        if task.get("cleanup_error"):
+            raise ValueError("Owned process cleanup is unconfirmed; inspect diagnostics before recovery")
         if payload.get("confirm_workspace") is not True:
             raise ValueError("Confirm workspace recovery before continuing")
         if task["status"] not in {"pending", "paused", "failed", "cancelled", "awaiting_approval", "completed"}:
@@ -170,6 +172,8 @@ async def finish_task(service, ws, project, thread_id, payload):
     if task["thread_id"] != thread_id or task.get("engine") != "opencode" or task["status"] != "executing":
         raise ValueError("OpenCode task execution state does not match")
     outcome = payload.get("outcome")
+    if outcome == "cleanup_failed":
+        return _cleanup_failed(runtime, task_id, "native")
     if outcome != "succeeded":
         status = "cancelled" if outcome == "cancelled" else "paused"
         reason = payload.get("interruption_reason")
@@ -182,11 +186,12 @@ async def finish_task(service, ws, project, thread_id, payload):
     service.external_verifications[task_id] = (running, None)
     owner = new_id("opencode_verify")
     view = None
+    completion = None
     try:
         view = await managed_workspace(service, task, project)
         changed = acceptance_changes(view.workspace.root, task.get("acceptance_baseline", {}))
         if changed:
-            return runtime.transition(task_id, "paused", "现有验收契约已修改，等待审阅")
+            raise _AcceptanceChanged
 
         async def execute(name, arguments, **options):
             return await service.server._authorize_tool(
@@ -223,19 +228,44 @@ async def finish_task(service, ws, project, thread_id, payload):
         report = {"passed": passed, "tests": results, "diff": redact_text(diff.stdout, exact_secrets=service.server._exact_secrets()),
                   "workspace_fingerprint": snapshot, "gui_verification": ("PASS" if gui_result["ok"] else "FAIL") if gui_result else "NOT RUN",
                   "review": "独立验收通过，等待审阅 Diff" if passed else "独立验收未通过"}
-        return runtime.transition(task_id, "awaiting_approval" if passed else "paused", report["review"],
-                                  verification=results, report=report)
+        completion = ("awaiting_approval" if passed else "paused", report["review"],
+                      {"verification":results, "report":report})
+    except _AcceptanceChanged:
+        completion = ("paused", "现有验收契约已修改，等待审阅", {})
     except asyncio.CancelledError:
         _, status = service.external_verifications[task_id]
-        return runtime.transition(task_id, status or "paused", "独立验收已停止，工作区保留")
+        completion = (status or "paused", "独立验收已停止，工作区保留", {})
     except (ValueError, OSError, TimeoutError):
-        runtime.transition(task_id, "paused", "独立验收无法完成")
-        raise
+        completion = ("paused", "独立验收无法完成", {})
     finally:
+        failures = []
         try:
             if view:
-                await view.tools.desktop.close_owner(owner)
-                await view.tools.processes.close_owner(owner)
+                for resource, close in (("desktop", view.tools.desktop.close_owner),
+                                        ("processes", view.tools.processes.close_owner)):
+                    try:
+                        await close(owner)
+                    except (Exception, asyncio.CancelledError):
+                        failures.append(resource)
+            if failures:
+                completion = None
+                _cleanup_failed(runtime, task_id, "verification:" + ",".join(failures))
         finally:
             service.external_verifications.pop(task_id, None)
             service.server.approvals.finish_turn(owner)
+    if failures:
+        return runtime.get(task_id)
+    if completion is None:
+        raise RuntimeError("Verification did not produce a completion result")
+    status, reason, updates = completion
+    return runtime.transition(task_id, status, reason, **updates)
+
+
+class _AcceptanceChanged(Exception):
+    pass
+
+
+def _cleanup_failed(runtime, task_id, stage):
+    error = {"code":"PROCESS_CLEANUP_FAILED", "stage":stage}
+    return runtime.transition(task_id, "paused", "无法确认进程清理，保留工作区与所有权；请检查诊断",
+                              cleanup_error=error, last_error=error)

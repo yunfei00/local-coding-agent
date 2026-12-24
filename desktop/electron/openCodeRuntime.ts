@@ -9,6 +9,7 @@ import { EngineEventBridge, type EventSource } from "./engineEventBridge";
 import { EngineSessionStore } from "./engineSessionStore";
 import { buildOpenCodeConfig } from "./openCodeConfig";
 import { OpenCodeSupervisor } from "./openCodeSupervisor";
+import {OwnedCleanupError} from "./ownedEngineLifecycle";
 import { productionPermissions, type OpenCodePermissionMode } from "./openCodePermissions";
 import type {RuntimeVersion} from "./openCodeUpdateManager";
 
@@ -98,6 +99,9 @@ export class OpenCodeRuntime implements EventSource {
       path.join(app.getPath("userData"), namespace, project);
     if(temporary) this.temporaryRoot=root;
     this.binaryPath = binary;
+    // Retain startup ownership even if readiness/authentication fails.
+    this.root = root;
+    this.cwd = cwd;
     await this.supervisor.start(binary, root, {
       configContent,
       allowPrompt: true,
@@ -124,8 +128,11 @@ export class OpenCodeRuntime implements EventSource {
           await rm(this.temporaryRoot,{recursive:true,force:true,maxRetries:2,retryDelay:100});
           this.temporaryRoot=undefined;
         }
+        this.root = undefined; this.cwd = undefined; this.configHash = undefined; this.store = undefined;
+      } catch(error) {
+        throw error instanceof OwnedCleanupError?error:new OwnedCleanupError(["OpenCode runtime"]);
       }
-      finally { this.root = undefined; this.cwd = undefined; this.configHash = undefined; this.store = undefined; this.stopping = undefined; }
+      finally { this.stopping = undefined; }
     })();
     return this.stopping;
   }

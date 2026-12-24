@@ -474,8 +474,10 @@ class ProcessManager:
                     await self.stop(ident, owner=owner, reason="scope_finished")
                     results.append(s.result().data)
                 except Exception as exc:
+                    # Retain the failed session and its owner. Repeated cleanup
+                    # must not turn an unknown process tree into an empty scope.
                     errors.append(f'{s.id}: {s.error or type(exc).__name__}')
-                finally:
+                else:
                     self.sessions.pop(ident, None)
         if errors:
             raise ToolError("PROCESS_CLEANUP_FAILED", "Process cleanup failed; inspect process logs: " + ", ".join(errors))

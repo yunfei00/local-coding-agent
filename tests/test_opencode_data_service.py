@@ -168,6 +168,39 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("value = 2", finished["report"]["diff"])
         self.assertEqual((self.repo / "value.py").read_text(encoding="utf-8"), "value = 1\n")
 
+    async def test_verifier_cleanup_failure_never_enters_review_or_allows_resume(self):
+        from agent.tools.processes import ProcessManager
+        from agent.tools.base import ToolError
+        task = (await self.request("task.external.prepare", goal="Fix test",
+                                   config={"verification_commands":["python -m unittest discover -v"]}))["payload"]["task"]
+        workspace = Path(task["workspace"])
+        (workspace / "value.py").write_text("value = 2\n", encoding="utf-8")
+        original = ProcessManager.close_owner
+        observed = []
+        async def fail_after_cleanup(manager, owner):
+            await original(manager, owner)
+            if owner.startswith("opencode_verify"):
+                observed.append(self.server.tasks.runtime.get(task["id"])["status"])
+                raise ToolError("PROCESS_CLEANUP_FAILED", "injected confirmation failure")
+        with patch.object(ProcessManager, "close_owner", fail_after_cleanup):
+            await self.request("task.external.finish", task_id=task["id"], outcome="succeeded")
+        self.assertEqual(observed, ["verifying"])
+        current = self.server.tasks.runtime.get(task["id"])
+        self.assertNotEqual(current["status"], "awaiting_approval")
+        self.assertEqual(current["cleanup_error"]["code"], "PROCESS_CLEANUP_FAILED")
+        response = await self.request("task.external.prepare", task_id=task["id"], confirm_workspace=True)
+        self.assertNotIn("task", response["payload"])
+
+    async def test_native_cleanup_failure_blocks_verification_and_resume(self):
+        task = (await self.request("task.external.prepare", goal="Fix test",
+                                   config={"verification_commands":["python -m unittest discover -v"]}))["payload"]["task"]
+        result = await self.request("task.external.finish", task_id=task["id"], outcome="cleanup_failed")
+        current = self.server.tasks.runtime.get(task["id"])
+        self.assertEqual(current["status"], "paused")
+        self.assertEqual(current["cleanup_error"]["code"], "PROCESS_CLEANUP_FAILED")
+        self.assertFalse(current["verification"])
+        self.assertNotIn("task", (await self.request("task.external.prepare", task_id=task["id"], confirm_workspace=True))["payload"])
+
     async def test_partial_open_code_task_preserves_worktree_without_claiming_verification(self):
         opened = await self.request("task.external.prepare", goal="Create calculator",
                                     config={"verification_commands": ["python -m unittest discover -v"]})
