@@ -89,3 +89,54 @@ validation-reports/windows-p0/YYYYMMDD-HHMMSS-随机标识/
 Linux 上只验证了 runner/报告逻辑、合成检查和可移植回归，真正 Windows 原生合同、Job、Electron 桌面执行结果由上述 Windows 验收给出。
 
 原生合同源码核查及备选架构：[OpenCode v2.2.6 审批合同](opencode-native-permission-contract-v2.2.6.md)。
+
+## 独立离线依赖准备与验证（推荐解决公司网络超时）
+
+新工作流不依赖公司电脑的 npm 用户缓存。联网环境可以是 Windows x64 或 Linux（需要 Python 3.11+、Node 22.12+ 含 npm；Linux 准备阶段不运行 Windows 原生程序）。使用同一分支/相同 package-lock.json 与 package.json：
+
+```powershell
+# 在可访问公开 npm registry 与 GitHub Release 的环境准备；输出路径必须不存在
+python scripts/validation/node_offline_bundle.py prepare --output lca-node-win-x64.zip
+# 仅在联网环境确实需要且已配置合法网络代理时，可另加 --dependency-proxy
+# 如果已有官方 Electron ZIP，可另加 --electron-zip C:\transfer\electron-v38.8.6-win32-x64.zip（依然校验 SHA256）
+```
+
+准备程序只下载公开锁定 tarball 与官方 Electron Windows x64 ZIP，验证 tarball SHA512
+与 lock 中 SRI，并从已验证的 Electron tarball 中读取官方 ZIP SHA256。Windows
+x64 兼容依赖全部收集，含匹配的 optional 平台包；不复制其他平台包、node_modules、用户
+.npmrc、用户缓存索引、公司日志、配置或凭据。然后从新目录、新缓存，实际导入并执行
+`npm ci --offline --ignore-scripts --fetch-retries=0 --os=win32 --cpu=x64 --include=optional`，
+确认完整锁定版本和 Electron ZIP。只有完整验证后才写输出 ZIP，摘要状态 PREPARED；失败不会输出 PREPARED 或 PASS。
+Linux 的结果仅证明依赖包准备和跨目标离线安装，不能代替 Windows 原生运行结果。
+
+通过公司允许的方式把 **准备生成的 ZIP** 拷贝到 Windows 验收机（无须把公司内网缓存或日志反向上传）。在相同版本独立 clone 中可先单独执行，不启动 OpenCode、模型或 Python 依赖安装：
+
+```powershell
+python scripts/validation/node_offline_bundle.py validate --bundle C:\transfer\lca-node-win-x64.zip
+```
+
+然后运行原 P0 联合验收，指定同一 ZIP：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\validation\windows-p0-validation.ps1 -NodeDependencyBundle C:\transfer\lca-node-win-x64.zip
+```
+
+- `-NodeDependencyBundle` 自动走离线 Node 装载，不再叠加 `-NpmCachePath`、
+  `-ElectronZip` 或 `-DependencyProxy`。旧模式仍可用；新 ZIP 方式为严格离线方案。
+- ZIP 的清单只含目标平台、package.json/package-lock.json 的 SHA256、归档数量及
+  Electron 版本/哈希。导入严格校验预期条目、重复/越界/符号链接、全部 SRI 和官方 ZIP SHA256；
+  npm 使用自身 `npm cache add --offline` 导入新缓存，真实 `npm ci --offline` 无任何网络回退。
+  单纯 npm --offline 无法控制第三方安装脚本直接下载，因此这里禁止自动安装脚本，并明确执行
+  当前锁版本已审计的等价本地步骤：Electron 从官方 ZIP 安装，electron-winstaller 复制锁定的
+  7z vendor 文件，esbuild 用指定 Windows x64 包和 CLI（不运行可能直接下载的 install.js）。
+  校验每个目标平台依赖的安装版本（包括匹配 optional 包），Windows 实测 esbuild 二进制版本、
+  transformSync 和 Rollup native load；若出现新安装脚本或未审计版本，一律阻断而非跳过依赖。
+  这并非对第三方包代码进行 OS 出站网络沙箱或恶意代码安全保证。
+- 如果出现缺包、版本或哈希不一致、缓存不完整、native 加载失败，立即 FAIL；不降级联网。
+  独立入口仅表示 Node 依赖通过（不证明 Setup/Portable、Electron 完整回归或任何 P0 原生审批）。
+- 本模式仅对 Node 依赖保证离线安装路径；P0 一键验收中的 uv Python 下载、OpenCode 原生程序
+  下载仍按原规则，Setup/Portable 的签名/packager 下载资源另行准备与真机验证。不能宣称整套
+  P0 或安装包已离线通过。
+- 独立工具终端 `NODE_OFFLINE_SUMMARY` 行及联合验收 `P0_REDACTED_SUMMARY` 中
+  `node_dependencies` 包含状态、锁定/归档/离线 ci/native smoke 校验布尔值和包数量、
+  失败种类。只需反馈脱敏摘要，不外发任何公司原始日志、缓存、账号或路径。

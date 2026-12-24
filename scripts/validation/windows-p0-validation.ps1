@@ -4,6 +4,7 @@ param(
     [switch]$NodeOffline,
     [string]$NpmCachePath,
     [string]$ElectronZip,
+    [string]$NodeDependencyBundle,
     [switch]$DependencyProxy
 )
 $ErrorActionPreference = 'Stop'
@@ -16,6 +17,7 @@ $runnerArgs = @()
 if ($NodeOffline) { $runnerArgs += '--node-offline' }
 if ($NpmCachePath) { $runnerArgs += @('--npm-cache', $NpmCachePath) }
 if ($ElectronZip) { $runnerArgs += @('--electron-zip', $ElectronZip) }
+if ($NodeDependencyBundle) { $runnerArgs += @('--node-dependency-bundle', $NodeDependencyBundle) }
 if ($DependencyProxy) { $runnerArgs += '--dependency-proxy' }
 if (Get-Command py.exe -ErrorAction SilentlyContinue) {
     & py.exe -3 $runner @runnerArgs

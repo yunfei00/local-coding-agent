@@ -47,7 +47,7 @@ TS_TESTS = [
 ]
 PY_S1 = ["test_shell_gate", "test_permissions", "test_m2_permissions", "test_v10_permissions"]
 PY_S2 = ["test_opencode_data_service", "test_m2_processes", "test_engine_lease",
-         "test_scheduler", "test_scheduled_program", "test_windows_p0_validation", "test_windows_process_identity"]
+         "test_scheduler", "test_scheduled_program", "test_windows_p0_validation", "test_windows_process_identity", "test_node_offline_bundle"]
 EXPECTED_SKIP = {"test_m2_processes.ProcessTests.test_sigterm_ignoring_descendant_is_killed_after_root_exit"}
 MAX_LOG = 2_000_000
 
@@ -178,7 +178,7 @@ def public_summary(report):
     cleanup=contract.get("cleanup",{})
     return {"commit":report.get("commit"),"overall":report.get("overall"),
         "steps":{k:v["status"] for k,v in rows.items()},
-        "node_dependencies":{k:rows["node_deps"].get(k) for k in ("mode","failure_kind","lock_validated","electron_version")},
+        "node_dependencies":{k:rows["node_deps"].get(k) for k in ("mode","failure_kind","lock_validated","electron_version","bundle_verified","offline_ci_verified","native_dependency_smoke","locked_packages")},
         "s0":{"result":contract.get("result","NOT_RUN"),"api_version_verified":contract.get("apiVersionVerified"),
               "asks":asks,"cleanup":{k:cleanup.get(k) for k in ("confirmed","identityVerified","launcherMatches",
                     "hostDiffersFromLauncher","launcherClosed","chainLength","activeProcesses","jobState")}},
@@ -212,7 +212,7 @@ def overall(steps):
 
 class Validation:
     def __init__(self, options=None):
-        self.options=options or argparse.Namespace(node_offline=False,npm_cache=None,electron_zip=None,dependency_proxy=False)
+        self.options=options or argparse.Namespace(node_offline=False,npm_cache=None,electron_zip=None,dependency_proxy=False,node_dependency_bundle=None)
         self.output=ROOT/"validation-reports"/"windows-p0"/(dt.datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+uuid.uuid4().hex[:8])
         self.output.mkdir(parents=True)
         self.logs=self.output/"logs"
@@ -425,11 +425,54 @@ class Validation:
         if self.report["steps"][name]["status"]!="NOT_RUN":
             self.cases(name,data.get("cases",[]) if isinstance(data,dict) else [])
 
+    def install_node_bundle(self, opts):
+        row=self.report["steps"]["node_deps"]
+        row.update(mode="offline-bundle",lock_validated=False,bundle_verified=False,
+                   offline_ci_verified=False,native_dependency_smoke=False)
+        if opts.npm_cache or opts.electron_zip or opts.dependency_proxy:
+            self.mark("node_deps","FAIL",failure_kind="dependency_input_or_integrity",
+                      error="Bundle mode cannot be combined with npm cache, Electron ZIP or proxy options")
+            return False
+        bundle=opts.node_dependency_bundle.resolve()
+        self.replacements.append((str(bundle),"<offline-bundle>"))
+        def summary():
+            log=self.logs/"node_deps.log"
+            rows=[line.removeprefix("NODE_OFFLINE_SUMMARY ") for line in log.read_text(encoding="utf-8").splitlines()
+                  if line.startswith("NODE_OFFLINE_SUMMARY ")]
+            return json.loads(rows[-1]) if len(rows)==1 else {}
+        def verify_installed():
+            data=summary()
+            actual=check_electron(self.checkout/"desktop")
+            fields=("lock_validated","bundle_verified","offline_ci_verified","native_dependency_smoke")
+            if (data.get("status")!="PASS" or any(data.get(k) is not True for k in fields)
+                    or data.get("electron_version")!=actual or not isinstance(data.get("locked_packages"),int)
+                    or data["locked_packages"] <= 0):
+                raise RuntimeError("Missing/invalid dependency bundle acceptance evidence")
+            return {k:data[k] for k in (*fields,"electron_version","locked_packages")}
+        cmd=[sys.executable,str(self.checkout/"scripts/validation/node_offline_bundle.py"),"install",
+             "--bundle",str(bundle),"--desktop",str(self.checkout/"desktop"),
+             "--work",str(self.sandbox/"offline-node-import"),"--node",self.node,"--npm-cli",self.npm[1]]
+        if self.command("node_deps",cmd,1200,postcheck=verify_installed):
+            return True
+        try:
+            kind=summary().get("failure_kind")
+            if kind in {"cache_miss","dependency_input_or_integrity","lock_invalid","environment",
+                        "unreviewed_lifecycle","install_or_cleanup","cleanup_unconfirmed"}:
+                row["failure_kind"]=kind
+        except (OSError,ValueError):
+            pass
+        if not row.get("failure_kind"):
+            row["failure_kind"]="install_or_cleanup"
+        self.save()
+        return False
+
     def install_node(self):
         if self.uncertain:
             self.mark("node_deps","NOT_RUN",error="Previous validation process cleanup unconfirmed")
             return False
         opts=self.options
+        if getattr(opts,"node_dependency_bundle",None):
+            return self.install_node_bundle(opts)
         mode="offline-cache" if opts.node_offline else "prefer-offline"
         row=self.report["steps"]["node_deps"]
         row.update(mode=mode,lock_validated=False)
@@ -655,6 +698,7 @@ def main():
         return 2
     parser=argparse.ArgumentParser()
     parser.add_argument("--node-offline",action="store_true",help="npm cache only; requires --electron-zip")
+    parser.add_argument("--node-dependency-bundle",type=Path,help="verified public dependency bundle; no network in Node install")
     parser.add_argument("--npm-cache",type=Path,help="existing npm cache root, copied into fresh isolated cache")
     parser.add_argument("--electron-zip",type=Path,help="official Windows x64 Electron ZIP; verified against lock-installed checksums")
     parser.add_argument("--dependency-proxy",action="store_true",help="explicitly inherit HTTP(S)/ALL/NO_PROXY for npm install only")
