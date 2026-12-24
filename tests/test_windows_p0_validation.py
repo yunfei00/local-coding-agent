@@ -1,4 +1,5 @@
 """Portable tests of runner/report logic. They do not claim Windows validation."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -87,6 +88,73 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(runner.uncertain)
         self.assertTrue(runner.mark.call_args.kwargs["timed_out"])
 
+    def test_install_exit_zero_but_integrity_failure_is_not_pass(self):
+        runner=p0.Validation.__new__(p0.Validation)
+        runner.uncertain=False
+        runner.env={}
+        runner.checkout=Path(".")
+        runner.replacements=[]
+        runner.log=lambda *a:"logs/test.log"
+        runner.mark=Mock()
+        process=Mock(pid=101,returncode=0)
+        process.communicate.return_value=(b"fixture",None)
+        job=Mock(last_cleanup={"confirmed_exit":True,"active_processes":0})
+        runner.job_type=Mock(return_value=job)
+        verify=Mock(side_effect=RuntimeError("checksum mismatch"))
+        with patch.object(p0.subprocess,"CREATE_NO_WINDOW",0,create=True),patch.object(p0.subprocess,"CREATE_NEW_PROCESS_GROUP",0,create=True),patch.object(p0.subprocess,"Popen",return_value=process):
+            self.assertFalse(runner.command("node_deps",["fixture"],postcheck=verify))
+        runner.mark.assert_called_once()
+        self.assertEqual(runner.mark.call_args.args[:2],("node_deps","FAIL"))
+        self.assertEqual(runner.mark.call_args.kwargs["failure_kind"],"dependency_input_or_integrity")
+
+    def test_cache_reuse_copies_only_content_addressed_data(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            source=root/"source"
+            (source/"_cacache/content-v2").mkdir(parents=True)
+            (source/"_cacache/content-v2/blob").write_bytes(b"fixture")
+            (source/".npmrc").write_text("private")
+            p0.copy_cache(source,root/"dest")
+            self.assertEqual((root/"dest/_cacache/content-v2/blob").read_bytes(),b"fixture")
+            self.assertFalse((root/"dest/.npmrc").exists())
+
+    def test_offline_electron_zip_requires_locked_version_and_exact_sha(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            desktop=root/"desktop"
+            folder=desktop/"node_modules/electron"
+            folder.mkdir(parents=True)
+            (desktop/"package-lock.json").write_text(json.dumps({"packages":{"node_modules/electron":{"version":"38.8.6"}}}))
+            (folder/"package.json").write_text('{"version":"38.8.6"}')
+            archive=root/"test.zip"
+            with zipfile.ZipFile(archive,"w") as z:
+                z.writestr("electron.exe","fixture executable")
+                z.writestr("version","38.8.6")
+            (folder/"checksums.json").write_text(json.dumps({"electron-v38.8.6-win32-x64.zip":hashlib.sha256(archive.read_bytes()).hexdigest()}))
+            with self.assertRaisesRegex(RuntimeError,"version differs"):
+                p0.stage_electron_zip(folder,archive,"38.8.5")
+            good=archive.read_bytes()
+            archive.write_bytes(good+b"tampered")
+            with self.assertRaisesRegex(RuntimeError,"checksum mismatch"):
+                p0.stage_electron_zip(folder,archive,"38.8.6")
+            self.assertFalse((folder/"dist").exists())
+            archive.write_bytes(good)
+            p0.stage_electron_zip(folder,archive,"38.8.6")
+            self.assertEqual(p0.check_electron(desktop),"38.8.6")
+
+    def test_summary_only_contains_schema_fields_and_statuses(self):
+        report={"steps":{k:{"status":"NOT_RUN"} for k in p0.STEPS},"commit":"fixture","overall":"FAIL"}
+        report["steps"]["s0_native"]["contract"]={"error":"secret-path","session":"secret-session",
+              "checks":[{"fields":["id","sessionID"],"expectedCommand":"secret-command","metadataFields":[],
+                         "pendingPermission":{"fields":["id"],"raw":"secret-raw"}}]}
+        report["steps"]["node_deps"]["error"]="secret-proxy"
+        report["steps"]["s2_job"]["process_tree"]=[{"case":"cancel_eof","host_pid":98765,"receipt":"secret-file","identity_verified":True}]
+        summary=json.dumps(p0.public_summary(report))
+        self.assertNotIn("secret",summary)
+        self.assertNotIn("98765",summary)
+        self.assertIn("sessionID",summary)
+        self.assertIn("identity_verified",summary)
+
     def test_bundle_contains_only_report_and_sanitized_logs(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
@@ -106,6 +174,7 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(set(z.namelist()),{"report.json","report.md","logs/test.log"})
                 self.assertNotIn(b"secret",z.read("logs/test.log"))
                 self.assertEqual(json.loads(z.read("report.json"))["overall"],"BLOCKED")
+            self.assertTrue((runner.output/"summary.json").is_file())
 
 
 if __name__=="__main__":

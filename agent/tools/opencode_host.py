@@ -7,36 +7,33 @@ never produces a clean receipt.
 from __future__ import annotations
 
 import argparse
-import ctypes
-from ctypes import wintypes
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import threading
-import time
 
 from agent.tools.windows_job import WindowsJob
+from agent.tools.windows_process_identity import bind_host, creation_identity
 
 
-def _creation_identity(handle):
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
-    fields = [wintypes.FILETIME() for _ in range(4)]
-    if not kernel.GetProcessTimes(int(handle), *(ctypes.byref(value) for value in fields)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    return (fields[0].dwHighDateTime << 32) | fields[0].dwLowDateTime
-
-
-def run_owned(argv, cwd, receipt_path, token):
+def run_owned(argv, cwd, receipt_path, token, owner_pid):
     """Only called by the native host launcher (or isolated Windows tests)."""
     if os.name != "nt":
         raise RuntimeError("Windows Job ownership required")
-    receipt_path = Path(receipt_path)
+    # Bind before starting any native process. Allocation/ancestry failure
+    # leaves no valid cleanup receipt and callers retain their lock.
+    with bind_host(owner_pid) as chain:
+        return _run_bound(argv, cwd, Path(receipt_path), token, chain)
+
+
+def _run_bound(argv, cwd, receipt_path, token, chain):
     stop = threading.Event()
     child = job = None
-    state = {"token":token, "host_pid":os.getpid(), "host_started_ns":time.time_ns(),
+    state = {"token":token, "host_pid":os.getpid(), "owner_pid":chain[0]["pid"],
+             "launcher_pid":chain[1]["pid"],"identity_chain":chain,"identity_verified":True,
+             "job_state":"not_started",
              "state":"starting", "confirmed_exit":False, "active_processes":None}
 
     def write_state(**updates):
@@ -63,8 +60,11 @@ def run_owned(argv, cwd, receipt_path, token):
                                      stdout=sys.stdout, stderr=sys.stderr,
                                      creationflags=subprocess.CREATE_NO_WINDOW |
                                                    subprocess.CREATE_NEW_PROCESS_GROUP | 4)
-            write_state(child_pid=child.pid, child_creation_time=_creation_identity(child._handle))
+            write_state(child_pid=child.pid, child_creation_time=str(creation_identity(child._handle)))
             job = WindowsJob(child.pid)
+            if not job.contains(child.pid):
+                raise RuntimeError("Native child Job membership unconfirmed")
+            write_state(job_state="assigned")
             job.resume(child.pid)
             write_state(state="running")
             while child.poll() is None and not stop.wait(.05):
@@ -79,11 +79,13 @@ def run_owned(argv, cwd, receipt_path, token):
                 if not job.last_cleanup.get("confirmed_exit") or job.last_cleanup.get("active_processes") != 0:
                     raise RuntimeError("Job exit cannot be confirmed")
                 child.wait(timeout=5)
+                write_state(job_state="empty", job_cleanup=job.last_cleanup)
             elif child is not None:
                 # Job assignment never completed; the original process is still
                 # suspended and therefore cannot have started descendants.
                 child.kill()
                 child.wait(timeout=5)
+                write_state(job_state="suspended_terminated")
             write_state(state="clean", confirmed_exit=True, active_processes=0)
         except Exception as exc:
             write_state(state="unknown", error=type(exc).__name__,
@@ -100,13 +102,14 @@ def main():
     parser.add_argument("--cwd", required=True)
     parser.add_argument("--receipt", required=True)
     parser.add_argument("--token", required=True)
+    parser.add_argument("--owner-pid", type=int, required=True)
     args = parser.parse_args()
     if not all(Path(value).is_absolute() for value in (args.binary,args.cwd,args.receipt)):
         parser.error("absolute paths required")
     if len(args.token) != 32 or any(c not in "0123456789abcdef" for c in args.token):
         parser.error("invalid owner token")
     raise SystemExit(run_owned([args.binary,"serve","--hostname","127.0.0.1","--port","0"],
-                               args.cwd,args.receipt,args.token))
+                               args.cwd,args.receipt,args.token,args.owner_pid))
 
 
 if __name__ == "__main__":

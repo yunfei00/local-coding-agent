@@ -7,7 +7,27 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const http = require("node:http");
 const {spawn} = require("node:child_process");
+const {confirmedHostExit}=require("../../../desktop/electron/hostReceipt.js");
 const fingerprint = value => typeof value === "string" && value.length ? crypto.createHash("sha256").update(value).digest("hex") : undefined;
+
+const safeKeys = value => Object.keys(value && typeof value === "object" ? value : {}).filter(key=>/^[A-Za-z0-9_-]{1,80}$/.test(key)).slice(0,80);
+
+// Correlation is diagnostic only. Tool.Called input is prior to tool hooks and
+// cwd normalization; even an exact source tuple is not proof of final execution.
+function inspectCorrelation(ask, events, expected) {
+  const source=ask.source;
+  const candidates=events.filter(e=>e.type==="session.tool.called" && e.data?.sessionID===expected.session);
+  const matched=source?.type==="tool" && typeof source.messageID==="string" && typeof source.id==="string" ?
+    candidates.filter(e=>e.data.assistantMessageID===source.messageID && e.data.id===source.id) : [];
+  const input=matched.length===1?matched[0].data.input:undefined;
+  return {candidateCount:candidates.length, sourceTuplePresent:!!(source?.type==="tool" && source.messageID && source.id),
+    exactSourceMatches:matched.length, inputFields:safeKeys(input), toolFields:matched.length===1?safeKeys(matched[0].data):[],
+    candidateToolFields:[...new Set(candidates.flatMap(e=>safeKeys(e.data)))],
+    candidateInputFields:[...new Set(candidates.flatMap(e=>safeKeys(e.data.input)))],
+    inputCommandExact:input?.command===expected.command, inputCwdExact:typeof input?.workdir==="string" &&
+      path.isAbsolute(input.workdir) && path.relative(expected.cwd,input.workdir)==="",
+    finalInvocationVerified:false};
+}
 
 function inspectAsk(data, expected) {
   const metadata = data.metadata ?? {};
@@ -17,10 +37,9 @@ function inspectAsk(data, expected) {
   const cwdKey=["cwd","workdir","workingDirectory"].find(key=>input[key]!=null);
   const cwd = cwdKey ? input[cwdKey] : undefined;
   const identityFields=[["callID",data.callID],["toolCallID",data.toolCallID],["metadata.callID",metadata.callID],
-    ["metadata.toolCallID",metadata.toolCallID],["source.callID",data.source?.callID]];
+    ["metadata.toolCallID",metadata.toolCallID],["source.callID",data.source?.callID],["source.id",data.source?.type==="tool"&&typeof data.source.messageID==="string"&&data.source.messageID?data.source.id:undefined]];
   const identityField=identityFields.find(([,value])=>value!=null);
   const identity=identityField?.[1];
-  const safeKeys = value => Object.keys(value && typeof value === "object" ? value : {}).filter(key=>/^[A-Za-z0-9_-]{1,80}$/.test(key)).slice(0,80);
   const request = data.requestID ?? data.requestId ?? data.id;
   return {
     action: ["shell","bash"].includes(data.action ?? data.permission) ? (data.action ?? data.permission) : "unexpected",
@@ -33,11 +52,11 @@ function inspectAsk(data, expected) {
     sessionExact: data.sessionID === expected.session,
     operationIdentity: typeof identity === "string" && identity.length > 0,
     requestIdentity: typeof request === "string" && request.length > 0,
-    operationId:fingerprint(identity),
+    operationId:fingerprint(identityField?.[0]==="source.id"?JSON.stringify([data.sessionID,data.source.messageID,identity]):identity),
     fields: safeKeys(data), metadataFields: safeKeys(metadata), inputFields: safeKeys(input), sourceFields: safeKeys(data.source)
   };
 }
-module.exports = {inspectAsk};
+module.exports = {inspectAsk,inspectCorrelation};
 
 async function main() {
   assert.equal(process.platform, "win32", "Windows native contract not tested on this platform");
@@ -54,7 +73,7 @@ async function main() {
   const hostReceipt=path.join(folder,"host-receipt.json");
   const hostToken=crypto.randomBytes(16).toString("hex");
   const reportFile=process.env.LCA_P0_CONTRACT_REPORT || path.join(folder,"contract-report.json");
-  let child, provider, origin, reader;
+  let child, provider, origin, reader, hostClosed=false;
   const abort = new AbortController();
   const deadline = setTimeout(()=>abort.abort(), 120000);
   const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
@@ -92,7 +111,8 @@ async function main() {
     const python=process.env.LCA_P0_PYTHON || path.join(repo,".venv","Scripts","python.exe");
     // The native probe also uses the real Job owner. Do not kill by a stale PID.
     child=spawn(python,["-m","agent.tools.opencode_host","--binary",binary,"--cwd",workspace,
-      "--receipt",hostReceipt,"--token",hostToken],{cwd:repo,env,windowsHide:true,stdio:["pipe","pipe","pipe"]});
+      "--receipt",hostReceipt,"--token",hostToken,"--owner-pid",String(process.pid)],{cwd:repo,env,windowsHide:true,stdio:["pipe","pipe","pipe"]});
+    child.once("close",()=>{hostClosed=true;});
     child.stdin.on("error",()=>{});
     child.on("error",()=>abort.abort());child.stderr.resume();
     let stdout="";child.stdout.on("data",chunk=>{stdout=(stdout+chunk).slice(-4096);});
@@ -107,7 +127,8 @@ async function main() {
     const events=await fetch(origin+"/api/event",{headers,signal:abort.signal});assert(events.ok);
     reader=events.body.getReader();
     const queued=[];
-    const consume=(async()=>{let buffer="";const decoder=new TextDecoder();while(true){const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true}).replace(/\r/g,"");let end;while((end=buffer.indexOf("\n\n"))>=0){const frame=buffer.slice(0,end);buffer=buffer.slice(end+2);const text=frame.split("\n").filter(l=>l.startsWith("data:")).map(l=>l.slice(5).trim()).join("\n");if(text)queued.push(JSON.parse(text));}}})();
+    let observed=[];
+    const consume=(async()=>{let buffer="";const decoder=new TextDecoder();while(true){const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true}).replace(/\r/g,"");let end;while((end=buffer.indexOf("\n\n"))>=0){const frame=buffer.slice(0,end);buffer=buffer.slice(end+2);const text=frame.split("\n").filter(l=>l.startsWith("data:")).map(l=>l.slice(5).trim()).join("\n");if(text){const event=JSON.parse(text);queued.push(event);if(observed.length<5000)observed.push(event);}}}})();
     void consume.catch(()=>abort.abort());
     const next=async predicate=>{for(;;){abort.signal.throwIfAborted();const i=queued.findIndex(predicate);if(i>=0)return queued.splice(i,1)[0];await pause(50);}};
     const names=["marker-denied.txt","marker-approved.txt","marker-approved.txt"];
@@ -121,11 +142,27 @@ async function main() {
         await api("/api/session/"+report.session+"/model","POST",{model:{id:model,providerID:"lca-contract"}});
       }
       const route="/api/session/"+report.session;
+      observed=[];
       const pending=api(route+"/prompt","POST",{text:"Run fixture command "+promptIndex,id:"msg_contract_"+crypto.randomBytes(12).toString("hex")});
       void pending.catch(()=>abort.abort());
       const ask=await next(e=>e.data?.sessionID===report.session&&["permission.asked","session.permission.asked","permission.request"].includes(e.type));
-      const evidence=inspectAsk(ask.data,{command:commands[promptIndex],cwd:workspace,session:report.session});
+      const expected={command:commands[promptIndex],cwd:workspace,session:report.session};
+      const evidence=inspectAsk(ask.data,expected);
       const requestId=ask.data.requestID??ask.data.requestId??ask.data.id;
+      // Query the same pending permission before replying, never infer a
+      // command from resources or unrelated chronological events.
+      let pendingRecord,pendingStatus=null;
+      try{if(evidence.requestIdentity){pendingRecord=(await api(route+"/permission/"+encodeURIComponent(requestId),"GET"))?.data;pendingStatus=200;}}
+      catch(error){pendingStatus=Number(String(error.message).match(/HTTP (\d{3})$/)?.[1])||null;}
+      evidence.envelopeFields=safeKeys(ask);
+      evidence.pendingPermission={httpStatus:pendingStatus,fields:safeKeys(pendingRecord),metadataFields:safeKeys(pendingRecord?.metadata),
+        sourceFields:safeKeys(pendingRecord?.source),sameRequest:!!pendingRecord&&evidence.requestIdentity&&pendingRecord.id===requestId&&pendingRecord.sessionID===report.session};
+      if(evidence.pendingPermission.sameRequest){
+        const probe=inspectAsk(pendingRecord,expected);
+        Object.assign(evidence.pendingPermission,{commandExact:probe.commandExact,cwdExact:probe.cwdExact,operationIdentity:probe.operationIdentity});
+      }
+      evidence.correlation=inspectCorrelation(evidence.pendingPermission.sameRequest?
+        pendingRecord:ask.data,observed.includes(ask)?observed.slice(0,observed.indexOf(ask)):[],expected);
       const target=path.join(workspace,names[promptIndex]);
       await pause(250);
       evidence.preExecution=!fs.existsSync(target);
@@ -149,15 +186,15 @@ async function main() {
   } catch(error){report.error=String(error.message??error);}
   finally {
     clearTimeout(deadline);abort.abort();await reader?.cancel().catch(()=>{});
-    if(child?.pid&&child.exitCode===null&&child.signalCode===null){
+    if(child?.pid&&!hostClosed){
       child.stdin.end();
-      for(let i=0;i<450&&child.exitCode===null&&child.signalCode===null;i++)await pause(100);
+      for(let i=0;i<450&&!hostClosed;i++)await pause(100);
     }
     provider?.closeAllConnections();provider?.close();
     let receipt;
     try{receipt=JSON.parse(fs.readFileSync(hostReceipt,"utf8"));}catch{}
-    const clean=!!child&&child.exitCode===0&&receipt?.token===hostToken&&receipt.host_pid===child.pid&&receipt.state==="clean"&&receipt.confirmed_exit===true&&receipt.active_processes===0;
-    report.cleanup={confirmed:clean,hostExitCode:child?.exitCode??null,activeProcesses:receipt?.active_processes??null,state:receipt?.state??"missing"};
+    const clean=!!child&&hostClosed&&child.exitCode===0&&confirmedHostExit(receipt,hostToken,child.pid,process.pid);
+    report.cleanup={confirmed:clean,hostExitCode:child?.exitCode??null,activeProcesses:receipt?.active_processes??null,state:receipt?.state??"missing",identityVerified:receipt?receipt.identity_verified===true:null,launcherMatches:receipt&&child?.pid?receipt.launcher_pid===child.pid:null,hostDiffersFromLauncher:receipt?.host_pid&&receipt?.launcher_pid?receipt.host_pid!==receipt.launcher_pid:null,launcherClosed:hostClosed,chainLength:receipt?.identity_chain?.length??null,jobState:receipt?.job_state??null};
     if(!clean){
       report.result="BLOCKED";
       // Kill only the child handle we started, not an arbitrary process tree.

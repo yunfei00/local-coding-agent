@@ -4,6 +4,7 @@ tree and transient tool artifacts are retained separately for local diagnosis.
 """
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import hashlib
 import json
@@ -13,6 +14,7 @@ import platform
 import re
 import shutil
 import subprocess
+import stat
 import sys
 import tempfile
 import time
@@ -45,7 +47,7 @@ TS_TESTS = [
 ]
 PY_S1 = ["test_shell_gate", "test_permissions", "test_m2_permissions", "test_v10_permissions"]
 PY_S2 = ["test_opencode_data_service", "test_m2_processes", "test_engine_lease",
-         "test_scheduler", "test_scheduled_program", "test_windows_p0_validation"]
+         "test_scheduler", "test_scheduled_program", "test_windows_p0_validation", "test_windows_process_identity"]
 EXPECTED_SKIP = {"test_m2_processes.ProcessTests.test_sigterm_ignoring_descendant_is_killed_after_root_exit"}
 MAX_LOG = 2_000_000
 
@@ -99,6 +101,93 @@ def clean_environment(sandbox, inherited=None):
     return env
 
 
+def copy_cache(source, destination):
+    """Copy npm content-addressed cache only, no user configs or junctions."""
+    source=Path(source)/"_cacache"
+    if not source.is_dir():
+        raise RuntimeError("npm content-addressed cache missing")
+    def safe(item):
+        info=item.lstat()
+        if item.is_symlink() or getattr(info,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0x400):
+            raise RuntimeError("Cache reparse point not supported")
+    safe(source)
+    for root, directories, files in os.walk(source,followlinks=False):
+        relative=Path(root).relative_to(source)
+        target=Path(destination)/"_cacache"/relative
+        target.mkdir(parents=True,exist_ok=True)
+        for name in directories+files:
+            safe(Path(root)/name)
+        for name in files:
+            shutil.copy2(Path(root)/name,target/name)
+
+
+def stage_electron_zip(package_folder, archive, expected_version):
+    """Use only the official zip hash in the lock-installed Electron package."""
+    package_folder=Path(package_folder)
+    if read_json(package_folder/"package.json").get("version")!=expected_version:
+        raise RuntimeError("Electron package version differs from lock")
+    name=f"electron-v{expected_version}-win32-x64.zip"
+    expected=read_json(package_folder/"checksums.json").get(name)
+    with Path(archive).open("rb") as file:
+        digest=hashlib.file_digest(file,"sha256").hexdigest()
+    if not expected or digest!=expected:
+        raise RuntimeError("Electron archive checksum mismatch")
+    dist=package_folder/"dist"
+    dist.mkdir(exist_ok=False)
+    with zipfile.ZipFile(archive) as z:
+        for entry in z.infolist():
+            if (not (dist/entry.filename).resolve().is_relative_to(dist.resolve()) or
+                (entry.external_attr>>16)&0o170000==0o120000):
+                raise RuntimeError("Unsafe Electron archive entry")
+        z.extractall(dist)
+    (package_folder/"path.txt").write_text("electron.exe",encoding="ascii")
+
+
+def check_electron(desktop):
+    lock=read_json(desktop/"package-lock.json")["packages"]["node_modules/electron"]["version"]
+    folder=desktop/"node_modules/electron"
+    if (read_json(folder/"package.json") or {}).get("version")!=lock:
+        raise RuntimeError("Installed Electron package differs from lock")
+    if not (folder/"dist/electron.exe").is_file() or (folder/"dist/version").read_text().strip().lstrip("v")!=lock:
+        raise RuntimeError("Electron native binary missing or wrong version")
+    return lock
+
+
+def public_summary(report):
+    # Fixed keys / booleans / counts only: no raw diagnostics, paths, IDs or user config.
+    rows=report["steps"]
+    contract=rows["s0_native"].get("contract",{})
+    flags=("commandExact","cwdExact","sessionExact","operationIdentity","requestIdentity","preExecution","effect")
+    # Field names are from the isolated fixture's schema, not field values.
+    def keys(values):
+        return [v for v in values if isinstance(v,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",v)][:80]
+    asks=[]
+    for row in contract.get("checks",[]):
+        query=row.get("pendingPermission",{})
+        correlation=row.get("correlation",{})
+        asks.append({"decision":row.get("decision"),**{k:row.get(k) for k in flags},
+            "event_fields":keys(row.get("fields",[])),"metadata_fields":keys(row.get("metadataFields",[])),
+            "source_fields":keys(row.get("sourceFields",[])),"envelope_fields":keys(row.get("envelopeFields",[])),
+            "pending_fields":keys(query.get("fields",[])),"pending_source_fields":keys(query.get("sourceFields",[])),
+            "pending_metadata_fields":keys(query.get("metadataFields",[])),"pending_same_request":query.get("sameRequest"),"pending_http_status":query.get("httpStatus"),
+            "pending_command_exact":query.get("commandExact"),"pending_cwd_exact":query.get("cwdExact"),"pending_operation_identity":query.get("operationIdentity"),
+            "tool_candidates":correlation.get("candidateCount"),"source_matches":correlation.get("exactSourceMatches"),
+            "tool_input_fields":keys(correlation.get("inputFields",[])),
+            "candidate_tool_fields":keys(correlation.get("candidateToolFields",[])),"candidate_input_fields":keys(correlation.get("candidateInputFields",[])),
+            "tool_input_command_exact":correlation.get("inputCommandExact"),"tool_input_cwd_exact":correlation.get("inputCwdExact")})
+    cleanup=contract.get("cleanup",{})
+    return {"commit":report.get("commit"),"overall":report.get("overall"),
+        "steps":{k:v["status"] for k,v in rows.items()},
+        "node_dependencies":{k:rows["node_deps"].get(k) for k in ("mode","failure_kind","lock_validated","electron_version")},
+        "s0":{"result":contract.get("result","NOT_RUN"),"api_version_verified":contract.get("apiVersionVerified"),
+              "asks":asks,"cleanup":{k:cleanup.get(k) for k in ("confirmed","identityVerified","launcherMatches",
+                    "hostDiffersFromLauncher","launcherClosed","chainLength","activeProcesses","jobState")}},
+        "s2_job":[{k:e.get(k) for k in ("case","launcher","identity_verified","launcher_matches","creation_times_match",
+                       "host_differs_from_launcher","chain_length","launcher_exited","host_exited","confirmed_exit","active_processes","generations","rejected_before_spawn")}
+                  for e in rows["s2_job"].get("process_tree",[])],
+        "task_locks":{k:v["verified"] for k,v in report.get("task_lock_assertions",{}).items()}}
+
+
 def read_json(path):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -122,7 +211,8 @@ def overall(steps):
 
 
 class Validation:
-    def __init__(self):
+    def __init__(self, options=None):
+        self.options=options or argparse.Namespace(node_offline=False,npm_cache=None,electron_zip=None,dependency_proxy=False)
         self.output=ROOT/"validation-reports"/"windows-p0"/(dt.datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+uuid.uuid4().hex[:8])
         self.output.mkdir(parents=True)
         self.logs=self.output/"logs"
@@ -241,7 +331,7 @@ class Validation:
             self.mark("export","FAIL",error=redact(exc,self.replacements))
             return False
 
-    def command(self,name,args,timeout=300,cwd=None,extra_env=None):
+    def command(self,name,args,timeout=300,cwd=None,extra_env=None,postcheck=None):
         if self.uncertain:
             self.mark(name,"NOT_RUN",error="Previous validation process cleanup unconfirmed")
             return False
@@ -297,12 +387,19 @@ class Validation:
         status="PASS" if proc is not None and proc.returncode==0 and not timed_out and not exception and clean else "FAIL"
         details={"exit_code":proc.returncode if proc else None,"elapsed_seconds":round(time.monotonic()-start,2),
                  "log":log,"timed_out":timed_out,"validation_job_cleanup":{"confirmed":clean,"active_processes":job.last_cleanup.get("active_processes") if job else None}}
+        if status=="PASS" and postcheck:
+            try:
+                details.update(postcheck())
+            except Exception as exc:
+                status="FAIL"
+                details["failure_kind"]="dependency_input_or_integrity"
+                details["error"]=redact(exc,self.replacements)
         if exception:
             details["error"]=redact(exception,self.replacements)
         elif timed_out:
             details["error"]="Step exceeded timeout; validation Job cleanup attempted"
         elif status=="FAIL":
-            details["error"]="Nonzero exit or unconfirmed validation Job cleanup"
+            details.setdefault("error","Nonzero exit or unconfirmed validation Job cleanup")
         self.mark(name,status,**details)
         return status=="PASS"
 
@@ -328,6 +425,57 @@ class Validation:
         if self.report["steps"][name]["status"]!="NOT_RUN":
             self.cases(name,data.get("cases",[]) if isinstance(data,dict) else [])
 
+    def install_node(self):
+        if self.uncertain:
+            self.mark("node_deps","NOT_RUN",error="Previous validation process cleanup unconfirmed")
+            return False
+        opts=self.options
+        mode="offline-cache" if opts.node_offline else "prefer-offline"
+        row=self.report["steps"]["node_deps"]
+        row.update(mode=mode,lock_validated=False)
+        try:
+            if opts.npm_cache:
+                self.replacements.append((str(Path(opts.npm_cache).resolve()),"<npm-cache>"))
+                copy_cache(opts.npm_cache,self.env["NPM_CONFIG_CACHE"])
+            if opts.node_offline and not opts.electron_zip:
+                raise RuntimeError("Offline mode requires a verified Electron Windows x64 zip")
+            env={}
+            if opts.dependency_proxy:
+                # Only this install step receives the explicitly requested proxy.
+                for k,v in os.environ.items():
+                    if k.upper() in {"HTTP_PROXY","HTTPS_PROXY","NO_PROXY","ALL_PROXY"} and v:
+                        env[k.upper()]=v
+                        self.replacements.append((v,"<dependency-proxy>"))
+                env["ELECTRON_GET_USE_PROXY"]="1"
+            if opts.electron_zip:
+                self.replacements.append((str(Path(opts.electron_zip).resolve()),"<electron-archive>"))
+                env["ELECTRON_SKIP_BINARY_DOWNLOAD"]="1"
+            cmd=self.npm+["--prefix","desktop","ci","--no-audit","--no-fund",
+                          "--offline" if opts.node_offline else "--prefer-offline",
+                          "--fetch-retries=2","--fetch-timeout=60000"]
+            def verify_installed():
+                desktop=self.checkout/"desktop"
+                if opts.electron_zip:
+                    expected=read_json(desktop/"package-lock.json")["packages"]["node_modules/electron"]["version"]
+                    # Copy into our temp space, then hash/extract the isolated copy.
+                    archive=self.sandbox/"electron-offline.zip"
+                    shutil.copyfile(opts.electron_zip,archive)
+                    stage_electron_zip(desktop/"node_modules/electron",archive,expected)
+                version=check_electron(desktop)
+                return {"lock_validated":True,"electron_version":version}
+            if not self.command("node_deps",cmd,1200,extra_env=env,postcheck=verify_installed):
+                log=self.logs/"node_deps.log"
+                output=log.read_text(encoding="utf-8") if log.exists() else ""
+                if not row.get("failure_kind"):
+                    row["failure_kind"]="cache_miss" if re.search(r"ENOTCACHED|cache mode is 'only-if-cached'",output,re.I) else (
+                        "network" if re.search(r"ENETUNREACH|ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|CERT_|socket hang up|network request",output,re.I) else "install_or_cleanup")
+                self.save()
+                return False
+            return True
+        except Exception as exc:
+            self.mark("node_deps","FAIL",failure_kind="dependency_input_or_integrity",error=redact(exc,self.replacements))
+            return False
+
     def run(self):
         if not self.preflight() or not self.export():
             return
@@ -338,7 +486,7 @@ class Validation:
             except (OSError,RuntimeError,subprocess.SubprocessError) as exc:
                 python_ok=False
                 self.mark("python_deps","FAIL",error="Isolated Python unavailable: "+redact(exc,self.replacements))
-        node_ok=self.command("node_deps",self.npm+["--prefix","desktop","ci","--no-audit","--no-fund"],1200)
+        node_ok=self.install_node()
         native_ok=self.command("opencode",[self.ps,"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",
                                            str(self.checkout/"scripts/dev/prepare-opencode.ps1")],300)
         binary=self.checkout/"build/opencode-runtime/opencode.exe"
@@ -397,7 +545,7 @@ class Validation:
             self.save()
         if python_ok:
             self.python_tests("s1_python",PY_S1,360)
-            self.python_tests("s2_job",["test_opencode_host"],240)
+            self.python_tests("s2_job",["test_opencode_host"],420)
             row=self.report["steps"]["s2_job"]
             if row["status"]!="NOT_RUN":
                 evidence=[]
@@ -406,7 +554,14 @@ class Validation:
                         try:evidence.append(json.loads(line.split("P0_JOB_EVIDENCE ",1)[1]))
                         except ValueError:pass
                 row["process_tree"]=evidence
-                if row["status"]=="PASS" and (len(evidence)!=3 or any(not e.get("confirmed_exit") or e.get("active_processes")!=0 or len(e.get("generations",{}))!=3 or not all(e["generations"].values()) for e in evidence)):
+                owned=[e for e in evidence if e.get("case")!="invalid_owner"]
+                if row["status"]=="PASS" and (len(evidence)!=6 or len(owned)!=5
+                    or not any(e.get("case")=="invalid_owner" and e.get("rejected_before_spawn") is True for e in evidence)
+                    or not any(e.get("launcher")=="trampoline" and e.get("host_differs_from_launcher") is True for e in owned)
+                    or any(not e.get("confirmed_exit") or e.get("active_processes")!=0 or e.get("identity_verified") is not True
+                           or e.get("creation_times_match") is not True or e.get("launcher_exited") is not True
+                           or e.get("host_exited") is not True or len(e.get("generations",{}))!=3
+                           or not all(e["generations"].values()) for e in owned)):
                     row.update(status="FAIL",error="Three-generation exit receipts missing")
                 self.save()
             self.python_tests("s2_python",PY_S2,900)
@@ -485,7 +640,11 @@ class Validation:
         with zipfile.ZipFile(self.output/"p0-validation.zip","w",zipfile.ZIP_DEFLATED) as z:
             for file in [self.output/"report.json",self.output/"report.md",*sorted(self.logs.glob("*.log"))]:
                 z.write(file,file.relative_to(self.output))
+        summary=public_summary(self.report)
+        put_json(self.output/"summary.json",summary)
+        print("P0_REDACTED_SUMMARY "+json.dumps(summary,ensure_ascii=True,separators=(",",":")),flush=True)
         print("Report:",self.output/"p0-validation.zip",flush=True)
+        print("Manual feedback: summary.json (or copy P0_REDACTED_SUMMARY line)",flush=True)
         print("Isolated work directory (local only; not in the share bundle):",self.sandbox,flush=True)
         return 0 if self.report["overall"]=="PASS" else 1
 
@@ -494,7 +653,12 @@ def main():
     if sys.version_info < (3,11):
         print("Python >=3.11 required; recommend 3.12 x64",file=sys.stderr)
         return 2
-    validation=Validation()
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--node-offline",action="store_true",help="npm cache only; requires --electron-zip")
+    parser.add_argument("--npm-cache",type=Path,help="existing npm cache root, copied into fresh isolated cache")
+    parser.add_argument("--electron-zip",type=Path,help="official Windows x64 Electron ZIP; verified against lock-installed checksums")
+    parser.add_argument("--dependency-proxy",action="store_true",help="explicitly inherit HTTP(S)/ALL/NO_PROXY for npm install only")
+    validation=Validation(parser.parse_args())
     try:
         validation.run()
     except KeyboardInterrupt:

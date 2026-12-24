@@ -71,7 +71,7 @@ export class OpenCodeSupervisor {
       await mkdir(receipts,{recursive:true});
       const receipt=path.join(receipts,ownerToken+".json");
       const hostArgs=executable?["--opencode-host"]:["-m","agent.tools.opencode_host"];
-      hostArgs.push("--binary",binary,"--cwd",serveCwd,"--receipt",receipt,"--token",ownerToken);
+      hostArgs.push("--binary",binary,"--cwd",serveCwd,"--receipt",receipt,"--token",ownerToken,"--owner-pid",String(process.pid));
       // The helper must assign the suspended native process to its Job before
       // resuming it. EOF is a liveness signal, not proof of an empty Job.
       const child=spawn(executable||python,hostArgs,{cwd:executable?path.dirname(executable):root,
@@ -257,7 +257,7 @@ export class OpenCodeSupervisor {
       if(child.pid!==undefined){
         let receipt:unknown;
         try{receipt=proof&&JSON.parse(await readFile(proof.file,"utf8"));}catch{/* missing/invalid proof */}
-        if(!proof||!confirmedHostExit(receipt,proof.token,child.pid))
+        if(!proof||child.exitCode!==0||!confirmedHostExit(receipt,proof.token,child.pid,process.pid))
           throw new OwnedCleanupError(["OpenCode Job receipt"],proof?[proof.file]:[]);
       }
       this.child=undefined;

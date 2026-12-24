@@ -33,7 +33,7 @@ describe("owned native host cleanup",()=>{
     const folder=await mkdtemp(path.join(tmpdir(),"lca-owner-test-"));
     try{
       const supervisor=new OpenCodeSupervisor();
-      const fake={pid:1234,exitCode:0,signalCode:null};
+      const fake={pid:process.pid+1,exitCode:0,signalCode:null};
       const state=supervisor as unknown as {child?:typeof fake;hostProof?:{file:string;token:string};hostClosed:boolean};
       const receipt=path.join(folder,"receipt.json");
       state.child=fake;state.hostProof={file:receipt,token:"fixture"};state.hostClosed=true;
@@ -43,7 +43,10 @@ describe("owned native host cleanup",()=>{
         await expect(supervisor.stop()).rejects.toThrow("OpenCode Job receipt");
         expect(state.child).toBe(fake);
       }
-      await writeFile(receipt,JSON.stringify({token:"fixture",host_pid:1234,state:"clean",confirmed_exit:true,active_processes:0}));
+      await writeFile(receipt,JSON.stringify({token:"fixture",owner_pid:process.pid,launcher_pid:fake.pid,host_pid:fake.pid+1,
+        identity_chain:[{pid:process.pid,creation_time:"100"},{pid:fake.pid,creation_time:"200"},{pid:fake.pid+1,creation_time:"300"}],
+        identity_verified:true,child_pid:fake.pid+2,child_creation_time:"400",job_state:"empty",
+        job_cleanup:{confirmed_exit:true,active_processes:0},state:"clean",confirmed_exit:true,active_processes:0}));
       await expect(Promise.all([supervisor.stop(),supervisor.stop()])).resolves.toEqual([undefined,undefined]);
       expect(state.child).toBeUndefined();
       await expect(supervisor.stop()).resolves.toBeUndefined();

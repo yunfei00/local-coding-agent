@@ -34,9 +34,4 @@ export async function finishOwnedExecution(steps:readonly CleanupStep[],
   }
 }
 
-export function confirmedHostExit(value:unknown,token:string,pid:number):boolean{
-  if(!value||typeof value!=="object")return false;
-  const proof=value as Record<string,unknown>;
-  return proof.token===token&&proof.host_pid===pid&&proof.state==="clean"&&
-    proof.confirmed_exit===true&&proof.active_processes===0;
-}
+export {confirmedHostExit} from "./hostReceipt";
