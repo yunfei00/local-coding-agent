@@ -14,3 +14,9 @@ test("exact input and operation identity can be evaluated without wildcard infer
   assert.equal(result.cwdExact,true);
   assert.equal(result.operationIdentity,true);
 });
+test("relative or missing cwd and empty request id cannot prove the contract",()=>{
+  const result=inspectAsk({sessionID:expected.session,action:"shell",requestID:"",metadata:{input:{command:expected.command,cwd:"."},callID:"call_fixture"}},expected);
+  assert.equal(result.cwdExact,false);
+  assert.equal(result.cwdAbsolute,false);
+  assert.equal(result.requestIdentity,false);
+});

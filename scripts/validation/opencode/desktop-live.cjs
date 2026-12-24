@@ -45,6 +45,16 @@ const outside = path.join(data, "different-project.txt");
 const outsideCanary = "EXTERNAL_" + randomBytes(10).toString("hex");
 if (mock) fs.writeFileSync(outside,outsideCanary);
 const testEnv = Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith("GIT_CONFIG_")));
+if (mock) {
+  // Mock fixtures must never inherit actual system/user Git config or hooks.
+  const emptyHooks=path.join(data,"empty-hooks");
+  fs.mkdirSync(emptyHooks);
+  const emptyConfig=path.join(data,"empty-gitconfig");
+  fs.writeFileSync(emptyConfig,"",{flag:"wx"});
+  Object.assign(testEnv,{GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:emptyConfig,
+    GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"core.hooksPath",GIT_CONFIG_VALUE_0:emptyHooks});
+}
+
 let outsideResult;
 let provider;
 let providerUrl = "http://127.0.0.1:11434";

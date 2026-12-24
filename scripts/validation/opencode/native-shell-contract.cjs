@@ -6,23 +6,35 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const http = require("node:http");
-const {spawn, spawnSync} = require("node:child_process");
+const {spawn} = require("node:child_process");
+const fingerprint = value => typeof value === "string" && value.length ? crypto.createHash("sha256").update(value).digest("hex") : undefined;
 
 function inspectAsk(data, expected) {
   const metadata = data.metadata ?? {};
   // Do not equate a permission glob/pattern with an executable command.
   const input = metadata.input ?? metadata;
-  const cwd = input.cwd ?? input.workdir ?? input.workingDirectory;
-  const identity = data.callID ?? data.toolCallID ?? metadata.callID ?? metadata.toolCallID ?? data.source?.callID;
+  const inputPrefix=metadata.input!=null?"metadata.input":"metadata";
+  const cwdKey=["cwd","workdir","workingDirectory"].find(key=>input[key]!=null);
+  const cwd = cwdKey ? input[cwdKey] : undefined;
+  const identityFields=[["callID",data.callID],["toolCallID",data.toolCallID],["metadata.callID",metadata.callID],
+    ["metadata.toolCallID",metadata.toolCallID],["source.callID",data.source?.callID]];
+  const identityField=identityFields.find(([,value])=>value!=null);
+  const identity=identityField?.[1];
+  const safeKeys = value => Object.keys(value && typeof value === "object" ? value : {}).filter(key=>/^[A-Za-z0-9_-]{1,80}$/.test(key)).slice(0,80);
+  const request = data.requestID ?? data.requestId ?? data.id;
   return {
-    action: data.action ?? data.permission,
+    action: ["shell","bash"].includes(data.action ?? data.permission) ? (data.action ?? data.permission) : "unexpected",
     commandExact: input.command === expected.command,
-    cwdExact: typeof cwd === "string" && path.resolve(cwd) === path.resolve(expected.cwd),
+    cwdExact: typeof cwd === "string" && path.isAbsolute(cwd) && path.relative(expected.cwd,cwd)==="",
+    fieldSources:{command:input.command!=null?inputPrefix+".command":null,cwd:cwdKey?inputPrefix+"."+cwdKey:null,
+      session:data.sessionID!=null?"sessionID":null,request:["requestID","requestId","id"].find(key=>data[key]!=null)??null,
+      operation:identityField?.[0]??null},
+    cwdAbsolute: typeof cwd === "string" && path.isAbsolute(cwd),
     sessionExact: data.sessionID === expected.session,
     operationIdentity: typeof identity === "string" && identity.length > 0,
-    requestIdentity: typeof (data.requestID ?? data.requestId ?? data.id) === "string",
-    operationId:typeof identity === "string" ? identity : undefined,
-    fields: Object.keys(data), metadataFields: Object.keys(metadata), inputFields: Object.keys(input)
+    requestIdentity: typeof request === "string" && request.length > 0,
+    operationId:fingerprint(identity),
+    fields: safeKeys(data), metadataFields: safeKeys(metadata), inputFields: safeKeys(input), sourceFields: safeKeys(data.source)
   };
 }
 module.exports = {inspectAsk};
@@ -38,7 +50,10 @@ async function main() {
   const password = crypto.randomBytes(32).toString("hex");
   const token = crypto.randomBytes(32).toString("hex");
   const model = "contract-fixture";
-  const report = {runtime:lock.version, platform:process.platform, result:"BLOCKED", workspace, checks:[]};
+  const report = {runtime:lock.version, platform:process.platform, result:"BLOCKED", workspace:"isolated-fixture", checks:[]};
+  const hostReceipt=path.join(folder,"host-receipt.json");
+  const hostToken=crypto.randomBytes(16).toString("hex");
+  const reportFile=process.env.LCA_P0_CONTRACT_REPORT || path.join(folder,"contract-report.json");
   let child, provider, origin, reader;
   const abort = new AbortController();
   const deadline = setTimeout(()=>abort.abort(), 120000);
@@ -73,7 +88,12 @@ async function main() {
     const config={policies:[{action:"provider.use",resource:"*",effect:"deny"},{action:"provider.use",resource:"lca-contract",effect:"allow"}],model:"lca-contract/"+model,providers:{"lca-contract":{package:"@opencode/ai/providers/openai-compatible",settings:{baseURL:"http://127.0.0.1:"+provider.address().port+"/v1",apiKey:token},models:{[model]:{name:model,capabilities:{tools:true},limit:{context:8192,output:512}}}}}};
     const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(SystemRoot|WINDIR|PATH|TEMP|TMP|COMSPEC|PATHEXT|USERPROFILE|LOCALAPPDATA|APPDATA|ProgramFiles(?:\(x86\))?)$/i.test(k)));
     Object.assign(env,{OPENCODE_TEST_HOME:folder,OPENCODE_CONFIG_DIR:path.join(folder,"config"),XDG_CONFIG_HOME:path.join(folder,"config"),XDG_DATA_HOME:path.join(folder,"data"),XDG_CACHE_HOME:path.join(folder,"cache"),XDG_STATE_HOME:path.join(folder,"state"),OPENCODE_PASSWORD:password,OPENCODE_DISABLE_MODELS_FETCH:"1",OPENCODE_DISABLE_PROJECT_CONFIG:"1",OPENCODE_DISABLE_CLAUDE_CODE:"1",OPENCODE_CONFIG_CONTENT:JSON.stringify(config)});
-    child=spawn(binary,["serve","--hostname","127.0.0.1","--port","0"],{cwd:workspace,env,windowsHide:true,stdio:["ignore","pipe","pipe"]});
+    const repo=path.resolve(__dirname,"../../..");
+    const python=process.env.LCA_P0_PYTHON || path.join(repo,".venv","Scripts","python.exe");
+    // The native probe also uses the real Job owner. Do not kill by a stale PID.
+    child=spawn(python,["-m","agent.tools.opencode_host","--binary",binary,"--cwd",workspace,
+      "--receipt",hostReceipt,"--token",hostToken],{cwd:repo,env,windowsHide:true,stdio:["pipe","pipe","pipe"]});
+    child.stdin.on("error",()=>{});
     child.on("error",()=>abort.abort());child.stderr.resume();
     let stdout="";child.stdout.on("data",chunk=>{stdout=(stdout+chunk).slice(-4096);});
     for(let i=0;i<300&&!origin;i++){abort.signal.throwIfAborted();origin=stdout.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];if(!origin)await pause(100);}
@@ -82,6 +102,8 @@ async function main() {
     const api=async(route,method="GET",body)=>{const r=await fetch(origin+route,{method,headers,body:body===undefined?undefined:JSON.stringify(body),signal:timeout(),redirect:"error"});assert(r.ok,route+" HTTP "+r.status);if(route.endsWith("/prompt")){await r.body?.cancel();return;}const text=await r.text();return text?JSON.parse(text):undefined;};
     const info=await api("/api/info");
     assert([lock.version,lock.version.slice(1),"opencode "+lock.version].includes(info.version));
+    report.apiVersion=info.version;
+    report.apiVersionVerified=true;
     const events=await fetch(origin+"/api/event",{headers,signal:abort.signal});assert(events.ok);
     reader=events.body.getReader();
     const queued=[];
@@ -95,7 +117,7 @@ async function main() {
       // Same native session for first two and third requests: once must not persist.
       if(promptIndex===0){
         const created=await api("/api/session","POST",{title:"Shell contract fixture",location:{directory:workspace},permissions});
-        report.session=created.data.id;assert(report.session);
+        report.session=created.data.id;assert(typeof report.session==="string" && report.session.length>0);
         await api("/api/session/"+report.session+"/model","POST",{model:{id:model,providerID:"lca-contract"}});
       }
       const route="/api/session/"+report.session;
@@ -107,30 +129,43 @@ async function main() {
       const target=path.join(workspace,names[promptIndex]);
       await pause(250);
       evidence.preExecution=!fs.existsSync(target);
-      assert(evidence.preExecution,"marker appeared before approval");
-      assert(requestId,"permission request identity");
-      assert(["shell","bash"].includes(evidence.action),"unexpected native action");
-      assert(!report.checks.some(c=>c.requestId===requestId),"duplicate native permission identity");
-      if(evidence.operationId)assert(!report.checks.some(c=>c.operationId===evidence.operationId),"duplicate tool operation identity");
+      const previous=report.checks.slice();
       const once=promptIndex===1;
+      // Record partial evidence before any assertion or reply can fail.
+      const row={decision:once?"once":"reject",eventType:ask.type,expectedCommand:commands[promptIndex],expectedCwd:"isolated-fixture",requestId:fingerprint(requestId),...evidence,effect:null};
+      report.checks.push(row);
+      assert(evidence.preExecution,"marker appeared before approval");
+      assert(typeof requestId==="string" && requestId.length>0,"permission request identity");
+      assert(["shell","bash"].includes(evidence.action),"unexpected native action");
+      assert(!previous.some(c=>c.requestId===fingerprint(requestId)),"duplicate native permission identity");
+      if(evidence.operationId)assert(!previous.some(c=>c.operationId===evidence.operationId),"duplicate tool operation identity");
       await api(route+"/permission/"+encodeURIComponent(requestId)+"/reply","POST",{decision:once?"once":"reject"});
       await pending;
       await next(e=>e.data?.sessionID===report.session&&/^session\.execution\.(succeeded|failed|interrupted)$/.test(e.type));
-      evidence.effect=fs.existsSync(target)===once;
-      report.checks.push({decision:once?"once":"reject",requestId,...evidence});
-      assert(evidence.effect,"marker effect mismatch");
+      row.effect=fs.existsSync(target)===once;
+      assert(row.effect,"marker effect mismatch");
     }
-    report.result=report.checks.every(c=>c.commandExact&&c.cwdExact&&c.sessionExact&&c.operationIdentity&&c.requestIdentity&&c.preExecution&&c.effect)?"PASS":"BLOCKED";
+    report.result=report.checks.length===3&&report.checks.every(c=>c.commandExact&&c.cwdExact&&c.sessionExact&&c.operationIdentity&&c.requestIdentity&&c.preExecution&&c.effect)?"PASS":"BLOCKED";
   } catch(error){report.error=String(error.message??error);}
   finally {
     clearTimeout(deadline);abort.abort();await reader?.cancel().catch(()=>{});
     if(child?.pid&&child.exitCode===null&&child.signalCode===null){
-      spawnSync(path.join(process.env.SystemRoot??"C:\\Windows","System32","taskkill.exe"),["/PID",String(child.pid),"/T","/F"],{windowsHide:true,stdio:"ignore",timeout:8000});
-      for(let i=0;i<50&&child.exitCode===null&&child.signalCode===null;i++)await pause(100);
+      child.stdin.end();
+      for(let i=0;i<450&&child.exitCode===null&&child.signalCode===null;i++)await pause(100);
     }
     provider?.closeAllConnections();provider?.close();
-    if(child&&child.exitCode===null&&child.signalCode===null)report.result="BLOCKED";
-    fs.writeFileSync(path.join(folder,"contract-report.json"),JSON.stringify(report,null,2));
+    let receipt;
+    try{receipt=JSON.parse(fs.readFileSync(hostReceipt,"utf8"));}catch{}
+    const clean=!!child&&child.exitCode===0&&receipt?.token===hostToken&&receipt.host_pid===child.pid&&receipt.state==="clean"&&receipt.confirmed_exit===true&&receipt.active_processes===0;
+    report.cleanup={confirmed:clean,hostExitCode:child?.exitCode??null,activeProcesses:receipt?.active_processes??null,state:receipt?.state??"missing"};
+    if(!clean){
+      report.result="BLOCKED";
+      // Kill only the child handle we started, not an arbitrary process tree.
+      // Job kill-on-close is a fallback, not an exit receipt.
+      if(child&&child.exitCode===null&&child.signalCode===null)child.kill();
+    }
+    if(report.session)report.session=fingerprint(report.session);
+    fs.writeFileSync(reportFile,JSON.stringify(report,null,2));
     console.log(JSON.stringify(report,null,2));process.exitCode=report.result==="PASS"?0:1;
   }
 }
