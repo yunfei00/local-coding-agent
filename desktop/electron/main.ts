@@ -1,4 +1,5 @@
 import {computerRequest,launchComputer} from "./computerUse";
+import {TurnFollowups} from "./turnFollowups";
 import {diagnoseHistorySession} from "./recoveryDiagnostic";
 import {InteractiveTurnQueue} from "./interactiveTurnQueue";
 import {OpenCodeTaskTracker} from "./openCodeTaskTracker";
@@ -1216,7 +1217,7 @@ type OpenCodeTurn = {
   goal: string;
   projectId?: string;
   done: Promise<void>;
-  appended: Set<string>;
+  appended: TurnFollowups;
   taskId?:string;
   pauseTask?:boolean;
   verifying?:boolean;
@@ -3261,7 +3262,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
   const turnId = "turn_" + randomUUID().replace(/-/g, "");
   const startedAt = new Date().toISOString();
   broadcastAgentEvent({ type: "turn.started", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: startedAt, payload: { engine: "opencode" } });
-  const entry: OpenCodeTurn = { controller: new AbortController(), cancelled: false, outcome: "failed", threadId, goal:task?.goal ?? prompt, done: Promise.resolve(), appended: new Set(), taskId:task?.id };
+  const entry: OpenCodeTurn = { controller: new AbortController(), cancelled: false, outcome: "failed", threadId, goal:task?.goal ?? prompt, done: Promise.resolve(), appended: new TurnFollowups(), taskId:task?.id };
   activeOpenCodeTurns.set(turnId, entry);
   let acceptImages:()=>void=()=>{};
   let failImages:(error:Error)=>void=()=>{};
@@ -3786,7 +3787,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         try {
           const context = await openCodeRuntime.sessionContext(sessionId);
           recoveryFailureReason="";
-          const appended = new Set([...entry.appended].map(id=>"msg_"+id));
+          const appended = entry.appended.nativeMessageIds();
           for(const tool of recoverOpenCodeTools(context,messageId,appended))updateTool(tool);
           return recoverCompletedExchange(context,messageId,appended,text=>new OpenCodeAnswer(taggedThinking).push(text,true).text);
         } catch (error) {
@@ -4009,14 +4010,22 @@ ipcMain.handle("agent:turn-start", (_event, threadId: string, prompt: string, mo
 });
 async function appendOpenCodeTurn(threadId: string, turnId: string, prompt: string, messageId: string) {
   const turn = activeOpenCodeTurns.get(turnId);
-  if (!turn?.sessionId || turn.threadId !== threadId || turn.controller.signal.aborted) throw new Error("当前会话未在执行");
+  const sessionId = turn?.sessionId;
+  if (!turn || !sessionId || turn.threadId !== threadId || turn.controller.signal.aborted) throw new Error("当前会话未在执行");
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(messageId)) throw new Error("无效追加消息 ID");
-  if (!turn.appended.has(messageId)) {
-    if (turn.appended.size >= 20) throw new Error("追加消息达到上限");
-    turn.appended.add(messageId);
-    await openCodeRuntime.prompt(turn.sessionId, prompt, {id:"msg_"+messageId,steer:true});
-    await sendRequest("turn.record_external", "turn.recorded", { project_id:turn.projectId, role:"user", content:prompt }, {threadId});
-  }
+  if (typeof prompt !== "string" || !prompt.trim() || Buffer.byteLength(prompt)>65536) throw new Error("无效追加消息内容");
+  await turn.appended.submit(messageId, prompt, async () => {
+    try {
+      await openCodeRuntime.prompt(sessionId, prompt, {id:"msg_"+messageId,steer:true});
+    } catch (cause) {
+      throw new Error("无法确认 OpenCode 已接收追加消息", {cause});
+    }
+    try {
+      await sendRequest("turn.record_external", "turn.recorded", { project_id:turn.projectId, role:"user", content:prompt }, {threadId});
+    } catch (cause) {
+      throw new Error("OpenCode 已接收追加消息，但无法确认历史写入", {cause});
+    }
+  });
   return {type:"turn.appended", thread_id:threadId, turn_id:turnId, payload:{queued:true, message_id:messageId}};
 }
 ipcMain.handle("agent:turn-append", (_event, threadId: string, turnId: string, prompt: string, messageId: string) =>
