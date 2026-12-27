@@ -1,4 +1,5 @@
 import json
+import io
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -41,7 +42,10 @@ class ComputerUseTests(unittest.TestCase):
                 self.wfile.write(json.dumps({"message": {"content": json.dumps(replies.pop(0))}}).encode())
 
         with HTTPServer(("127.0.0.1", 0), Handler) as server:
-            self.args.url = f"http://127.0.0.1:{server.server_port}"
+            request = {"task": "test", "model": "mock", "url": f"http://127.0.0.1:{server.server_port}",
+                       "num_ctx": 8192, "num_predict": 512, "temperature": 0.25, "think": False}
+            self.args = cu.desktop_args(io.StringIO(json.dumps(request)))
+            self.args.desktop = False
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
@@ -52,6 +56,9 @@ class ComputerUseTests(unittest.TestCase):
         self.desktop.execute.assert_called_once_with(self.click, (1301, 631))
         self.assertEqual(len(requests), 2)
         self.assertEqual(requests[0][0], "/api/chat")
+        for _, body in requests:
+            self.assertEqual(body["options"], {"num_ctx": 8192, "num_predict": 512, "temperature": 0.25})
+            self.assertIs(body["think"], False)
         msg = requests[1][1]["messages"][1]
         self.assertTrue(msg["images"][0].startswith("iVBOR"))
         self.assertEqual(json.loads(msg["content"])["previous_actions"], [self.click])
@@ -75,7 +82,6 @@ class ComputerUseTests(unittest.TestCase):
             self.assertEqual(self.desktop.execute.call_count, 3)
 
     def test_desktop_consent_before_network(self):
-        import io
         request = dict(task="hello", model="vision", url="http://10.0.0.1:11434")
         args = cu.desktop_args(io.StringIO(json.dumps(request)))
         self.assertEqual(args.steps, 8)
@@ -84,7 +90,9 @@ class ComputerUseTests(unittest.TestCase):
             self.assertIn("未发送", cu.run(args, self.desktop))
             plan.assert_not_called()
         for bad in (dict(request, url="http://8.8.8.8"), dict(request, task=" "),
-                    dict(request, steps=500), dict(request, model=None)):
+                    dict(request, steps=500), dict(request, model=None), dict(request, num_ctx=True),
+                    dict(request, num_ctx=1024, num_predict=1024), dict(request, think="false"),
+                    dict(request, temperature=3)):
             with self.assertRaises(ValueError):
                 cu.desktop_args(io.StringIO(json.dumps(bad)))
 

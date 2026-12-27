@@ -13,6 +13,14 @@ it("resolves explicit Settings profile without sending credentials",()=>{
     url:"http://127.0.0.1:11434",model:"vision:7b",task:"hello"
   });
 });
+it("passes the selected profile's Ollama limits and explicit thinking mode",()=>{
+  const selected = {...catalog.profiles[0], context_window: 8192, max_output_tokens: 512,
+    temperature: 0.25, ollama_thinking: "off" as const};
+  expect(computerRequest({...catalog, profiles: [selected]}, "profile:one", "task")).toEqual({
+    url: "http://127.0.0.1:11434", model: "vision:7b", task: "task",
+    num_ctx: 8192, num_predict: 512, temperature: 0.25, think: false,
+  });
+});
 it("rejects automatic, disabled, remote and missing selections",()=>{
   for(const selection of ["auto","profile:missing",null])
     expect(()=>computerRequest(catalog,selection,"task")).toThrow();

@@ -114,11 +114,14 @@ Never supply paths or arguments. If recovery is set, the last proposal was NOT
 executed. Use only this new frame to plan. The user selects new windows. For a visible numeric result to copy, include
 "result":"42" in switch. Recover it from previous_actions in the next window.
 Do not assume a window switched until you inspect its screenshot."""
+    options = {"temperature": 0, **getattr(args, "model_options", {})}
     body = {"model": args.model, "stream": False, "format": "json",
-            "options": {"temperature": 0}, "messages": [
+            "options": options, "messages": [
                 {"role": "system", "content": prompt},
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False),
                  "images": [base64.b64encode(buffer.getvalue()).decode()]}]}
+    if getattr(args, "think", None) is not None:
+        body["think"] = args.think
     if hasattr(args,"audit"):
         args.audit["model_requests"] += 1
         args.audit["png_bytes"] += buffer.tell()
@@ -136,14 +139,33 @@ Do not assume a window switched until you inspect its screenshot."""
 
 def desktop_args(stream):
     data = json.load(stream)
-    if not isinstance(data, dict) or set(data) != {"task", "model", "url"}:
+    required = {"task", "model", "url"}
+    if not isinstance(data, dict) or not required <= data.keys() or data.keys() - required - {"num_ctx", "num_predict", "temperature", "think"}:
         raise ValueError("无效电脑操作请求")
     for key, limit in (("task", 4000), ("model", 256), ("url", 512)):
         value = data[key]
         if not isinstance(value, str) or not value.strip() or len(value) > limit:
             raise ValueError("无效参数 " + key)
     endpoint(data["url"])
-    return argparse.Namespace(**data, steps=8, desktop=True, targets={}, options={}, export_report=False)
+    model_options = {}
+    for key, lower, upper in (("num_ctx", 1024, 1048576), ("num_predict", 64, 131072)):
+        if key in data:
+            value = data[key]
+            if type(value) is not int or not lower <= value <= upper:
+                raise ValueError("无效模型参数 " + key)
+            model_options[key] = value
+    if model_options.get("num_predict", 0) >= model_options.get("num_ctx", float("inf")):
+        raise ValueError("模型输出上限必须小于上下文窗口")
+    if "temperature" in data:
+        value = data["temperature"]
+        if type(value) not in (int, float) or not 0 <= value <= 2:
+            raise ValueError("无效模型参数 temperature")
+        model_options["temperature"] = value
+    if "think" in data and type(data["think"]) is not bool:
+        raise ValueError("无效模型参数 think")
+    return argparse.Namespace(task=data["task"], model=data["model"], url=data["url"],
+                              model_options=model_options, think=data.get("think"),
+                              steps=8, desktop=True, targets={}, options={}, export_report=False)
 
 
 CALC_IDS = {f"num{i}Button" for i in range(10)} | {

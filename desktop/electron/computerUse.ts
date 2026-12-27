@@ -13,7 +13,14 @@ export function computerRequest(catalog:ModelCatalog, selection:unknown, input:u
     .replace(/^http:\/\/localhost(?=:|$)/i,"http://127.0.0.1");
   if(!/^http:\/\/(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)[\d.]+(?::\d+)?$/.test(url))
     throw new Error("电脑操作仅支持本机或内网 IPv4 的 HTTP Ollama 地址");
-  return {url,model:profile.model_id,task:input.trim()};
+  const {context_window, max_output_tokens, temperature, ollama_thinking} = profile;
+  return {
+    url, model: profile.model_id, task: input.trim(),
+    ...(context_window == null ? {} : {num_ctx: context_window}),
+    ...(max_output_tokens == null ? {} : {num_predict: max_output_tokens}),
+    ...(temperature == null ? {} : {temperature}),
+    ...(ollama_thinking === "on" || ollama_thinking === "off" ? {think: ollama_thinking === "on"} : {}),
+  };
 }
 
 export function computerFrame(line:string):string|undefined {
