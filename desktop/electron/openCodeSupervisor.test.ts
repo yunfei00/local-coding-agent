@@ -25,6 +25,27 @@ describe("diagnostic transport gate",()=>{
   });
 });
 
+describe("managed runtime transport gate",()=>{
+  it("rejects unmanaged MCP locations and native process routes before network access",async()=>{
+    const supervisor = new OpenCodeSupervisor();
+    const cwd = process.cwd();
+    (supervisor as unknown as {options: {allowPrompt: boolean; cwd: string}}).options = {allowPrompt: true, cwd};
+    const query = "?" + new URLSearchParams({"location[directory]": cwd});
+    const mcp = "/api/experimental/mcp/fixture";
+    const fetchSpy = vi.spyOn(globalThis,"fetch");
+    try {
+      for (const route of ["/api/shell", "/api/session/s/shell", "/api/pty", mcp + query + "&unexpected=1", mcp + "?location%5Bdirectory%5D=other"]) {
+        await expect(supervisor.request(route,"POST")).rejects.toThrow("Route not allowed");
+      }
+      await expect(supervisor.request(mcp + query,"DELETE")).rejects.toThrow("Sidecar unavailable");
+      await expect(supervisor.request(mcp + "/disconnect" + query,"POST")).rejects.toThrow("Sidecar unavailable");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
 describe("owned native host cleanup",()=>{
   it("retains a stopped host identity until a matching empty Job receipt exists",async()=>{
     const {mkdtemp,writeFile,rm}=await import("node:fs/promises");
