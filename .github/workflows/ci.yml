@@ -212,6 +212,10 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/desktop-live.cjs --mock
 
+      - name: Model profile deletion persists after restart
+        if: runner.os == 'Windows'
+        run: node scripts/validation/opencode/desktop-live.cjs --mock --model-deletion
+
       - name: OpenCode rate limits and partial completion
         if: runner.os == 'Windows'
         run: node scripts/validation/opencode/desktop-live.cjs --mock --model-limits
