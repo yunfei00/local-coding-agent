@@ -20,6 +20,8 @@ if (online !== undefined && !["kimi-k3.1-pro","qwen4-max","gemma4:31b","qwen3-co
   throw new Error("Select an explicitly authorized saved online model");
 }
 const mock = process.argv.includes("--mock");
+const modelDeletion = process.argv.includes("--model-deletion");
+assert(!modelDeletion || mock,"Model deletion acceptance requires an isolated catalog");
 const onlineApprovals=process.argv.includes("--online-approvals");
 assert(!onlineApprovals||mock,"Approval UI must use an isolated model fixture");
 const analysis = process.argv.includes("--large-analysis");
@@ -30,7 +32,12 @@ if(analysis){
 const proxyScope = process.argv.includes("--proxy-scope");
 assert(!proxyScope||mock,"Proxy scope acceptance requires a loopback mock provider");
 const modelLimits = mock && process.argv.includes("--model-limits");
-const model = online ?? (onlineApprovals?"approval-runner-fixture":proxyScope ? "proxy-scope-fixture" : modelLimits ? "qwen4-max" : "qwen3:4b");
+const isolatedModel = process.argv.find(arg => arg.startsWith("--ollama-model="))?.slice("--ollama-model=".length);
+if (isolatedModel !== undefined) {
+  assert(!mock && !online && process.env.LCA_TEST_OLLAMA_ORIGIN && /^[\w.:-]+$/.test(isolatedModel),
+    "An explicit Ollama model requires an isolated loopback test origin");
+}
+const model = online ?? isolatedModel ?? (onlineApprovals?"approval-runner-fixture":proxyScope ? "proxy-scope-fixture" : modelLimits ? "qwen4-max" : "qwen3:4b");
 const probeCommand = 'node -p "\'PROXY_SCOPE_ENV=\' + (process.env.HTTP_PROXY || \'NONE\')"';
 const fixtureProxy = "http://127.0.0.1:9";
 if (online && mock) throw new Error("Choose mock or online");
@@ -67,6 +74,7 @@ if (tunedOrigin) {
 let modelRequests = 0;
 let toolRequests = 0;
 let nativeShellResult = false;
+let cancelledProviderStream = false;
 let resumedPlan;
 const kimiWire = [];
 let limitAttempts = 0;
@@ -267,6 +275,14 @@ async function main() {
         return res.end(delta({role:"assistant",content:"LIMIT_CONTINUATION_READY"},null)+delta({},"stop")+"data: [DONE]\n\n");
       }
       res.writeHead(200,{"Content-Type":"text/event-stream"});
+      if (requestText.includes("OPENCODE_CANCEL_STREAM_FIXTURE")) {
+        res.once("close", () => { cancelledProviderStream = true; });
+        res.write(delta({role:"assistant",content:"<think>fixture reasoning</think>\nOPEN_CODE_PARTIAL_REPLY"},null));
+        return;
+      }
+      if (requestText.includes("OPENCODE_AFTER_CANCEL_FIXTURE")) {
+        return res.end(delta({role:"assistant",content:"OPEN_CODE_REPLY_AFTER_CANCEL"},null)+delta({},"stop")+"data: [DONE]\n\n");
+      }
       if (requestText.includes("RESUME_CHECKPOINT_FIXTURE")) {
         resumedPlan = requestText.includes("Verify saved fixture") && requestText.includes("Already wrote fixture") && requestText.includes("checkpoint_id");
         return res.end(delta({role:"assistant",content:"OPEN_CODE_RESUMED_CHECKPOINT"},null)+delta({},"stop")+"data: [DONE]\n\n");
@@ -322,7 +338,8 @@ async function main() {
       }
       const legacyPrefix = !dropText && requestText.includes("v2-tool.txt") ? "SYNTHETIC QWEN REASONING\n</think>\n" : "";
       res.write(delta({role:"assistant",content:legacyPrefix+"收到 "},null));
-      setTimeout(() => res.end(delta({content:canary},null)+delta({},"stop")+"data: [DONE]\n\n"),100);
+      const suffix = legacyPrefix ? " $\\rightarrow$" : "";
+      setTimeout(() => res.end(delta({content:canary+suffix},null)+delta({},"stop")+"data: [DONE]\n\n"),100);
     });
     await new Promise(resolve => provider.listen(0,"127.0.0.1",resolve));
     providerUrl = "http://127.0.0.1:"+provider.address().port;
@@ -381,6 +398,42 @@ async function main() {
       if (e.type === "task.updated") window.openc.push({type:e.type,task:e.payload?.task});
     });
   },{online:Boolean(online),probeCommand:proxyScope?probeCommand:undefined});
+  if (modelDeletion) {
+    const profileId = await page.evaluate(async () => {
+      const api = window.localAgent;
+      const {payload} = await api.taskRequest("","task.catalog.get");
+      const connection = {connection_id:"deletion-5090",display_name:"5090 fixture",provider_type:"ollama",
+        base_url:"http://127.0.0.1:9",credential_reference:null,enabled:true};
+      const model_profile_id = "deletion-qwen";
+      const profile = {model_profile_id,connection_id:connection.connection_id,model_id:"qwen3.5:9b",display_name:"Qwen deletion fixture"};
+      const catalog = {connections:[...payload.catalog.connections,connection],profiles:[...payload.catalog.profiles,profile]};
+      await api.taskRequest("","task.catalog.update",{catalog,config:payload.config});
+      return model_profile_id;
+    });
+    const openModels = async window => {
+      await window.getByRole("button",{name:"Settings",exact:true}).click();
+      await window.getByRole("button",{name:"Models & Routing",exact:true}).click();
+      return window.getByLabel("Edit model profile",{exact:true});
+    };
+    const profile = await openModels(page);
+    await profile.selectOption(profileId);
+    await page.getByRole("button",{name:"Delete model profile",exact:true}).click();
+    await page.getByText("删除尚未保存。",{exact:false}).waitFor();
+    const persisted = async window => window.evaluate(async () =>
+      (await window.localAgent.taskRequest("","task.catalog.get")).payload.catalog);
+    assert((await persisted(page)).profiles.some(p=>p.model_profile_id===profileId));
+    await page.getByRole("button",{name:"Save model configuration",exact:true}).click();
+    await page.getByText("删除已保存。",{exact:true}).waitFor();
+    await application.close();
+    const restarted = await launch();
+    await restarted.evaluate(() => window.localAgent.listModels());
+    const saved = await persisted(restarted);
+    assert(!saved.profiles.some(p=>p.model_profile_id===profileId));
+    assert(saved.connections.some(c=>c.connection_id==="deletion-5090"));
+    assert.equal(modelRequests,0);
+    checks.push("Settings showed pending deletion then saved profile removal across app restart and model refresh");
+    return;
+  }
   if(onlineApprovals){
     const fixture={connection_id:"approval-fixture",display_name:"Approval fixture",provider_type:"openai_compatible",
       base_url:"https://provider.example.invalid/v1",credential_reference:null,enabled:true};
@@ -524,6 +577,10 @@ async function main() {
       assert.equal(await page.locator(".message.agent").filter({hasText:"SYNTHETIC QWEN REASONING"}).count(),0);
       assert(await page.getByText("模型思考",{exact:true}).count()>0);
       checks.push("Legacy Ollama unlabelled reasoning stays out of the formal reply");
+      const math = page.locator(".message.agent").last().locator(".katex math mo");
+      await math.waitFor({state:"attached"});
+      assert.equal(await math.textContent(),"→");
+      checks.push("Electron rendered inline LaTeX in the native streamed reply");
     }
     await page.evaluate(() => {window.openc.length=0;});
     await input.fill("cross-project-check: check the fixture outside the open project");
@@ -535,6 +592,12 @@ async function main() {
     assert.match(outsideResult, /permission|denied|not allowed|outside/i);
     checks.push("OpenCode blocked a read of a sibling file before its contents reached the model");
     await checkTask(page);
+    if (!dropText) {
+      await checkCancellation(page, "OPENCODE_CANCEL_STREAM_FIXTURE");
+      await sendChat(page,"OPENCODE_AFTER_CANCEL_FIXTURE","OPEN_CODE_REPLY_AFTER_CANCEL");
+      assert(cancelledProviderStream,"Stop must close the upstream model stream");
+      checks.push("Stop closed the upstream stream and the same thread completed a new turn");
+    }
   }
   const plan = mock && !dropText ? await page.evaluate(async origin => {
     const api = window.localAgent;
@@ -688,11 +751,17 @@ async function checkChatTools(page) {
   await checkCancellation(page);
 }
 
-async function checkCancellation(page) {
+async function checkCancellation(page, prompt="慢慢撰写较长的中文说明。") {
+  await page.locator(".send-button").waitFor();
   await page.evaluate(()=>{window.openc.length=0;});
-  await page.locator(".composer textarea").fill("慢慢撰写较长的中文说明。");
-  await page.locator(".composer textarea").press("Enter");
-  await page.waitForFunction(()=>window.openc.some(event=>["turn.reasoning.delta","turn.delta","turn.failed"].includes(event.type)),null,{timeout:300_000});
+  const input=page.locator(".composer textarea");
+  await input.fill(prompt);
+  await page.waitForFunction(() => document.querySelector(".send-button")?.disabled === false);
+  await input.press("Enter");
+  await page.waitForFunction(()=>window.openc.some(event=>["turn.reasoning.delta","turn.delta","turn.failed"].includes(event.type)),
+    null,{timeout:mock ? 30_000 : 300_000});
+  const failure=await page.evaluate(()=>window.openc.find(event=>event.type==="turn.failed"));
+  assert(!failure,failure?.message);
   await page.locator(".stop-button").click();
   await page.waitForFunction(()=>window.openc.some(event=>event.type==="turn.cancelled"),null,{timeout:30_000});
   await page.locator(".send-button").waitFor();
@@ -751,7 +820,7 @@ function write(status, error) {
     diagnostic:error ?? (status === "NOT_RUN" ? "No unique, enabled HTTPS profile with the exact authorized model and a protected credential reference" : undefined),
     elapsed_ms:Date.now()-started, evidence_dir:data, native_gateway_turns:[...usage.values()],
     ...(online ? {provider_requests:requests,token_usage:status==="NOT_RUN"?0:"UNKNOWN",cost:status==="NOT_RUN"?0:"UNKNOWN"} : {})};
-  const destination = path.join(analysis?data:reports, analysis?"report.json":onlineApprovals?"v251-online-approvals.json":online ? `v2-opencode-online-${online}.json` : proxyScope ? "v250-opencode-proxy-scope.json" : modelLimits ? "v2-opencode-model-limits.json" : dropCompletion ? "v2-opencode-desktop-recovery.json" :
+  const destination = path.join(analysis?data:reports, analysis?"report.json":modelDeletion?"model-profile-deletion.json":onlineApprovals?"v251-online-approvals.json":online ? `v2-opencode-online-${online}.json` : proxyScope ? "v250-opencode-proxy-scope.json" : modelLimits ? "v2-opencode-model-limits.json" : dropCompletion ? "v2-opencode-desktop-recovery.json" :
     dropText ? "v2-opencode-desktop-text-recovery.json" : mock ? "v2-opencode-desktop-mock.json" :
     chatMatrix ? "v2-opencode-desktop-chat-matrix.json" : liveTask ? "v2-opencode-desktop-live-task.json" : tunedOrigin ? "v2-opencode-desktop-alternate-ollama.json" :
     projectWrite ? "v2-opencode-desktop-live-tool.json" : "v2-opencode-desktop-live.json");

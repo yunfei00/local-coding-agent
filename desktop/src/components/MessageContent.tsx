@@ -1,6 +1,9 @@
 import { useRef, useState } from "react";
 import Markdown, { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
 
 function CopyButton({ text, label = "Copy" }: { text: string | (() => string); label?: string }) {
   const [status, setStatus] = useState(label);
@@ -22,7 +25,7 @@ const markdownComponents: Components = {
 
 export function MessageContent({ text, markdown }: { text: string; markdown: boolean }) {
   return <div className="message-content">
-    {markdown ? <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{text}</Markdown> : <div className="plain-message">{text}</div>}
+    {markdown ? <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={markdownComponents}>{text}</Markdown> : <div className="plain-message">{text}</div>}
     {text && <CopyButton text={text} label="Copy message" />}
   </div>;
 }
