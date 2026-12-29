@@ -17,6 +17,7 @@ export type OpenCodeSupervisorOptions = {
   compatibilityProbe?: boolean;
   maxContextBytes?: number;
   toolProxyEnvironment?: Record<string,string>;
+  shellPlugin?: boolean;
 };
 export class OpenCodeSupervisor {
   private child?: ChildProcess;
@@ -132,9 +133,10 @@ export class OpenCodeSupervisor {
     const mcpInventory = managed && method==="GET" && route==="/api/mcp"+locationQuery;
     const mcpResources = managed && method==="GET" && route==="/api/mcp/resource"+locationQuery;
     const skillInventory = managed && method==="GET" && route==="/api/skill"+locationQuery;
+    const pluginInventory = managed && this.options.shellPlugin === true && method==="GET" && route==="/api/plugin"+locationQuery;
     const mcpAdmin = managed && route.endsWith(locationQuery) &&
       /^\/api\/experimental\/mcp\/[A-Za-z0-9_-]{1,80}(?:\/(?:connect|disconnect))?$/.test(route.slice(0,-locationQuery.length));
-    const allowed = mcpInventory || mcpResources || skillInventory || mcpAdmin ||
+    const allowed = mcpInventory || mcpResources || skillInventory || pluginInventory || mcpAdmin ||
       (method==="GET" && (route==="/api/info" || route==="/api/session" || route==="/api/session/active" || (session && !session[2] && session[1]))) ||
       privateContext || (method==="POST" && (route==="/api/session" || (session && (session[2]==="/interrupt" || (promptAllowed && session[2]==="/prompt"))))) ||
       (this.options.allowPrompt === true && (

@@ -27,6 +27,7 @@ import { OpenCodeChat } from "./openCodeChat";
 import { mkdtemp, open, readFile, realpath, stat, rm, writeFile } from "node:fs/promises";
 import { SidecarHttpError } from "./openCodeSupervisor";
 import { OpenCodeRuntime } from "./openCodeRuntime";
+import {startOpenCodeShellBroker} from "./openCodeShellBroker";
 import { decodeImage, fitImagesToTurn, persistImage, readHistoryImage, readSelectedImage, rendererImage, verifiedDraft } from "./imageFiles";
 import { confirmVisionSend, DEFAULT_IMAGE_PROMPT, MAX_IMAGES, MAX_SOURCE_BYTES, MAX_TURN_SOURCE_BYTES, MAX_TURN_IMAGE_BYTES, ollamaVision, parseVisionSettings, resolveVisionInput, visionIdentity,
   type ImageMeta, type VisionState } from "./visionInput";
@@ -1234,6 +1235,7 @@ type OpenCodeTask = {
 const activeOpenCodeTurns = new Map<string, OpenCodeTurn>();
 let preparingOpenCodeTask = false;
 const pendingOpenCodeApprovals = new Map<string, { sessionId: string; requestId: string; turnId: string; threadId: string; action:string; resources:string[]; sensitive:boolean }>();
+const pendingShellApprovals = new Map<string,{turnId:string;threadId:string;settle:(allowed:boolean)=>void}>();
 async function mutateSkills<T>(fn:()=>Promise<T>):Promise<T>{
   if(preparingOpenCodeTask || activeOpenCodeTurns.size || quitInProgress)throw new Error("请先结束当前任务");
   const release=await acquireEngineLease(process.env.LCA_DATA_DIR || app.getPath("userData"));
@@ -2779,6 +2781,16 @@ ipcMain.handle(
     decision: "allow_once" | "allow_turn" | "deny",
     turnId?: string
   ) => {
+    const shell = pendingShellApprovals.get(approvalId);
+    if (shell) {
+      const entry=activeOpenCodeTurns.get(shell.turnId);
+      if(!entry || entry.controller.signal.aborted || shell.turnId!==turnId ||
+          !["allow_once","allow_turn","deny"].includes(decision))throw new Error("Shell 审批已结束或无效");
+      shell.settle(decision!=="deny");
+      broadcastAgentEvent({type:"approval.resolved",thread_id:shell.threadId,turn_id:shell.turnId,
+        payload:{approval_id:approvalId,decision:decision==="deny"?"deny":"allow_once",engine:"opencode"}});
+      return {type:"approval.resolved",thread_id:shell.threadId,turn_id:shell.turnId};
+    }
     const pending = pendingOpenCodeApprovals.get(approvalId);
     if (pending) {
       const entry = activeOpenCodeTurns.get(pending.turnId);
@@ -2786,15 +2798,7 @@ ipcMain.handle(
       if (decision !== "deny" && decision !== "allow_once" && decision !== "allow_turn") throw new Error("无效审批决定");
       pendingOpenCodeApprovals.delete(approvalId);
       try {
-        if (pending.sensitive) decision = "deny";
-        if (decision !== "deny" && ["shell","bash"].includes(pending.action)) {
-          try {
-            await sendRequest("task.external.shell_check", "task.loaded", {project_id:entry.projectId,task_id:entry.taskId,
-              goal:entry.goal,commands:pending.resources},{threadId:entry.threadId});
-          } catch {
-            decision = "deny";
-          }
-        }
+        if (pending.sensitive || ["shell","bash"].includes(pending.action)) decision = "deny";
         entry.controller.signal.throwIfAborted();
         await openCodeRuntime.replyPermission(pending.sessionId, pending.requestId, decision === "deny" ? "reject" : "once");
       } catch (error) {
@@ -3275,6 +3279,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
     let follow: Promise<void> | undefined;
     let terminal = false;
     let gateway: Awaited<ReturnType<typeof startOpenCodeModel>> | undefined;
+    let shellBroker: Awaited<ReturnType<typeof startOpenCodeShellBroker>> | undefined;
     let releaseLease: EngineLease | undefined=preparedLease;
     let finalEvent: AgentEnvelope | undefined;
     let scheduleResult: ScheduledResult | undefined;
@@ -3429,7 +3434,59 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
             }});
           }});
       const toolProxy=projectId&&!scheduled?await network().scriptEnvironment(projectId):undefined;
-      await openCodeRuntime.ensureStarted(gateway.configContent, projectPath,Boolean(scheduled),visual,toolProxy);
+      const shellRequest=(operation:string,body:Record<string,unknown>={},timeout=15000)=>
+        sendRequest("task.external.shell."+operation,"task.loaded",{project_id:projectId,turn:turnId,...body},{threadId},timeout);
+      if(!scheduled && mode!=="read_only"){
+        shellBroker=await startOpenCodeShellBroker(async(input,disconnect)=>{
+          const signal=AbortSignal.any([disconnect,entry.controller.signal]);
+          if(entry.sessionId!==input.session || signal.aborted)return {error:"Shell 会话不匹配或执行已取消"};
+          if(Object.values(credentials).some(key=>key.length>=12&&input.command.includes(key)))return {error:"Shell 请求包含受保护凭据"};
+          const {payload}=await shellRequest("prepare",{...input,task_id:task?.id,goal:entry.goal,proxy:toolProxy});
+          const receipt=payload?.receipt;
+          if(typeof receipt!=="string" || payload?.command!==input.command || typeof payload.cwd!=="string")
+            return {error:"Shell 审批内容无法核对"};
+          const cwd=payload.cwd;
+          signal.throwIfAborted();
+          if(mode!=="full_access" || payload.requires_approval!==false){
+            const authorized=await new Promise<boolean>(resolve=>{
+              const approvalId="shell_"+randomUUID();
+              const close=()=>settle(false);
+              const settle=(allowed:boolean)=>{
+                clearTimeout(deadline);
+                pendingShellApprovals.delete(approvalId);
+                signal.removeEventListener("abort",close);
+                resolve(allowed);
+              };
+              const deadline=setTimeout(close,240_000);
+              pendingShellApprovals.set(approvalId,{turnId,threadId,settle});
+              signal.addEventListener("abort",close,{once:true});
+              broadcastAgentEvent({type:"approval.requested",thread_id:threadId,turn_id:turnId,payload:{
+                approval_id:approvalId,tool:"shell",arguments:{command:input.command,cwd,seconds:input.seconds,resources:[input.command]},
+                reason:"请核对实际命令和工作目录。授权仅用于本次 Shell 调用。",risk:"shell",engine:"opencode",
+              }});
+            });
+            if(!authorized)return {error:"Shell 命令未获批准"};
+          }
+          signal.throwIfAborted();
+          let cancellation:Promise<unknown>|undefined;
+          const cancel=()=>{cancellation??=shellRequest("cancel",{receipt},45_000).catch(()=>{});};
+          signal.addEventListener("abort",cancel,{once:true});
+          try {
+            const executed=await shellRequest("execute",{receipt},165_000);
+            if(executed.payload?.interrupted===true)return {error:"Shell 命令已取消"};
+            const {stdout,stderr,exitCode}=executed.payload??{};
+            if(typeof stdout!=="string"||typeof stderr!=="string"||typeof exitCode!=="number")
+              return {error:"Shell 执行结果无法确认"};
+            return {stdout,stderr,exitCode};
+          }finally{
+            signal.removeEventListener("abort",cancel);
+            if(cancellation)await cancellation;
+          }
+        });
+      }
+      const runtimeConfig = JSON.parse(gateway.configContent);
+      runtimeConfig.plugins = shellBroker?.plugins ?? ["-opencode.tool.shell"];
+      await openCodeRuntime.ensureStarted(JSON.stringify(runtimeConfig), projectPath,Boolean(scheduled),visual,toolProxy,shellBroker?.isReady);
       entry.controller.signal.throwIfAborted();
       await openCodeRuntime.registerMcpServers(projectPath,nativeMcp.servers);
       const expected=new Set(Object.keys(nativeMcp.servers));
@@ -3674,6 +3731,10 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           if (requestId) {
             const approvalId = "oc_" + requestId;
             const action = String(p.action ?? "permission");
+            if (["shell","bash","lca_broker_shell"].includes(action)) {
+              void openCodeRuntime.replyPermission(sessionId,requestId,"reject").catch(()=>entry.controller.abort());
+              return;
+            }
             const resources:string[] = Array.isArray(p.resources) ? p.resources.filter((resource:unknown)=>typeof resource === "string") : [];
             const sensitive = resources.some(resource=>Object.values(credentials).some(key=>key.length>=12 && resource.includes(key)));
             if(scheduled){
@@ -3726,12 +3787,6 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
                 void openCodeRuntime.replyPermission(sessionId,requestId,scoped ? "once" : "reject").catch(() => entry.controller.abort());
                 return;
               }
-            }
-            // Full access is explicit per-turn consent for shell execution.
-            // External directory decisions and scoped native edit checks remain separate.
-            if (mode === "full_access" && action === "shell") {
-              void openCodeRuntime.replyPermission(sessionId,requestId,!sensitive && resources.length > 0 ? "once" : "reject").catch(() => entry.controller.abort());
-              return;
             }
             pendingOpenCodeApprovals.set(approvalId, { sessionId, requestId, turnId, threadId, action, resources, sensitive });
             broadcastAgentEvent({ type: "approval.requested", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: new Date().toISOString(), payload: {
@@ -3956,6 +4011,11 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       try {
         await finishOwnedExecution(releaseLease ? [
           ["model gateway",async()=>{await gateway?.close();}],
+          ["Shell broker",async()=>{
+            if(!shellBroker)return;
+            await shellBroker.close();
+            await sendRequest("task.external.shell.clear","task.loaded",{project_id:entry.projectId,turn:turnId},{threadId},45_000);
+          }],
           ["OpenCode process tree",()=>openCodeRuntime.stop()],
         ] : [],async()=>{
           nativeClean=true;

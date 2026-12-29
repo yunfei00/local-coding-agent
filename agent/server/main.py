@@ -274,7 +274,8 @@ class AgentServer:
                         )
                         continue
 
-                    if data['type'] in {'task.model.diagnostic', 'plan.operation.review', 'task.external.prepare', 'task.external.finish'}:
+                    if data['type'] in {'task.model.diagnostic', 'plan.operation.review', 'task.external.prepare',
+                                        'task.external.finish', 'task.external.shell.execute'}:
                         diagnostic = asyncio.create_task(self.handle_message(ws, data, owned_turns))
                         diagnostic_requests.add(diagnostic)
                         diagnostic.add_done_callback(diagnostic_requests.discard)
@@ -284,6 +285,11 @@ class AgentServer:
                     break
         finally:
             self.background.clients.discard(ws)
+            try:
+                await self.tasks.opencode_shell.clear(ws)
+            except ValueError:
+                # The desktop retains its execution lease when it loses a cleanup receipt.
+                self._record_diagnostic_error("SHELL_CLEANUP_UNCONFIRMED", "OpenCode Shell websocket closed", source="opencode")
             for diagnostic in list(diagnostic_requests):
                 diagnostic.cancel()
             await asyncio.gather(*diagnostic_requests, return_exceptions=True)

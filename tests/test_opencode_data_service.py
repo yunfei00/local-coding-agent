@@ -68,6 +68,77 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["type"], "turn.recorded")
         self.assertEqual(self.project.state.get_messages(self.thread.id)[-1]["content"], "OpenCode result")
 
+    async def prepare_shell(self, command, *, workdir=".", call="call_fixture"):
+        return await self.request("task.external.shell.prepare", project_id=self.project.id,
+                                  turn="turn_fixture", session="session_fixture", message="message_fixture",
+                                  call=call, command=command, cwd=workdir, seconds=15, goal="Check fixture")
+
+    async def test_opencode_shell_executes_bound_command_in_approved_directory_once(self):
+        nested = self.repo / "work space"
+        nested.mkdir()
+        command = "Set-Content -LiteralPath proof.txt -Value approved" if os.name == "nt" else "printf approved > proof.txt"
+        request = await self.prepare_shell(command, workdir=nested.name)
+        self.assertEqual(request["type"], "task.loaded", request)
+        payload = request["payload"]
+        self.assertEqual(payload["command"], command)
+        self.assertEqual(Path(payload["cwd"]), nested.resolve())
+        scope = {"project_id": self.project.id, "turn": "turn_fixture", "receipt": payload["receipt"]}
+        changed = await self.request("task.external.shell.execute", **scope, command="echo altered")
+        self.assertEqual(changed["type"], "error")
+        wrong_turn = await self.request("task.external.shell.execute", **{**scope, "turn":"other_turn"})
+        self.assertEqual(wrong_turn["type"], "error")
+        self.assertFalse((nested / "proof.txt").exists())
+        result = await self.request("task.external.shell.execute", **scope)
+        self.assertEqual(result["payload"].get("exitCode"), 0, result)
+        self.assertEqual((nested / "proof.txt").read_text().strip(), "approved")
+        self.assertFalse((self.repo / "proof.txt").exists())
+        self.assertEqual((await self.request("task.external.shell.execute", **scope))["type"], "error")
+
+    async def test_opencode_shell_denies_outside_directory_and_revoked_permission(self):
+        outside = await self.prepare_shell("echo safe", workdir="..")
+        self.assertEqual(outside["type"], "error", outside)
+        prepared = await self.prepare_shell("echo safe")
+        self.assertEqual(prepared["type"], "task.loaded", prepared)
+        self.server.authorizations.configure("read_only", scope="project", target=self.project.id)
+        args = {"project_id": self.project.id, "turn": "turn_fixture", "receipt": prepared["payload"]["receipt"]}
+        self.assertEqual((await self.request("task.external.shell.execute", **args))["type"], "error")
+        self.assertEqual((await self.prepare_shell("echo safe", call="call_read_only"))["type"], "error")
+
+    async def test_opencode_shell_cancellation_waits_for_owned_process(self):
+        command = ("Set-Content -LiteralPath shell.pid -Value $PID; Start-Sleep -Seconds 60; "
+                   "Set-Content -LiteralPath late.txt -Value unexpected") if os.name == "nt" else (
+                   "echo $$ > shell.pid; sleep 60; echo unexpected > late.txt")
+        prepared = await self.prepare_shell(command)
+        self.assertEqual(prepared["type"], "task.loaded", prepared)
+        broker = self.server.tasks.opencode_shell
+        operation = (self.ws, self.thread.id, self.project.id, "turn_fixture", prepared["payload"]["receipt"])
+        running = asyncio.create_task(broker.execute(*operation))
+        try:
+            async with asyncio.timeout(8):
+                while not (self.repo / "shell.pid").is_file() or not (self.repo / "shell.pid").stat().st_size:
+                    await asyncio.sleep(.05)
+            pid = int((self.repo / "shell.pid").read_text())
+        finally:
+            await asyncio.wait_for(broker.cancel(*operation), 20)
+        self.assertTrue((await running)["interrupted"])
+        self.assertFalse((self.repo / "late.txt").exists())
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel.OpenProcess(0x00100000, False, pid)
+            if handle:
+                try:
+                    self.assertEqual(kernel.WaitForSingleObject(handle, 0), 0)
+                finally:
+                    kernel.CloseHandle(handle)
+        else:
+            status = Path(f"/proc/{pid}/stat")
+            self.assertTrue(not status.exists() or status.read_text().rsplit(")", 1)[1].split()[0] == "Z")
+
     async def test_online_reservations_enforce_turn_and_global_caps(self):
         response = await self.request("task.catalog.update", catalog={"connections": [CONNECTION], "profiles": [PROFILE]},
                                       config={"budget": {"api_calls": 1, "global_api_calls": 2}})

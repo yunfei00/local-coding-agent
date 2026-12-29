@@ -1,5 +1,6 @@
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import {SHELL_PERMISSION} from "./openCodeShellBroker";
 
 export type OpenCodePermissionMode = "read_only" | "workspace" | "full_access";
 export type OpenCodePermission = { action: string; resource: string; effect: "allow" | "ask" | "deny" };
@@ -9,12 +10,14 @@ export function productionPermissions(mode: OpenCodePermissionMode, mcpActions: 
     ({ action, resource: "*", effect });
   const rules = [
     rule("*", "deny"),
+    rule("shell", "deny"),
+    rule("bash", "deny"),
     rule("external_directory", mode === "full_access" ? "ask" : "deny"),
     rule("skill", "ask"),
     ...["read", "glob", "grep"].map(action => rule(action, "ask")),
   ];
   if (mode === "workspace" || mode === "full_access") {
-    rules.push(rule("edit", "ask"), rule("shell", "ask"));
+    rules.push(rule("edit", "ask"), rule(SHELL_PERMISSION, "allow"));
     for(const action of new Set(mcpActions)) {
       if(!/^mcp_[a-zA-Z0-9_-]+_[a-zA-Z0-9_-]+$/.test(action))throw new Error("Invalid native MCP action");
       rules.push(rule(action,"ask"));

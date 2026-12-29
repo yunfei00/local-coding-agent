@@ -74,6 +74,7 @@ if (tunedOrigin) {
 let modelRequests = 0;
 let toolRequests = 0;
 let nativeShellResult = false;
+const deniedShellCommand = "Set-Content -LiteralPath denied-shell.txt -Value unexpected";
 let cancelledProviderStream = false;
 let resumedPlan;
 const kimiWire = [];
@@ -283,6 +284,14 @@ async function main() {
       if (requestText.includes("OPENCODE_AFTER_CANCEL_FIXTURE")) {
         return res.end(delta({role:"assistant",content:"OPEN_CODE_REPLY_AFTER_CANCEL"},null)+delta({},"stop")+"data: [DONE]\n\n");
       }
+      if (requestText.includes("OPENCODE_DENY_SHELL_FIXTURE")) {
+        if (thisTurn.some(message=>message.role==="tool")) {
+          return res.end(delta({role:"assistant",content:"OPEN_CODE_DENIAL_RECORDED"},null)+delta({},"stop")+"data: [DONE]\n\n");
+        }
+        return res.end(delta({role:"assistant",tool_calls:[{index:0,id:"call_denied_shell",type:"function",
+          function:{name:"shell",arguments:JSON.stringify({command:deniedShellCommand,workdir:"shell fixture"})}}]},null)
+          +delta({},"tool_calls")+"data: [DONE]\n\n");
+      }
       if (requestText.includes("RESUME_CHECKPOINT_FIXTURE")) {
         resumedPlan = requestText.includes("Verify saved fixture") && requestText.includes("Already wrote fixture") && requestText.includes("checkpoint_id");
         return res.end(delta({role:"assistant",content:"OPEN_CODE_RESUMED_CHECKPOINT"},null)+delta({},"stop")+"data: [DONE]\n\n");
@@ -376,7 +385,7 @@ async function main() {
   await page.evaluate(model => window.localAgent.openProject(model), onlineProfile ?? model);
   await page.locator(".composer textarea").waitFor();
   await attachUsage(page);
-  await page.evaluate(({online,probeCommand}) => {
+  await page.evaluate(({online,probeCommand,deniedShellCommand}) => {
     window.openc = [];
     window.localAgent.onAgentEvent(e => {
       if (e.type.startsWith("turn.") || e.type.startsWith("tool.")) {
@@ -384,6 +393,12 @@ async function main() {
       }
       if (e.type === "approval.requested") {
         window.openc.push({type:e.type});
+        if(e.payload?.tool==="shell" && e.payload?.arguments?.command===deniedShellCommand){
+          window.openc.push({type:"fixture.shell.approval",cwd:e.payload.arguments.cwd,command:e.payload.arguments.command});
+          void window.localAgent.respondApproval(e.payload.approval_id,"deny",e.turn_id).catch(error=>
+            window.openc.push({type:"approval.error",message:String(error)}));
+          return;
+        }
         const allowedEdit = e.payload?.tool === "edit" && /v2-tool\.txt|calculator\.py/.test(JSON.stringify(e.payload?.arguments));
         const ownedWorktree = e.payload?.tool === "git_worktree_create" && /^task-/.test(e.payload?.arguments?.task_name ?? "");
         const fixtureShell = ["shell","bash"].includes(e.payload?.tool) &&
@@ -397,7 +412,7 @@ async function main() {
       }
       if (e.type === "task.updated") window.openc.push({type:e.type,task:e.payload?.task});
     });
-  },{online:Boolean(online),probeCommand:proxyScope?probeCommand:undefined});
+  },{online:Boolean(online),probeCommand:proxyScope?probeCommand:undefined,deniedShellCommand});
   if (modelDeletion) {
     const profileId = await page.evaluate(async () => {
       const api = window.localAgent;
@@ -593,6 +608,15 @@ async function main() {
     checks.push("OpenCode blocked a read of a sibling file before its contents reached the model");
     await checkTask(page);
     if (!dropText) {
+      const shellDirectory=path.join(project,"shell fixture");
+      fs.mkdirSync(shellDirectory);
+      await sendChat(page,"OPENCODE_DENY_SHELL_FIXTURE","OPEN_CODE_DENIAL_RECORDED");
+      const shown=await page.evaluate(()=>window.openc.find(event=>event.type==="fixture.shell.approval"));
+      assert.equal(shown?.command,deniedShellCommand);
+      assert.equal(path.relative(fs.realpathSync(shellDirectory),shown?.cwd ?? ""), "");
+      assert(!fs.existsSync(path.join(shellDirectory,"denied-shell.txt")));
+      assert(!fs.existsSync(path.join(project,"denied-shell.txt")));
+      checks.push("Denied Shell showed the exact command and absolute working directory, then produced no side effect");
       await checkCancellation(page, "OPENCODE_CANCEL_STREAM_FIXTURE");
       await sendChat(page,"OPENCODE_AFTER_CANCEL_FIXTURE","OPEN_CODE_REPLY_AFTER_CANCEL");
       assert(cancelledProviderStream,"Stop must close the upstream model stream");
