@@ -76,7 +76,8 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_opencode_shell_executes_bound_command_in_approved_directory_once(self):
         nested = self.repo / "work space"
         nested.mkdir()
-        command = "Set-Content -LiteralPath proof.txt -Value approved" if os.name == "nt" else "printf approved > proof.txt"
+        command = ("[IO.File]::WriteAllText('proof.txt','approved')" if os.name == "nt"
+                   else "printf approved > proof.txt")
         request = await self.prepare_shell(command, workdir=nested.name)
         self.assertEqual(request["type"], "task.loaded", request)
         payload = request["payload"]
