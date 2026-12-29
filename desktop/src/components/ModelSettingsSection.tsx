@@ -13,6 +13,7 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
   const [modelTests,setModelTests] = useState<Record<string,{vision?:string}>>({});
   const [selected, setSelected] = useState("");
   const [profileId, setProfileId] = useState("");
+  const [removalPending, setRemovalPending] = useState(false);
   const [key, setKey] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -29,6 +30,7 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
       if (!alive) return;
       const next = event.payload?.catalog as ModelCatalog;
       setCatalog(next); setConfig(event.payload?.config as TaskConfig); setSelected(next.connections[0]?.connection_id ?? "");
+      setRemovalPending(false);
       setChatDefault(String(event.payload?.chat_default ?? "")); setChatVision(String(event.payload?.chat_vision ?? ""));
       setModelTests(event.payload?.model_tests as typeof modelTests ?? {});
     }).catch(cause => {if (alive) setError(String(cause));});
@@ -50,7 +52,15 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
     const p: ModelProfile = {model_profile_id:crypto.randomUUID(), connection_id:selected, model_id:name, display_name:name, max_output_tokens:defaultModelOutput(connection.provider_type), context_window:null, temperature:null, pricing:null, tool_mode:"auto"};
     setCatalog({...catalog, profiles:[...catalog.profiles, p]}); setProfileId(p.model_profile_id);
   };
-  const bound = (id: string) => id === chatDefault || id === chatVision || Object.values(config.roles).some(p => p.model_profile_id === id);
+  const bound = (id: string) => id === chatDefault || id === chatVision || id === config.vision_profile_id
+    || Object.values(config.roles).some(p => p.model_profile_id === id);
+  const saveCatalog = async (next = catalog) => {
+    validateModelOutputLimits(next);
+    const {payload} = await request("task.catalog.update", {catalog:next, config, chat_default:chatDefault, chat_vision:chatVision});
+    setCatalog(payload?.catalog as ModelCatalog);
+    setConfig(payload?.config as TaskConfig);
+    setRemovalPending(false);
+  };
   return <div className="settings-section model-settings">
     <h2>Models and routing</h2><p>Connections and roles are independent of the chat Provider. Save changes here; existing tasks retain their snapshots.</p>
     {error ? <p className="error-banner" role="alert">{error}</p> : null}
@@ -59,6 +69,7 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
       <ModelTransferSettings catalog={catalog} request={request} onImported={result=>{
         const next=result.catalog as ModelCatalog;
         setCatalog(next);setConfig(result.config as TaskConfig);
+        setRemovalPending(false);
         setChatDefault(String(result.chat_default??""));setChatVision(String(result.chat_vision??""));
         setSelected(next.connections.at(-1)?.connection_id??"");setProfileId("");setKey("");setDiscovered([]);
       }}/>
@@ -76,19 +87,22 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
         {connection.provider_type === "openai_compatible" ? <>
           <label className="settings-field">API key<input aria-label="Connection API key" type="password" autoComplete="off" value={key} onChange={e => setKey(e.target.value)} /></label>
           <p>Credential: {connection.credential_reference || "No key reference"}. Keys stay in OS protected storage, or session memory when unavailable.</p>
-          <button onClick={() => void action(async () => {validateModelOutputLimits(catalog); const result = await request("task.credential.set", {connection_id:selected, api_key:key}); const next = {...catalog, connections:catalog.connections.map(c => c.connection_id === selected ? {...c, credential_reference:key ? "connection-" + selected : null} : c)}; await request("task.catalog.update", {catalog:next, config}); setCatalog(next); setKey(""); setMessage("Credential and connection reference saved: " + String(result.payload?.mode));})}>Save / clear connection key</button>
+          <button onClick={() => void action(async () => {validateModelOutputLimits(catalog); const result = await request("task.credential.set", {connection_id:selected, api_key:key}); const next = {...catalog, connections:catalog.connections.map(c => c.connection_id === selected ? {...c, credential_reference:key ? "connection-" + selected : null} : c)}; await saveCatalog(next); setKey(""); setMessage("Credential and connection reference saved: " + String(result.payload?.mode));})}>Save / clear connection key</button>
         </> : null}
         <button onClick={() => void action(async () => {
           // Save first so the tested endpoint is exactly the one displayed.
-          validateModelOutputLimits(catalog);
-          await request("task.catalog.update", {catalog, config});
+          await saveCatalog();
           const result = await request("task.connection.test", {connection_id:selected});
           const payload = result.payload ?? {};
           setStatuses(s => ({...s, [selected]:payload.online ? "Connected" : "Unavailable"}));
           setDiscovered(((payload.models ?? []) as Array<{name: string}>).map(m => m.name));
           setMessage(JSON.stringify(payload, null, 2));
         })}>Fetch model list (does not verify capabilities)</button>
-        <button onClick={() => {if (catalog.profiles.some(p => p.connection_id === selected)) {setError("Remove this connection's model profiles after rebinding roles first."); return;} setCatalog({...catalog, connections:catalog.connections.filter(c => c.connection_id !== selected)}); setSelected("");}}>Delete connection</button>
+        <button type="button" onClick={() => {
+          if (catalog.profiles.some(p => p.connection_id === selected)) {setError("请先移除此连接下的模型配置，再移除连接。"); return;}
+          setCatalog({...catalog, connections:catalog.connections.filter(c => c.connection_id !== selected)});
+          setSelected(""); setKey(""); setDiscovered([]); setError(""); setMessage(""); setRemovalPending(true);
+        }}>Delete connection</button>
         {discovered.map(name => <button key={name} onClick={() => addModel(name)}>Add model: {name}</button>)}
       </div> : null}
       <h3>Model Profiles</h3>
@@ -129,7 +143,11 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
         <label className="settings-field">Tool compatibility<select value={profile.tool_mode ?? "auto"} onChange={e => editProfile({tool_mode:e.target.value})}><option value="auto">Auto</option><option value="native">Native tools</option><option value="json">JSON compatibility</option></select></label>
         <label className="settings-field"><span>Vision image input</span><input aria-label="Profile supports vision" type="checkbox" checked={profile.supports_vision ?? false} onChange={e => editProfile({supports_vision:e.target.checked})} /><small>仅为支持图像的模型启用。勾选后，手动 OpenCode 执行将允许模型接收图片（不代表视觉测试已通过），仍遵守图片发送策略。在线模型服务可能收到图像。</small></label>
         {(["input_price", "output_price"] as const).map(k => <label className="settings-field" key={k}>{k} per million tokens<input aria-label={"Profile " + k} type="number" step="0.01" value={profile.pricing?.[k] ?? ""} onChange={e => editProfile({pricing:{...profile.pricing, [k]:e.target.value ? Number(e.target.value) : undefined}})} /></label>)}
-        <button onClick={() => {if (bound(profileId)) {setError("Rebind all roles using this model before deletion."); return;} setCatalog({...catalog, profiles:catalog.profiles.filter(p => p.model_profile_id !== profileId)}); setProfileId("");}}>Delete model profile</button>
+        <button type="button" onClick={() => {
+          if (bound(profileId)) {setError("此模型仍用于默认聊天、执行角色或视觉观察。请在下方先切换对应设置，再移除模型。"); return;}
+          setCatalog({...catalog, profiles:catalog.profiles.filter(p => p.model_profile_id !== profileId)});
+          setProfileId(""); setError(""); setMessage(""); setRemovalPending(true);
+        }}>Delete model profile</button>
       </div> : null}
       <h3>Role Routing</h3>
       <WorkflowSettings threadId={threadId} catalog={catalog}/>
@@ -151,7 +169,26 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
       <div className="model-settings-grid">{Object.entries(config.budget).map(([k,v]) => <label className="settings-field" key={k}>{k}<input aria-label={"Default " + k} type="number" min="0" value={v ?? ""} onChange={e => setConfig({...config, budget:{...config.budget, [k]:e.target.value ? Number(e.target.value) : null}})} /></label>)}
       </div>
       <p>Caps use conservative reservations and request output limits; provider tokenization and billing may differ. Failed requests retain reservations. Cost caps require configured prices.</p>
-      <div className="model-settings-save-bar"><span className="model-settings-save-note">Save changes for new tasks; running tasks keep their snapshot.</span><button onClick={() => void action(async () => {validateModelOutputLimits(catalog); const result = await request("task.catalog.update", {catalog, config,chat_default:chatDefault,chat_vision:chatVision}); setCatalog(result.payload?.catalog as ModelCatalog); setConfig(result.payload?.config as TaskConfig); if(connection?.provider_type==='openai_compatible'&&connection.enabled){try{const tested=await request('task.connection.test',{connection_id:connection.connection_id});if(tested.payload?.online!==true)throw new Error('API连接当前不可用');setStatuses(previous=>({...previous,[connection.connection_id]:'PASS'}));setMessage('模型配置已保存，API连接验证完成；运行任务快照不变。');}catch(error){setMessage('配置已保存，但连接验证失败；原配置与任务已保留。');setError(String(error));}}else setMessage('模型配置已保存，运行任务快照不变；未自动探测本地服务。');})}>Save model configuration</button></div>
+      <div className="model-settings-save-bar">
+        <span className="model-settings-save-note" role="status">{removalPending
+          ? "删除尚未保存。请点击 Save model configuration；关闭设置会放弃本次删除。"
+          : "Save changes for new tasks; running tasks keep their snapshot."}</span>
+        <button type="button" onClick={() => void action(async () => {
+          await saveCatalog();
+          if (removalPending) {setMessage("删除已保存。"); return;}
+          if (connection?.provider_type === "openai_compatible" && connection.enabled) {
+            try {
+              const tested = await request("task.connection.test", {connection_id:connection.connection_id});
+              if (tested.payload?.online !== true) throw new Error("API 连接当前不可用");
+              setStatuses(previous => ({...previous, [connection.connection_id]:"PASS"}));
+              setMessage("模型配置已保存，API连接验证完成；运行任务快照不变。");
+            } catch (error) {
+              setMessage("模型配置已保存，连接验证失败。");
+              setError(String(error));
+            }
+          } else setMessage("模型配置已保存，运行任务快照不变；未自动探测本地服务。");
+        })}>Save model configuration</button>
+      </div>
     </fieldset>
     <section aria-label="Model connection diagnostics">
       <h3>Connection diagnostics</h3>

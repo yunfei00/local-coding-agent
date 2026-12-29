@@ -60,6 +60,53 @@ describe("local model gateway",()=>{
       expect(caps).toEqual([8192,4096]);
     }finally{await gateway.close();}
   });
+  it.each([
+    ["large SSE with bounded lines", "text/event-stream", 16 * 1024, 160, false],
+    ["oversized SSE line", "text/event-stream", 1024 * 1024 + 1, 1, true],
+    ["oversized SSE stream", "text/event-stream", 16 * 1024, 300, true],
+    ["oversized JSON body", "application/json", 2 * 1024 * 1024 + 1, 1, true],
+  ] as const)("handles %s", async (_name, type, size, count, truncated) => {
+    const content = "x".repeat(size);
+    const frame = type === "text/event-stream"
+      ? `data: ${JSON.stringify({choices: [{delta: {content}}]})}\n\n`
+      : JSON.stringify({content});
+    const terminal = 'data: {"choices":[{"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+    const encoder = new TextEncoder();
+    let sent = 0;
+    const gateway = await startCompatibleGateway("fixture", {baseUrl: "http://127.0.0.1:1/v1"}, {
+      requests: 1, inputBytes: 4096, maxOutput: 8192, durationMs: 5000,
+      request: async () => new Response(new ReadableStream({
+        pull(controller) {
+          if (sent++ < count) controller.enqueue(encoder.encode(frame));
+          else {
+            if (type === "text/event-stream") controller.enqueue(encoder.encode(terminal));
+            controller.close();
+          }
+        },
+      }), {headers: {"content-type": type}}),
+    });
+    try {
+      const read = async () => {
+        const response = await fetch(`http://127.0.0.1:${gateway.port}/v1/chat/completions`, {
+          method: "POST", headers: {authorization: `Bearer ${gateway.token}`},
+          body: JSON.stringify({model: "fixture", messages: [{role: "user", content: "fixture"}], stream: true}),
+        });
+        return response.text();
+      };
+      if (truncated) await expect(read()).rejects.toThrow();
+      else {
+        const response = await read();
+        expect(response.length).toBe(frame.length * count + terminal.length);
+        expect(response.endsWith(terminal)).toBe(true);
+      }
+      await expect.poll(() => gateway.usage()).toMatchObject({
+        incompleteOutput: truncated, truncatedRequests: Number(truncated), upstreamRequests: 1,
+      });
+    } finally {
+      await gateway.close();
+    }
+  });
+
   it("authenticates, restricts model and tools, and enforces request budget",async()=>{
     let forwarded=0;
     const upstream=createServer(async(req,res)=>{

@@ -1,4 +1,5 @@
 import {computerRequest,launchComputer} from "./computerUse";
+import {TurnFollowups} from "./turnFollowups";
 import {diagnoseHistorySession} from "./recoveryDiagnostic";
 import {InteractiveTurnQueue} from "./interactiveTurnQueue";
 import {OpenCodeTaskTracker} from "./openCodeTaskTracker";
@@ -9,7 +10,8 @@ import {discoverOllamaModels} from "./ollamaDiscovery";
 import {OpenCodeHistory} from "./openCodeHistory";
 import {readProjectDiff} from "./projectDiff";
 import {searchProject} from "./projectSearch";
-import { acquireEngineLease } from "./engineLease";
+import { acquireEngineLease, type EngineLease } from "./engineLease";
+import {finishOwnedExecution, OwnedCleanupError} from "./ownedEngineLifecycle";
 import { SkillLibrary } from "./skillLibrary";
 import {buildNativeMcpConfig,serversForProject,type StoredMcpServer} from "./openCodeMcpConfig";
 import {discoverMcpTools,normalizeMcpName,summarizeMcpInput,type McpToolCatalog} from "./mcpTools";
@@ -25,6 +27,7 @@ import { OpenCodeChat } from "./openCodeChat";
 import { mkdtemp, open, readFile, realpath, stat, rm, writeFile } from "node:fs/promises";
 import { SidecarHttpError } from "./openCodeSupervisor";
 import { OpenCodeRuntime } from "./openCodeRuntime";
+import {startOpenCodeShellBroker} from "./openCodeShellBroker";
 import { decodeImage, fitImagesToTurn, persistImage, readHistoryImage, readSelectedImage, rendererImage, verifiedDraft } from "./imageFiles";
 import { confirmVisionSend, DEFAULT_IMAGE_PROMPT, MAX_IMAGES, MAX_SOURCE_BYTES, MAX_TURN_SOURCE_BYTES, MAX_TURN_IMAGE_BYTES, ollamaVision, parseVisionSettings, resolveVisionInput, visionIdentity,
   type ImageMeta, type VisionState } from "./visionInput";
@@ -729,6 +732,9 @@ function rejectPending(reason: string): void {
   }
 }
 
+class AgentRequestRejected extends Error {
+  constructor(message:string,readonly code:unknown){super(message);}
+}
 function handleAgentMessage(raw: WebSocket.RawData): void {
   let event: AgentEnvelope;
 
@@ -754,7 +760,7 @@ function handleAgentMessage(raw: WebSocket.RawData): void {
   if (event.type === "error") {
     clearTimeout(item.timer);
     pending.delete(requestId);
-    item.reject(new Error(String(event.payload?.message ?? "Agent request failed")));
+    item.reject(new AgentRequestRejected(String(event.payload?.message ?? "Agent request failed"),event.payload?.code));
     return;
   }
 
@@ -1212,10 +1218,11 @@ type OpenCodeTurn = {
   goal: string;
   projectId?: string;
   done: Promise<void>;
-  appended: Set<string>;
+  appended: TurnFollowups;
   taskId?:string;
   pauseTask?:boolean;
   verifying?:boolean;
+  cleanupBlocked?:boolean;
 };
 type OpenCodeTask = {
   id:string;
@@ -1228,6 +1235,7 @@ type OpenCodeTask = {
 const activeOpenCodeTurns = new Map<string, OpenCodeTurn>();
 let preparingOpenCodeTask = false;
 const pendingOpenCodeApprovals = new Map<string, { sessionId: string; requestId: string; turnId: string; threadId: string; action:string; resources:string[]; sensitive:boolean }>();
+const pendingShellApprovals = new Map<string,{turnId:string;threadId:string;settle:(allowed:boolean)=>void}>();
 async function mutateSkills<T>(fn:()=>Promise<T>):Promise<T>{
   if(preparingOpenCodeTask || activeOpenCodeTurns.size || quitInProgress)throw new Error("请先结束当前任务");
   const release=await acquireEngineLease(process.env.LCA_DATA_DIR || app.getPath("userData"));
@@ -1481,6 +1489,17 @@ function installedRuntimeUpdater() {
   return runtimeUpdater ??= new OpenCodeUpdateManager(app.getPath("userData"),bundled,probeOpenCodeCompatibility,
     ()=>preparingOpenCodeTask || activeOpenCodeTurns.size > 0 || quitInProgress,network().fetchFor("updates"));
 }
+async function withRuntimeMaintenance<T>(action:()=>Promise<T>):Promise<T>{
+  const release=await acquireEngineLease(process.env.LCA_DATA_DIR||app.getPath("userData"));
+  let blocked=false;
+  try{return await action();}
+  catch(error){
+    blocked=error instanceof OwnedCleanupError;
+    if(error instanceof OwnedCleanupError)await release.retain(error.resources.join(", "),error.evidence).catch(()=>{});
+    throw error;
+  }
+  finally{if(!blocked)await release();}
+}
 ipcMain.handle("agent:engine-update-check", async () => {
   const manager = installedRuntimeUpdater();
   const offer = await manager.checkForUpdates();
@@ -1495,7 +1514,7 @@ ipcMain.handle("agent:engine-update-install", async () => {
     title:"升级 OpenCode 运行时",message:`独立安装 OpenCode ${offer.version}？`,detail:"验证 SHA256 和运行协议后切换，原版本和应用历史保留。"});
   if (decision.response !== 1) return {current:manager.current().version};
   try {
-    const active = await manager.upgrade(offer,()=>openCodeRuntime.stop());
+    const active = await withRuntimeMaintenance(()=>manager.upgrade(offer,()=>openCodeRuntime.stop()));
     appendRuntimeLog("desktop.log","OpenCode runtime version activated "+active.version);
     return {current:active.version};
   } catch (error) {
@@ -1508,7 +1527,7 @@ ipcMain.handle("agent:engine-update-restore", async () => {
   const decision = await dialog.showMessageBox({type:"question",buttons:["取消","回到内置版本"],defaultId:0,cancelId:0,
     title:"回到内置 OpenCode",message:"切换为应用附带的锁定运行时？"});
   if (decision.response !== 1) return {current:manager.current().version};
-  const active = await manager.restoreBundled(()=>openCodeRuntime.stop());
+  const active = await withRuntimeMaintenance(()=>manager.restoreBundled(()=>openCodeRuntime.stop()));
   appendRuntimeLog("desktop.log","OpenCode restored to "+active.version);
   return {current:active.version};
 });
@@ -1876,8 +1895,8 @@ async function runOnlineScheduleDraft(
     const result=await new OpenCodeChat(supervisor).run(id,prompt,onText,signal);
     return {...result,usage:gateway.usage()};
   } finally {
-    try {await gateway?.close();} finally {await supervisor.stop();}
-    await release();
+    await finishOwnedExecution([["model gateway",async()=>{await gateway?.close();}],
+      ["OpenCode process tree",()=>supervisor.stop()]],undefined,release);
   }
 }
 
@@ -1907,6 +1926,7 @@ async function buildScheduledDraft(payload:Record<string,unknown>) {
   schedulerDraftController=controller;
   const parent=app.getPath("temp");
   let temp:string|undefined;
+  let retainTemp=false;
   try {
     const catalogResult=(await sendRequest("task.catalog.get","task.loaded")).payload;
     const catalog=catalogResult?.catalog as Parameters<typeof selectOpenCodeProfile>[0];
@@ -1959,10 +1979,14 @@ async function buildScheduledDraft(payload:Record<string,unknown>) {
       if(verified.length===1)options=verified[0];
     }
     return {task:{...task,next_run_at:preview.next_run_at,options},model_requests:requests};
-  }catch {throw new Error("未能生成已验证的草稿，仍可手工编辑任务");}
+  }catch(error) {
+    retainTemp=error instanceof OwnedCleanupError;
+    if(retainTemp)throw error;
+    throw new Error("未能生成已验证的草稿，仍可手工编辑任务");
+  }
   finally {
     schedulerDraftController=undefined;
-    if(temp && /^lca-scheduler-draft-[a-zA-Z0-9]+$/.test(path.relative(parent,temp))) await rm(temp,{recursive:true,force:true}).catch(()=>{});
+    if(!retainTemp && temp && /^lca-scheduler-draft-[a-zA-Z0-9]+$/.test(path.relative(parent,temp))) await rm(temp,{recursive:true,force:true}).catch(()=>{});
   }
 }
 
@@ -2757,6 +2781,16 @@ ipcMain.handle(
     decision: "allow_once" | "allow_turn" | "deny",
     turnId?: string
   ) => {
+    const shell = pendingShellApprovals.get(approvalId);
+    if (shell) {
+      const entry=activeOpenCodeTurns.get(shell.turnId);
+      if(!entry || entry.controller.signal.aborted || shell.turnId!==turnId ||
+          !["allow_once","allow_turn","deny"].includes(decision))throw new Error("Shell 审批已结束或无效");
+      shell.settle(decision!=="deny");
+      broadcastAgentEvent({type:"approval.resolved",thread_id:shell.threadId,turn_id:shell.turnId,
+        payload:{approval_id:approvalId,decision:decision==="deny"?"deny":"allow_once",engine:"opencode"}});
+      return {type:"approval.resolved",thread_id:shell.threadId,turn_id:shell.turnId};
+    }
     const pending = pendingOpenCodeApprovals.get(approvalId);
     if (pending) {
       const entry = activeOpenCodeTurns.get(pending.turnId);
@@ -2764,15 +2798,7 @@ ipcMain.handle(
       if (decision !== "deny" && decision !== "allow_once" && decision !== "allow_turn") throw new Error("无效审批决定");
       pendingOpenCodeApprovals.delete(approvalId);
       try {
-        if (pending.sensitive) decision = "deny";
-        if (decision !== "deny" && ["shell","bash"].includes(pending.action)) {
-          try {
-            await sendRequest("task.external.shell_check", "task.loaded", {project_id:entry.projectId,task_id:entry.taskId,
-              goal:entry.goal,commands:pending.resources},{threadId:entry.threadId});
-          } catch {
-            decision = "deny";
-          }
-        }
+        if (pending.sensitive || ["shell","bash"].includes(pending.action)) decision = "deny";
         entry.controller.signal.throwIfAborted();
         await openCodeRuntime.replyPermission(pending.sessionId, pending.requestId, decision === "deny" ? "reject" : "once");
       } catch (error) {
@@ -2948,15 +2974,44 @@ ipcMain.handle("agent:task-request", async (_event, threadId: string, operation:
     const continuation = operation === "task.continue" ? String(payload.prompt ?? "").trim() : "";
     if (operation === "task.continue" && (!continuation || continuation.length > 4000)) throw new Error("追加任务须为 1–4000 字");
     preparingOpenCodeTask = true;
+    let prepareLease:EngineLease|undefined;
+    let preparedTask:OpenCodeTask|undefined;
     try {
+      // Acquire before preparing a worktree: an orphaned execution must not
+      // allow even the next Task's preparation to start.
+      prepareLease=await acquireEngineLease(imageDataDir());
       const prepared = await sendRequest("task.external.prepare", "task.loaded", payload, {threadId}, 300_000);
       const task = prepared.payload?.task as OpenCodeTask;
       if (!task?.id || !path.isAbsolute(task.workspace)) throw new Error("Task 工作区准备失败");
+      preparedTask=task;
       const priorFailures = task.verification?.filter(result => !result.ok).map(result => result.summary?.slice(0,750)).slice(0,4).join("\n");
       const prompt = [task.goal, continuation, priorFailures && "上次独立验收失败：\n"+priorFailures,
         "检查实际工作区并保留已完成的变更。修复源码，保留现有测试预期。"].filter(Boolean).join("\n\n");
-      await startOpenCodeTurn(threadId, prompt, undefined, task);
+      await startOpenCodeTurn(threadId, prompt, undefined, task,undefined,undefined,[],prepareLease);
+      prepareLease=undefined; // ownership transferred to startOpenCodeTurn
       return prepared;
+    } catch(error) {
+      if(prepareLease){
+        if(preparedTask){
+          const preparedTaskId=preparedTask.id;
+          // Startup rejected before transfer. Only release after Python has
+          // acknowledged that no Task execution/verification is pending.
+          try{
+            await finishOwnedExecution([],async()=>{
+              const result=await sendRequest("task.external.finish","task.loaded",{task_id:preparedTaskId,outcome:"failed"},{threadId});
+              const state=result.payload?.task as {status?:string;cleanup_error?:unknown}|undefined;
+              if(state?.status!=="paused"||state.cleanup_error)throw new OwnedCleanupError(["Task preparation"]);
+            },prepareLease);
+          }catch{/* unknown acknowledgement: retain lease */}
+        }else if(error instanceof AgentRequestRejected && error.code!=="PROCESS_CLEANUP_FAILED"){
+          // A returned validation/approval refusal is different from lost RPC.
+          await prepareLease();
+        }else{
+          await prepareLease.retain("Task preparation acknowledgement unknown").catch(()=>{});
+          appendRuntimeLog("desktop.log","Task preparation acknowledgement unknown; execution lock retained");
+        }
+      }
+      throw error;
     } finally {
       preparingOpenCodeTask = false;
     }
@@ -3000,18 +3055,15 @@ ipcMain.handle("agent:thread-delete", async (_event, threadId:string, projectId:
           if(!(error instanceof SidecarHttpError && error.status===404))throw error;
         });
       }finally{
-        await openCodeRuntime.stop();
-        await release();
+        await finishOwnedExecution([["OpenCode process tree",()=>openCodeRuntime.stop()]],undefined,release);
       }
     }
     return sendRequest("thread.delete","thread.deleted",{project_id:projectId,cancel_tasks:true},{threadId},60_000);
   }
   for (const [, entry] of activeOpenCodeTurns.entries()) {
     if (entry.threadId === threadId) {
-      entry.cancelled = true;
-      entry.outcome = "interrupted";
-      entry.controller.abort();
-      if (entry.sessionId) await openCodeRuntime.interrupt(entry.sessionId).catch(() => {});
+      // Do not delete thread or native state while its process tree is unknown.
+      await stopOpenCodeTurn(entry);
     }
   }
   try {
@@ -3196,7 +3248,7 @@ ipcMain.handle("vision:history",async (_event,threadId:string,id:string)=>{
   if(!meta)throw new Error("图片不属于当前会话");
   return readHistoryImage(imageDataDir(),meta);
 });
-async function startOpenCodeTurn(threadId: string, prompt: string, model?: string, task?:OpenCodeTask, resumePlanId?:string, scheduled?:ScheduledTurn, images:ChatImage[]=[]): Promise<AgentEnvelope> {
+async function startOpenCodeTurn(threadId: string, prompt: string, model?: string, task?:OpenCodeTask, resumePlanId?:string, scheduled?:ScheduledTurn, images:ChatImage[]=[], preparedLease?:EngineLease): Promise<AgentEnvelope> {
   if (openCodeRuntime.bundledVersion()) installedRuntimeUpdater();
   if (runtimeUpdater?.isUpgrading()) throw new Error("OpenCode 正在升级");
   if (shuttingDown || quitInProgress) throw new Error("应用正在关闭");
@@ -3214,7 +3266,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
   const turnId = "turn_" + randomUUID().replace(/-/g, "");
   const startedAt = new Date().toISOString();
   broadcastAgentEvent({ type: "turn.started", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: startedAt, payload: { engine: "opencode" } });
-  const entry: OpenCodeTurn = { controller: new AbortController(), cancelled: false, outcome: "failed", threadId, goal:task?.goal ?? prompt, done: Promise.resolve(), appended: new Set(), taskId:task?.id };
+  const entry: OpenCodeTurn = { controller: new AbortController(), cancelled: false, outcome: "failed", threadId, goal:task?.goal ?? prompt, done: Promise.resolve(), appended: new TurnFollowups(), taskId:task?.id };
   activeOpenCodeTurns.set(turnId, entry);
   let acceptImages:()=>void=()=>{};
   let failImages:(error:Error)=>void=()=>{};
@@ -3227,7 +3279,8 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
     let follow: Promise<void> | undefined;
     let terminal = false;
     let gateway: Awaited<ReturnType<typeof startOpenCodeModel>> | undefined;
-    let releaseLease: (()=>Promise<void>) | undefined;
+    let shellBroker: Awaited<ReturnType<typeof startOpenCodeShellBroker>> | undefined;
+    let releaseLease: EngineLease | undefined=preparedLease;
     let finalEvent: AgentEnvelope | undefined;
     let scheduleResult: ScheduledResult | undefined;
     const drainEvents = async () => {
@@ -3322,7 +3375,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       }
       if(!scheduled) credentials["legacy-openai"] = currentOpenAIKey() ?? "";
       entry.controller.signal.throwIfAborted();
-      releaseLease = await acquireEngineLease(process.env.LCA_DATA_DIR || app.getPath("userData"));
+      releaseLease ??= await acquireEngineLease(process.env.LCA_DATA_DIR || app.getPath("userData"));
       const globalSkills=skillLibrary(), localSkills=projectSkills(String(projectId));
       const skillsAllowed=scheduled?.run.options?.skills??[];
       const installedSkills=!scheduled||skillsAllowed.length ? managedSkillIds(await globalSkills.list(),await localSkills.list()) : new Set<string>();
@@ -3381,7 +3434,59 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
             }});
           }});
       const toolProxy=projectId&&!scheduled?await network().scriptEnvironment(projectId):undefined;
-      await openCodeRuntime.ensureStarted(gateway.configContent, projectPath,Boolean(scheduled),visual,toolProxy);
+      const shellRequest=(operation:string,body:Record<string,unknown>={},timeout=15000)=>
+        sendRequest("task.external.shell."+operation,"task.loaded",{project_id:projectId,turn:turnId,...body},{threadId},timeout);
+      if(!scheduled && mode!=="read_only"){
+        shellBroker=await startOpenCodeShellBroker(async(input,disconnect)=>{
+          const signal=AbortSignal.any([disconnect,entry.controller.signal]);
+          if(entry.sessionId!==input.session || signal.aborted)return {error:"Shell 会话不匹配或执行已取消"};
+          if(Object.values(credentials).some(key=>key.length>=12&&input.command.includes(key)))return {error:"Shell 请求包含受保护凭据"};
+          const {payload}=await shellRequest("prepare",{...input,task_id:task?.id,goal:entry.goal,proxy:toolProxy});
+          const receipt=payload?.receipt;
+          if(typeof receipt!=="string" || payload?.command!==input.command || typeof payload.cwd!=="string")
+            return {error:"Shell 审批内容无法核对"};
+          const cwd=payload.cwd;
+          signal.throwIfAborted();
+          if(mode!=="full_access" || payload.requires_approval!==false){
+            const authorized=await new Promise<boolean>(resolve=>{
+              const approvalId="shell_"+randomUUID();
+              const close=()=>settle(false);
+              const settle=(allowed:boolean)=>{
+                clearTimeout(deadline);
+                pendingShellApprovals.delete(approvalId);
+                signal.removeEventListener("abort",close);
+                resolve(allowed);
+              };
+              const deadline=setTimeout(close,240_000);
+              pendingShellApprovals.set(approvalId,{turnId,threadId,settle});
+              signal.addEventListener("abort",close,{once:true});
+              broadcastAgentEvent({type:"approval.requested",thread_id:threadId,turn_id:turnId,payload:{
+                approval_id:approvalId,tool:"shell",arguments:{command:input.command,cwd,seconds:input.seconds,resources:[input.command]},
+                reason:"请核对实际命令和工作目录。授权仅用于本次 Shell 调用。",risk:"shell",engine:"opencode",
+              }});
+            });
+            if(!authorized)return {error:"Shell 命令未获批准"};
+          }
+          signal.throwIfAborted();
+          let cancellation:Promise<unknown>|undefined;
+          const cancel=()=>{cancellation??=shellRequest("cancel",{receipt},45_000).catch(()=>{});};
+          signal.addEventListener("abort",cancel,{once:true});
+          try {
+            const executed=await shellRequest("execute",{receipt},165_000);
+            if(executed.payload?.interrupted===true)return {error:"Shell 命令已取消"};
+            const {stdout,stderr,exitCode}=executed.payload??{};
+            if(typeof stdout!=="string"||typeof stderr!=="string"||typeof exitCode!=="number")
+              return {error:"Shell 执行结果无法确认"};
+            return {stdout,stderr,exitCode};
+          }finally{
+            signal.removeEventListener("abort",cancel);
+            if(cancellation)await cancellation;
+          }
+        });
+      }
+      const runtimeConfig = JSON.parse(gateway.configContent);
+      runtimeConfig.plugins = shellBroker?.plugins ?? ["-opencode.tool.shell"];
+      await openCodeRuntime.ensureStarted(JSON.stringify(runtimeConfig), projectPath,Boolean(scheduled),visual,toolProxy,shellBroker?.isReady);
       entry.controller.signal.throwIfAborted();
       await openCodeRuntime.registerMcpServers(projectPath,nativeMcp.servers);
       const expected=new Set(Object.keys(nativeMcp.servers));
@@ -3626,6 +3731,10 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           if (requestId) {
             const approvalId = "oc_" + requestId;
             const action = String(p.action ?? "permission");
+            if (["shell","bash","lca_broker_shell"].includes(action)) {
+              void openCodeRuntime.replyPermission(sessionId,requestId,"reject").catch(()=>entry.controller.abort());
+              return;
+            }
             const resources:string[] = Array.isArray(p.resources) ? p.resources.filter((resource:unknown)=>typeof resource === "string") : [];
             const sensitive = resources.some(resource=>Object.values(credentials).some(key=>key.length>=12 && resource.includes(key)));
             if(scheduled){
@@ -3678,12 +3787,6 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
                 void openCodeRuntime.replyPermission(sessionId,requestId,scoped ? "once" : "reject").catch(() => entry.controller.abort());
                 return;
               }
-            }
-            // Full access is explicit per-turn consent for shell execution.
-            // External directory decisions and scoped native edit checks remain separate.
-            if (mode === "full_access" && action === "shell") {
-              void openCodeRuntime.replyPermission(sessionId,requestId,!sensitive && resources.length > 0 ? "once" : "reject").catch(() => entry.controller.abort());
-              return;
             }
             pendingOpenCodeApprovals.set(approvalId, { sessionId, requestId, turnId, threadId, action, resources, sensitive });
             broadcastAgentEvent({ type: "approval.requested", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: new Date().toISOString(), payload: {
@@ -3739,7 +3842,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         try {
           const context = await openCodeRuntime.sessionContext(sessionId);
           recoveryFailureReason="";
-          const appended = new Set([...entry.appended].map(id=>"msg_"+id));
+          const appended = entry.appended.nativeMessageIds();
           for(const tool of recoverOpenCodeTools(context,messageId,appended))updateTool(tool);
           return recoverCompletedExchange(context,messageId,appended,text=>new OpenCodeAnswer(taggedThinking).push(text,true).text);
         } catch (error) {
@@ -3897,45 +4000,58 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       }
     } finally {
       entry.controller.abort();
-      await drainEvents();
-      closeToolCards?.();
-      await gateway?.close().catch(() => {});
+      try{await drainEvents();closeToolCards?.();}
+      catch{terminal=false;entry.outcome="failed";end("turn.failed","执行事件流清理失败");}
       if (entry.sessionId && (entry.cancelled || !terminal)) {
         await openCodeRuntime.interrupt(entry.sessionId).catch(() => {});
       }
-      // Stop native MCP child processes even when startup failed before session creation.
-      let schedulerCleanupFailed=false;
-      await openCodeRuntime.stop().catch(() => {
-        if (!scheduled) return;
-        schedulerCleanupFailed=true;
-        appendRuntimeLog("desktop.log","Scheduled OpenCode cleanup failed; execution lock retained");
-        scheduleResult={state:scheduleResult?.state==="succeeded"?"partial":"failed",
-          code:"SESSION_CLEANUP_FAILED",model:scheduleResult?.model};
-      });
-      if (task) {
-        try {
+      // Never touch a shared runtime when admission failed before acquiring its lock.
+      let nativeClean=false;
+      let cleanupBlocked=false;
+      try {
+        await finishOwnedExecution(releaseLease ? [
+          ["model gateway",async()=>{await gateway?.close();}],
+          ["Shell broker",async()=>{
+            if(!shellBroker)return;
+            await shellBroker.close();
+            await sendRequest("task.external.shell.clear","task.loaded",{project_id:entry.projectId,turn:turnId},{threadId},45_000);
+          }],
+          ["OpenCode process tree",()=>openCodeRuntime.stop()],
+        ] : [],async()=>{
+          nativeClean=true;
+          if(!task)return;
           const outcome = entry.cancelled ? (entry.pauseTask ? "paused" : "cancelled") :
-            terminal && entry.outcome === "succeeded" ? "succeeded" : partial ? "partial" : "failed";
+            releaseLease && terminal && entry.outcome === "succeeded" ? "succeeded" : partial ? "partial" : "failed";
           entry.verifying = outcome === "succeeded";
           const result = await sendRequest("task.external.finish", "task.loaded", {project_id:entry.projectId,task_id:task.id,outcome,
             interruption_reason:interruptionMessage}, {threadId}, 600_000);
           broadcastAgentEvent({type:"task.updated",thread_id:threadId,turn_id:turnId,payload:result.payload});
-          const state = result.payload?.task as {status?:string;reason?:string}|undefined;
-          if (outcome === "succeeded" && state?.status !== "awaiting_approval") {
-            end("turn.failed", state?.reason ?? "独立验收未通过");
-          }
-        } catch (error) {
-          end("turn.failed",String(error));
+          const state = result.payload?.task as {status?:string;reason?:string;cleanup_error?:unknown}|undefined;
+          if(!state?.status || state.cleanup_error)throw new OwnedCleanupError(["Python verification"]);
+          if (outcome === "succeeded" && state.status !== "awaiting_approval") end("turn.failed", state.reason ?? "独立验收未通过");
+        },releaseLease);
+      } catch (error) {
+        cleanupBlocked=true;
+        entry.cleanupBlocked=true;
+        entry.outcome="failed";
+        appendRuntimeLog("desktop.log","Execution cleanup/finalization unconfirmed; execution lock retained");
+        scheduleResult={state:"failed",code:"SESSION_CLEANUP_FAILED",model:scheduleResult?.model};
+        end("turn.failed","无法确认执行清理或验收收据，已保留任务锁。请检查本机诊断。");
+        if(!nativeClean&&task){
+          try{
+            const result=await sendRequest("task.external.finish","task.loaded",{project_id:entry.projectId,task_id:task.id,
+              outcome:"cleanup_failed"},{threadId});
+            broadcastAgentEvent({type:"task.updated",thread_id:threadId,turn_id:turnId,payload:result.payload});
+          }catch{/* The lease is still retained, even if the data service is unavailable. */}
         }
       }
-      if (!schedulerCleanupFailed) await releaseLease?.().catch(() => {});
       for (const [id, pending] of pendingOpenCodeApprovals) {
         if (pending.turnId === turnId) pendingOpenCodeApprovals.delete(id);
       }
       activeOpenCodeTurns.delete(turnId);
       scheduled?.signal.removeEventListener("abort",cancelScheduled);
       scheduled?.complete(scheduleResult??{state:"failed",code:"SMART_EXECUTION_FAILED"});
-      if (entry.cancelled) end("turn.cancelled");
+      if (entry.cancelled && !cleanupBlocked) end("turn.cancelled");
       if (finalEvent) broadcastAgentEvent(finalEvent);
     }
   })();
@@ -3954,14 +4070,22 @@ ipcMain.handle("agent:turn-start", (_event, threadId: string, prompt: string, mo
 });
 async function appendOpenCodeTurn(threadId: string, turnId: string, prompt: string, messageId: string) {
   const turn = activeOpenCodeTurns.get(turnId);
-  if (!turn?.sessionId || turn.threadId !== threadId || turn.controller.signal.aborted) throw new Error("当前会话未在执行");
+  const sessionId = turn?.sessionId;
+  if (!turn || !sessionId || turn.threadId !== threadId || turn.controller.signal.aborted) throw new Error("当前会话未在执行");
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(messageId)) throw new Error("无效追加消息 ID");
-  if (!turn.appended.has(messageId)) {
-    if (turn.appended.size >= 20) throw new Error("追加消息达到上限");
-    turn.appended.add(messageId);
-    await openCodeRuntime.prompt(turn.sessionId, prompt, {id:"msg_"+messageId,steer:true});
-    await sendRequest("turn.record_external", "turn.recorded", { project_id:turn.projectId, role:"user", content:prompt }, {threadId});
-  }
+  if (typeof prompt !== "string" || !prompt.trim() || Buffer.byteLength(prompt)>65536) throw new Error("无效追加消息内容");
+  await turn.appended.submit(messageId, prompt, async () => {
+    try {
+      await openCodeRuntime.prompt(sessionId, prompt, {id:"msg_"+messageId,steer:true});
+    } catch (cause) {
+      throw new Error("无法确认 OpenCode 已接收追加消息", {cause});
+    }
+    try {
+      await sendRequest("turn.record_external", "turn.recorded", { project_id:turn.projectId, role:"user", content:prompt }, {threadId});
+    } catch (cause) {
+      throw new Error("OpenCode 已接收追加消息，但无法确认历史写入", {cause});
+    }
+  });
   return {type:"turn.appended", thread_id:threadId, turn_id:turnId, payload:{queued:true, message_id:messageId}};
 }
 ipcMain.handle("agent:turn-append", (_event, threadId: string, turnId: string, prompt: string, messageId: string) =>
@@ -3974,6 +4098,7 @@ async function stopOpenCodeTurn(turn:OpenCodeTurn, pause = false) {
     await sendRequest("task.external.stop", "task.loaded", {project_id:turn.projectId,task_id:turn.taskId,pause}, {threadId:turn.threadId});
   }
   await turn.done;
+  if(turn.cleanupBlocked)throw new Error("无法确认执行已停止，任务锁仍保留");
 }
 ipcMain.handle("agent:turn-cancel", async (_event, turnId: string) => {
   const oc = activeOpenCodeTurns.get(turnId);

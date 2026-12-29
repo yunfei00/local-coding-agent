@@ -4,7 +4,8 @@ import path from "node:path";
 
 // Same on-disk protocol as agent/core/engine_lease.py.
 // A dead owner does not prove its child processes have stopped.
-export async function acquireEngineLease(dataDir:string):Promise<()=>Promise<void>>{
+export type EngineLease=(()=>Promise<void>) & {retain:(reason:string,evidence?:readonly string[])=>Promise<void>};
+export async function acquireEngineLease(dataDir:string):Promise<EngineLease>{
   await mkdir(dataDir,{recursive:true});
   const lock=path.join(await realpath(dataDir),"engine-execution.lock");
   const owner=path.join(lock,"owner");
@@ -32,12 +33,24 @@ export async function acquireEngineLease(dataDir:string):Promise<()=>Promise<voi
     await rmdir(lock).catch(()=>{});
     throw error;
   }
-  let released=false;
-  return async()=>{
+  let released=false,retained=false;
+  const release=async()=>{
     if(released)return;
+    if(retained)throw new Error("Engine lease retained for recovery");
     if(await readFile(owner,"ascii")!==token)throw new Error("Engine lease ownership changed");
     await unlink(owner);
     await rmdir(lock);
     released=true;
   };
+  return Object.assign(release,{retain:async(reason:string,evidence:readonly string[]=[])=>{
+    if(released)throw new Error("Engine lease already released");
+    retained=true;
+    if(await readFile(owner,"ascii")!==token)throw new Error("Engine lease ownership changed");
+    // No commands, model outputs, or configuration secrets in this record.
+    await writeFile(path.join(lock,"diagnostic.json"),JSON.stringify({
+      at:new Date().toISOString(),reason:reason.slice(0,300),evidence:evidence.slice(0,20),
+    }),{flag:"wx",encoding:"utf8"}).catch(error=>{
+      if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;
+    });
+  }});
 }

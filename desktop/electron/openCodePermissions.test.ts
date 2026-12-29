@@ -55,3 +55,13 @@ it("grants only explicitly registered MCP actions and never in read-only mode",(
  }
  expect(productionPermissions("read_only",[action]).some(rule=>rule.action===action)).toBe(false);
 });
+
+it("denies native Shell aliases and only admits the brokered action in writable modes",()=>{
+  for (const mode of ["workspace","read_only","full_access"] as const) {
+    const permissions=productionPermissions(mode);
+    for(const action of ["shell","bash"]) {
+      expect(permissions.filter(rule=>rule.action===action)).toEqual([{action,resource:"*",effect:"deny"}]);
+    }
+    expect(permissions.some(rule=>rule.action==="lca_broker_shell" && rule.effect==="allow")).toBe(mode!=="read_only");
+  }
+});

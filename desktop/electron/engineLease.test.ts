@@ -16,6 +16,18 @@ describe("shared engine lease",()=>{
       await next();
     }finally{await rm(root,{recursive:true,force:true});}
   });
+  it("records unknown cleanup and cannot release a retained owner",async()=>{
+    const root=await mkdtemp(path.join(tmpdir(),"lca-lease-"));
+    try{
+      const release=await acquireEngineLease(root);
+      await release.retain("OpenCode Job receipt",["receipt-fixture.json"]);
+      await expect(release()).rejects.toThrow(/retained/);
+      await expect(acquireEngineLease(root)).rejects.toThrow(/引擎执行锁已存在/);
+      const info=JSON.parse(await readFile(path.join(root,"engine-execution.lock","diagnostic.json"),"utf8"));
+      expect(info).toMatchObject({reason:"OpenCode Job receipt",evidence:["receipt-fixture.json"]});
+      expect(await readFile(path.join(root,"engine-execution.lock","owner"),"ascii")).toMatch(/^\d+:/);
+    }finally{await rm(root,{recursive:true,force:true});}
+  });
   it("does not reclaim an incomplete or orphaned lock",async()=>{
     const root=await mkdtemp(path.join(tmpdir(),"lca-lease-"));
     try{

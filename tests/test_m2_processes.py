@@ -124,6 +124,12 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
         result=await self.tools.execute('read_process',{'process_id':session.id},owner_id='cleanup-fault')
         self.assertFalse(result.ok)
         self.assertEqual(result.data['error_code'],'PROCESS_CLEANUP_FAILED')
+        # Repeated cleanup must retain the failed ownership evidence rather
+        # than silently report a clean owner on the next call.
+        for _ in range(2):
+            with self.assertRaises(ToolError):
+                await self.tools.processes.close_owner("cleanup-fault")
+            self.assertIs(self.tools.processes.get(session.id, "cleanup-fault"), session)
         # The injected diagnostic must not leave a failing future in teardown.
         self.tools.processes.sessions.pop(session.id)
 

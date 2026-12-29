@@ -306,6 +306,11 @@ class ProcessManager:
         env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
         if owned_environment is not None:
             env = dict(owned_environment)
+            if os.name == "nt" and Path(executable).name.lower() == "powershell.exe":
+                # Seed the Windows PowerShell module root without inheriting PowerShell 7 paths.
+                modules = Path(executable).with_name("Modules")
+                if modules.is_dir() and not any(key.upper() == "PSMODULEPATH" for key in env):
+                    env["PSModulePath"] = str(modules)
         if arguments.get("isolated_cwd") is True:
             env["LCA_PROJECT_ROOT"] = str(self.workspace.root)
         if self.project_path_prefix:env['PATH']=os.pathsep.join([*self.project_path_prefix,env.get('PATH','')])
@@ -474,8 +479,10 @@ class ProcessManager:
                     await self.stop(ident, owner=owner, reason="scope_finished")
                     results.append(s.result().data)
                 except Exception as exc:
+                    # Retain the failed session and its owner. Repeated cleanup
+                    # must not turn an unknown process tree into an empty scope.
                     errors.append(f'{s.id}: {s.error or type(exc).__name__}')
-                finally:
+                else:
                     self.sessions.pop(ident, None)
         if errors:
             raise ToolError("PROCESS_CLEANUP_FAILED", "Process cleanup failed; inspect process logs: " + ", ".join(errors))

@@ -1,6 +1,7 @@
 import {mkdtemp,rm} from "node:fs/promises";
 import path from "node:path";
 import {acquireEngineLease} from "./engineLease";
+import {finishOwnedExecution} from "./ownedEngineLifecycle";
 import {OpenCodeSupervisor} from "./openCodeSupervisor";
 import {OpenCodeAdapter} from "./engineAdapter";
 import {OpenCodeChat} from "./openCodeChat";
@@ -53,17 +54,12 @@ export async function readOnlyOpenCodeAnalysis(input:{
     if(status&&status>=400)return {failure:"unavailable" as const};
     return {failure:"no_response" as const};
   }finally{
-    try{
-      try{
-        if(gateway)input.onUsage?.(gateway.usage());
-      }finally{
-        try{await gateway?.close();}finally{await supervisor.stop();}
-      }
-    }finally{
-      try{await release();}finally{
-        if(folder&&/^lca-analysis-[a-z0-9]+$/i.test(path.relative(input.temp,folder)))
-          await rm(folder,{recursive:true,force:true}).catch(()=>{});
-      }
+    try{if(gateway)input.onUsage?.(gateway.usage());}
+    finally{
+      await finishOwnedExecution([["model gateway",async()=>{await gateway?.close();}],
+        ["OpenCode process tree",()=>supervisor.stop()]],undefined,release);
+      if(folder&&/^lca-analysis-[a-z0-9]+$/i.test(path.relative(input.temp,folder)))
+        await rm(folder,{recursive:true,force:true}).catch(()=>{});
     }
   }
 }

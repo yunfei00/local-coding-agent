@@ -9,6 +9,7 @@ import { EngineEventBridge, type EventSource } from "./engineEventBridge";
 import { EngineSessionStore } from "./engineSessionStore";
 import { buildOpenCodeConfig } from "./openCodeConfig";
 import { OpenCodeSupervisor } from "./openCodeSupervisor";
+import {OwnedCleanupError} from "./ownedEngineLifecycle";
 import { productionPermissions, type OpenCodePermissionMode } from "./openCodePermissions";
 import type {RuntimeVersion} from "./openCodeUpdateManager";
 
@@ -73,7 +74,8 @@ export class OpenCodeRuntime implements EventSource {
     return undefined;
   }
 
-  async ensureStarted(configContent: string, cwd: string, temporary = false, visual = false, toolProxyEnvironment?:Record<string,string>): Promise<void> {
+  async ensureStarted(configContent: string, cwd: string, temporary = false, visual = false, toolProxyEnvironment?:Record<string,string>,
+    shellPluginReady?:()=>boolean): Promise<void> {
     if (!path.isAbsolute(cwd)) throw new Error("OpenCode requires an explicit project directory");
     const wantedCwd = path.resolve(cwd);
     const hash = createHash("sha256").update(configContent).update(JSON.stringify(toolProxyEnvironment??{})).digest("hex");
@@ -81,12 +83,12 @@ export class OpenCodeRuntime implements EventSource {
     if (this.stopping) await this.stopping;
     if (!temporary && !this.temporaryRoot && this.supervisor.isRunning() && this.cwd === wantedCwd && this.configHash === hash) return;
     if (this.root || this.temporaryRoot) await this.stop();
-    this.starting = this.start(configContent, wantedCwd, hash, temporary,visual,toolProxyEnvironment).finally(() => { this.starting = undefined; });
+    this.starting = this.start(configContent, wantedCwd, hash, temporary,visual,toolProxyEnvironment,shellPluginReady).finally(() => { this.starting = undefined; });
     return this.starting;
   }
 
   private async start(configContent: string, cwd: string, hash: string, temporary: boolean, visual:boolean,
-    toolProxyEnvironment?:Record<string,string>): Promise<void> {
+    toolProxyEnvironment?:Record<string,string>,shellPluginReady?:()=>boolean): Promise<void> {
     const binary = this.resolveBinary();
     if (!binary) throw new Error("OpenCode runtime not found. Install bundled runtime or set LCA_OPENCODE_BINARY.");
     const project = createHash("sha256").update(process.platform === "win32" ? cwd.toLowerCase() : cwd).digest("hex");
@@ -98,6 +100,9 @@ export class OpenCodeRuntime implements EventSource {
       path.join(app.getPath("userData"), namespace, project);
     if(temporary) this.temporaryRoot=root;
     this.binaryPath = binary;
+    // Retain startup ownership even if readiness/authentication fails.
+    this.root = root;
+    this.cwd = cwd;
     await this.supervisor.start(binary, root, {
       configContent,
       allowPrompt: true,
@@ -105,8 +110,22 @@ export class OpenCodeRuntime implements EventSource {
       binarySha256: selected.sha256,
       cwd,
       toolProxyEnvironment,
+      shellPlugin:Boolean(shellPluginReady),
       maxContextBytes:MAX_FILE_CONTEXT_BYTES,
     });
+    if(shellPluginReady){
+      const route="/api/plugin?"+new URLSearchParams({"location[directory]":cwd});
+      const deadline=performance.now()+12_000;
+      let active=false;
+      do{
+        const {data}=await this.request(route) as {data?:Array<{id:string;state?:{status?:string}}>};
+        const plugin=data?.find(item=>item.id==="lca-production-shell");
+        if(plugin?.state?.status==="failed")break;
+        active=plugin?.state?.status==="active" && shellPluginReady();
+        if(!active)await delay(100);
+      }while(!active && performance.now()<deadline);
+      if(!active)throw new Error("OpenCode Shell 审批准入未通过，执行已停止");
+    }
     this.root = root;
     this.cwd = cwd;
     this.configHash = hash;
@@ -124,8 +143,11 @@ export class OpenCodeRuntime implements EventSource {
           await rm(this.temporaryRoot,{recursive:true,force:true,maxRetries:2,retryDelay:100});
           this.temporaryRoot=undefined;
         }
+        this.root = undefined; this.cwd = undefined; this.configHash = undefined; this.store = undefined;
+      } catch(error) {
+        throw error instanceof OwnedCleanupError?error:new OwnedCleanupError(["OpenCode runtime"]);
       }
-      finally { this.root = undefined; this.cwd = undefined; this.configHash = undefined; this.store = undefined; this.stopping = undefined; }
+      finally { this.stopping = undefined; }
     })();
     return this.stopping;
   }

@@ -4,6 +4,7 @@ import { EngineEventBridge } from "./engineEventBridge";
 import { buildLocalModelConfig } from "./openCodeModelConfig";
 import { recoverCompletedExchange } from "./openCodeRecovery";
 import { OpenCodeSupervisor } from "./openCodeSupervisor";
+import {cleanupOwnedResources} from "./ownedEngineLifecycle";
 import type {RuntimeProbe} from "./openCodeUpdateManager";
 
 export const probeOpenCodeCompatibility: RuntimeProbe = async (candidate, directory) => {
@@ -84,7 +85,7 @@ export const probeOpenCodeCompatibility: RuntimeProbe = async (candidate, direct
     clearTimeout(timer);
     signal.abort();
     await follow?.catch(()=>{});
-    try {await supervisor.stop();}
-    finally {await new Promise<void>(resolve=>{provider.close(()=>resolve());provider.closeAllConnections();});}
+    await cleanupOwnedResources([["OpenCode compatibility process tree",()=>supervisor.stop()],
+      ["compatibility mock provider",()=>new Promise<void>(resolve=>{provider.close(()=>resolve());provider.closeAllConnections();})]]);
   }
 };

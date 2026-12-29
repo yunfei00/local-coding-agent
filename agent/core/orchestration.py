@@ -60,7 +60,9 @@ class TaskService:
         self.provider_factory_override = None  # Dependency injection for deterministic tests.
         self.credentials = {}  # Memory only; Electron safeStorage owns persistence.
         from agent.core.model_diagnostics import ModelDiagnostics
+        from agent.core.opencode_shell import OpenCodeShell
         self.model_diagnostics = ModelDiagnostics()
+        self.opencode_shell = OpenCodeShell(self)
 
     def catalog(self):
         return ModelCatalog(self.server.store, self.server.settings)
@@ -305,6 +307,25 @@ class TaskService:
                         self.external_verifications[task["id"]] = (verification[0], status)
                         verification[0].cancel()
                     result = {"stopping": verification is not None}
+                elif kind in {"task.external.shell.prepare", "task.external.shell.execute",
+                              "task.external.shell.cancel", "task.external.shell.clear"}:
+                    if not self.server.data_service:
+                        raise ValueError("Shell broker requires the desktop data service")
+                    broker = self.opencode_shell
+                    if kind.endswith(".prepare"):
+                        result = await broker.prepare(ws, thread_id, project, payload)
+                    elif kind.endswith(".execute"):
+                        if set(payload) != {"project_id", "turn", "receipt"}:
+                            raise ValueError("Shell execution accepts only the approved receipt")
+                        result = await broker.execute(ws, thread_id, project.id, payload["turn"], payload["receipt"])
+                    elif kind.endswith(".cancel"):
+                        await broker.cancel(ws, thread_id, project.id, payload.get("turn"), payload.get("receipt"))
+                        result = {"clean": True}
+                    else:
+                        if not isinstance(payload.get("turn"), str) or not payload["turn"]:
+                            raise ValueError("Shell cleanup requires the turn identity")
+                        await broker.clear(ws, thread_id, project.id, payload["turn"])
+                        result = {"clean": True}
                 elif kind == "task.external.shell_check":
                     if not self.server.data_service:
                         raise ValueError("Shell checks require the desktop data service")
@@ -461,6 +482,10 @@ class TaskService:
             await ws.send_json(envelope("task.loaded", result, request_id=request_id, thread_id=thread_id or None))
         except (ValueError, TypeError, KeyError, OSError, TimeoutError, ProviderError) as exc:
             await self.server.send_error(ws, "TASK_INVALID", redact_text(str(exc), exact_secrets=self.server._exact_secrets()), request_id=request_id, thread_id=thread_id or None)
+        except ToolError as exc:
+            if not kind.startswith("task.external.shell."):
+                raise
+            await self.server.send_error(ws, exc.code, "Shell 工作目录或执行资源不可用", request_id=request_id, thread_id=thread_id or None)
 
     def make_provider(self, snapshot, route, profile):
         if self.provider_factory_override:

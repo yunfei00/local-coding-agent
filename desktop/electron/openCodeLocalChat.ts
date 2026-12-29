@@ -7,6 +7,7 @@ import {OpenCodeConversation} from "./openCodeConversation";
 import {OpenCodeChat} from "./openCodeChat";
 import {startLocalModelGateway} from "./localModelGateway";
 import {acquireEngineLease} from "./engineLease";
+import {finishOwnedExecution} from "./ownedEngineLifecycle";
 import type {EngineEvent} from "./engineEventBridge";
 import type {LocalModelProfile} from "./openCodeModelConfig";
 
@@ -56,8 +57,7 @@ export async function runLocalChat(input:{binary:string;root:string;dataDir:stri
     }finally{conversation.close();}
   }finally{
     // Close model transport first. Never release ownership if process cleanup fails.
-    try{await gateway?.close();}
-    finally{await supervisor.stop();}
-    await release();
+    await finishOwnedExecution([["model gateway",async()=>{await gateway?.close();}],
+      ["OpenCode process tree",()=>supervisor.stop()]],undefined,release);
   }
 }

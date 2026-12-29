@@ -73,6 +73,7 @@ jobs:
           if ($version -eq '2.4.0') { $baselines = @{ '2.3.0' = 10 } }
           if ($version -eq '2.5.0') { $baselines = @{ '2.4.0' = 11 } }
           if ($version -eq '2.5.1') { $baselines = @{ '2.5.0' = 12 } }
+          if ($version -eq '2.6.0') { $baselines = @{ '2.5.1' = 13 } }
           foreach ($old in ($baselines.Keys | Sort-Object)) {
             $tag = "v$old"
             $baseline = "build/upgrade-$old"

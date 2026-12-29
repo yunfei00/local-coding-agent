@@ -6,10 +6,11 @@
     "outDir": "../dist-electron",
     "rootDir": ".",
     "strict": true,
+    "allowJs": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "types": ["node", "electron"]
   },
-  "include": ["*.ts"],
+  "include": ["*.ts", "hostReceipt.js"],
   "exclude": ["*.test.ts"]
 }

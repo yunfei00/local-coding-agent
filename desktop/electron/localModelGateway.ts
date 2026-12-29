@@ -33,6 +33,11 @@ function digest(data:string){
 export type ContextSample={input:number;output:number;source:"provider"|"estimated"};
 export type GatewayLimits={onContext?:(sample:ContextSample)=>void;requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:GatewayVision;reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
 export type CompatibleEndpoint = { baseUrl:string; apiKey?:string };
+const MAX_JSON_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_SSE_LINE_BYTES = 1024 * 1024;
+const MAX_SSE_RESPONSE_BYTES = 32 * 1024 * 1024;
+// Include SSE framing and JSON overhead for providers that emit tiny deltas.
+const SSE_BYTES_PER_OUTPUT_TOKEN = 512;
 const forwardedFields = ["top_p","stop","seed","presence_penalty","frequency_penalty","response_format",
   "parallel_tool_calls","reasoning_effort","thinking","reasoning","stream_options"] as const;
 const parameterNames = new Set(["model","temperature","top_p","n","presence_penalty","frequency_penalty","max_tokens",
@@ -348,22 +353,42 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       if(response.body){
         let outputBytes=0;
         const isSse=(response.headers.get("content-type")??"").includes("text/event-stream");
+        const responseLimit = isSse
+          ? Math.min(MAX_SSE_RESPONSE_BYTES, Math.max(MAX_JSON_RESPONSE_BYTES, max * SSE_BYTES_PER_OUTPUT_TOKEN))
+          : MAX_JSON_RESPONSE_BYTES;
         const decoder=new StringDecoder("utf8");
         const evidence=createHash("sha256");
         let observed=false;
         let pending="";
+        let pendingBytes=0;
+        let responseTruncated=false;
         let requestUsage:ReturnType<typeof readUsage>;
-        const bounded=new Transform({transform(chunk,_encoding,callback){
-          outputBytes+=Buffer.byteLength(chunk);
-          if(outputBytes>2*1024*1024){incompleteOutput=true;controller.abort();callback(new Error("Gateway output exceeds byte limit"));return;}
+        const bounded=new Transform({transform(chunk:Buffer,_encoding,callback){
+          const rejectOutput = (message:string) => {
+            responseTruncated = true;
+            incompleteOutput = true;
+            callback(new Error(message));
+          };
+          outputBytes+=chunk.length;
+          if(outputBytes>responseLimit)return rejectOutput("Gateway response exceeds byte limit");
           if(isSse){
-            const lines=(pending+decoder.write(chunk)).split("\n");
-            pending=lines.pop()??"";
-            for(const line of lines){
-              const event=modelEvent(line);
+            for(let start=0; start<chunk.length;){
+              const newline=chunk.indexOf(10,start);
+              const end=newline===-1?chunk.length:newline;
+              pendingBytes+=end-start;
+              if(pendingBytes>MAX_SSE_LINE_BYTES)return rejectOutput("Gateway SSE line exceeds byte limit");
+              const part=chunk.subarray(start,end);
+              if(newline===-1){
+                pending+=decoder.write(part);
+                break;
+              }
+              const event=modelEvent(pending+decoder.end(part));
+              pending="";
+              pendingBytes=0;
+              start=newline+1;
               if(event.usage)requestUsage=event.usage;
               if(event.finishReason)lastFinishReason=event.finishReason;
-              if(event.incomplete)incompleteOutput=true;
+              if(event.incomplete){responseTruncated=true;incompleteOutput=true;}
               if(event.activity){
                 lastActivityAt=Date.now();
                 observed=true;
@@ -374,8 +399,11 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
           }
           callback(null,chunk);
         }});
-        await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),bounded,res,{signal:controller.signal});
-        if(incompleteOutput)truncatedRequests++;
+        try {
+          await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),bounded,res,{signal:controller.signal});
+        } finally {
+          if(responseTruncated){truncatedRequests++;previousExchange=undefined;}
+        }
         if(requestUsage){
           publishContext({...requestUsage,source:"provider"});
           actualUsage.requests++;

@@ -195,6 +195,8 @@ class AgentServer:
         self.tasks = TaskService(self)
         from agent.persistence.scheduler import TaskSchedulerStore
         self.scheduler = TaskSchedulerStore(self.store, lambda: time_ns() // 1_000_000, self._scheduler_catalog)
+        from agent.core.engine_lease import engine_owner_snapshot
+        self.scheduler_startup_owner = engine_owner_snapshot(self.store.data_dir)
         self.scheduled_programs: dict[str, tuple[dict, asyncio.Task]] = {}
         self.scheduled_workflow_children: dict[str, asyncio.Task] = {}
         if data_service:
@@ -272,7 +274,8 @@ class AgentServer:
                         )
                         continue
 
-                    if data['type'] in {'task.model.diagnostic', 'plan.operation.review', 'task.external.prepare', 'task.external.finish'}:
+                    if data['type'] in {'task.model.diagnostic', 'plan.operation.review', 'task.external.prepare',
+                                        'task.external.finish', 'task.external.shell.execute'}:
                         diagnostic = asyncio.create_task(self.handle_message(ws, data, owned_turns))
                         diagnostic_requests.add(diagnostic)
                         diagnostic.add_done_callback(diagnostic_requests.discard)
@@ -282,6 +285,11 @@ class AgentServer:
                     break
         finally:
             self.background.clients.discard(ws)
+            try:
+                await self.tasks.opencode_shell.clear(ws)
+            except ValueError:
+                # The desktop retains its execution lease when it loses a cleanup receipt.
+                self._record_diagnostic_error("SHELL_CLEANUP_UNCONFIRMED", "OpenCode Shell websocket closed", source="opencode")
             for diagnostic in list(diagnostic_requests):
                 diagnostic.cancel()
             await asyncio.gather(*diagnostic_requests, return_exceptions=True)
@@ -496,7 +504,10 @@ class AgentServer:
                 projects = payload.get("busy_projects",[])
                 if not isinstance(projects,list) or any(not isinstance(project,str) for project in projects) or len(projects)>20:
                     raise ValueError("无效运行中工程")
-                run = scheduler.claim(smart_available=payload.get("smart") is True, paused=self.store.get_setting("scheduler.paused") == "1",
+                from agent.core.engine_lease import engine_cleanup_blocked
+                blocked = engine_cleanup_blocked(self.store.data_dir, self.scheduler_startup_owner)
+                run = scheduler.claim(smart_available=payload.get("smart") is True,
+                    paused=blocked or self.store.get_setting("scheduler.paused") == "1",
                     busy_projects={*projects,*(item["project_id"] for item in pending if item["project_id"])},
                     finishing_tasks={item["id"] for item in pending})
                 if run and run["kind"] == "program":

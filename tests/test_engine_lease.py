@@ -38,6 +38,30 @@ class EngineLeaseTests(unittest.TestCase):
         with engine_lease(self.root):
             pass
 
+    def test_cleanup_failure_retains_lease_and_blocks_next_execution(self):
+        from agent.tools.base import ToolError
+        with self.assertRaises(ToolError):
+            with engine_lease(self.root):
+                raise ToolError("PROCESS_CLEANUP_FAILED", "injected")
+        self.assertTrue((self.root / "engine-execution.lock" / "owner").is_file())
+        with self.assertRaises(EngineLeaseOccupied):
+            with engine_lease(self.root):
+                self.fail("next task must not start")
+
+    def test_scheduler_guard_distinguishes_active_and_startup_or_retained_lock(self):
+        from agent.core.engine_lease import engine_owner_snapshot, engine_cleanup_blocked
+        initial = engine_owner_snapshot(self.root)
+        self.assertIsNone(initial)
+        with engine_lease(self.root):
+            self.assertFalse(engine_cleanup_blocked(self.root, initial))
+            on_restart = engine_owner_snapshot(self.root)
+            self.assertTrue(engine_cleanup_blocked(self.root, on_restart))
+            diagnostic = self.root / "engine-execution.lock" / "diagnostic.json"
+            diagnostic.write_text("{}")
+            self.assertTrue(engine_cleanup_blocked(self.root, initial))
+            diagnostic.unlink()
+        self.assertFalse(engine_cleanup_blocked(self.root, on_restart))
+
     def test_orphan_is_not_reclaimed(self):
         (self.root / "engine-execution.lock").mkdir()
         with self.assertRaisesRegex(EngineLeaseOccupied, "lease occupied"):
