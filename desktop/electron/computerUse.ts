@@ -32,12 +32,12 @@ export function computerFrame(line:string):string|undefined {
 
 export type PanelReply=(reply:unknown)=>boolean;
 
-export function launchComputer(python:string, script:string, request:ReturnType<typeof computerRequest>,
+export function launchComputer(worker:{executable:string;args:string[]}, request:ReturnType<typeof computerRequest>,
                                signal:AbortSignal, progress:(message:string)=>void, connect?:(respond:PanelReply)=>void):Promise<string> {
   return new Promise((resolve,reject)=>{
     signal.throwIfAborted();
-    const child=spawn(python,["-I","-X","utf8","-u",script,"--panel"],{windowsHide:true,
-      env:{...process.env,LCA_DESKTOP_PID:String(process.pid)}});
+    const child=spawn(worker.executable,worker.args,{windowsHide:true,
+      env:{...process.env,PYTHONUTF8:"1",PYTHONIOENCODING:"utf-8",PYTHONUNBUFFERED:"1",LCA_DESKTOP_PID:String(process.pid)}});
     let pending="";
     connect?.(value=>{
       if(!pending || !value || typeof value!=="object" || signal.aborted || !child.stdin.writable)return false;
@@ -52,7 +52,7 @@ export function launchComputer(python:string, script:string, request:ReturnType<
     const cancel=()=>{child.kill();};
     signal.addEventListener("abort",cancel,{once:true});
     let last="",failure="";
-    child.on("error",()=>reject(new Error("无法启动项目 Python，请先运行 uv sync --locked")));
+    child.on("error",()=>reject(new Error("无法启动电脑操作执行器")));
     child.stdin.on("error",()=>{failure="无法传递任务";});
     createInterface({input:child.stdout}).on("line",line=>{
       if(line.startsWith("@panel:")){

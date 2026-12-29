@@ -177,7 +177,7 @@ export function TaskCenter({onClose,initialTask,onNavigate}:{onClose:()=>void;in
       <section className="scheduler-row">
         <button disabled={busy} onClick={()=>edit(blank())}>添加提醒</button>
         <button disabled={busy} onClick={()=>edit({...blank(),kind:"program",options:blankProgram()})}>添加本地任务</button>
-        {window.localAgent.computerAvailable && <>
+        {window.localAgent.computerJobsAvailable && <>
           <button disabled={busy} onClick={()=>void act("desktop_job_template")}>添加电脑验收</button>
           <button disabled={busy} onClick={()=>void act("desktop_job_reports")}>电脑验收报告</button>
         </>}

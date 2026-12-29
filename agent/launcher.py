@@ -7,6 +7,8 @@ if __name__ == "__main__":
         del sys.argv[1]
     elif sys.argv[1:] == ["--normalize-chat-image"]:
         from agent.desktop.image_normalization import main
+    elif sys.argv[1:] == ["--computer-use-panel"]:
+        from scripts.dev.computer_use import panel_main as main
     else:
         from agent.server.main import main
     main()

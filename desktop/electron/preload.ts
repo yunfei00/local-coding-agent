@@ -5,6 +5,7 @@ type AgentEventHandler = (event: unknown) => void;
 
 contextBridge.exposeInMainWorld("localAgent", {
   computerAvailable:process.argv.includes("--lca-computer-use"),
+  computerJobsAvailable:process.argv.includes("--lca-computer-jobs"),
   computerStart:(model:string,task:string)=>ipcRenderer.invoke("computer:start",model,task),
   computerReply:(reply:Record<string,unknown>)=>ipcRenderer.invoke("computer:reply",reply),
   computerStop:()=>ipcRenderer.invoke("computer:stop"),

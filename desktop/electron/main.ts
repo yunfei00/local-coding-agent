@@ -1139,7 +1139,8 @@ function createWindow(): void {
       titleBarOverlay: {color:"#1a2225", symbolColor:"#ffffff", height:44}
     } : {}),
     webPreferences: {
-      additionalArguments: !app.isPackaged && process.platform==="win32" ? ["--lca-computer-use"] : [],
+      additionalArguments: process.platform!=="win32" ? [] :
+        app.isPackaged ? ["--lca-computer-use"] : ["--lca-computer-use","--lca-computer-jobs"],
       offscreen: process.env.LCA_HEADLESS_SMOKE === "1",
       backgroundThrottling: process.env.LCA_HEADLESS_SMOKE !== "1",
       preload: path.join(__dirname, "preload.js"),
@@ -3132,7 +3133,7 @@ ipcMain.handle("computer:stop",event=>{
 ipcMain.handle("computer:start",async(event,selection:unknown,input:unknown)=>{
   const win=mainWindow;
   if(!win || event.sender!==win.webContents || event.senderFrame!==event.sender.mainFrame ||
-     app.isPackaged || process.platform!=="win32") throw new Error("电脑操作仅支持 Windows 源码版");
+     process.platform!=="win32") throw new Error("电脑操作需要 Windows 交互桌面");
   if(computerSession) throw new Error("已有电脑操作正在执行");
   const session=computerSession=new AbortController();
   const cancel=()=>session.abort();
@@ -3144,8 +3145,13 @@ ipcMain.handle("computer:start",async(event,selection:unknown,input:unknown)=>{
     const response=(await sendRequest("task.catalog.get","task.loaded")).payload;
     const request=computerRequest(response?.catalog as ModelCatalog,selection,input);
     if(session.signal.aborted) return "已取消";
+    const worker=app.isPackaged
+      ? {executable:packagedAgentPath(),args:["--computer-use-panel"]}
+      : {executable:projectPythonPath(),args:["-I","-X","utf8","-u",path.join(repoRoot(),"scripts","dev","computer_use.py"),"--panel"]};
+    const release=await acquireEngineLease(process.env.LCA_DATA_DIR||app.getPath("userData"));
     try{
-      return await launchComputer(projectPythonPath(),path.join(repoRoot(),"scripts","dev","computer_use.py"),
+      if(session.signal.aborted)return "已取消";
+      return await launchComputer(worker,
         request,session.signal,line=>{
           if(owner.isDestroyed())return;
           if(line.startsWith("@panel:") && JSON.parse(line.slice(7)).event!=="report"){
@@ -3155,6 +3161,7 @@ ipcMain.handle("computer:start",async(event,selection:unknown,input:unknown)=>{
           owner.send("computer:progress",line);
         },respond=>{computerReply=respond;});
     }finally{
+      await release();
       if(!win.isDestroyed() && !session.signal.aborted)win.show();
     }
   } finally {

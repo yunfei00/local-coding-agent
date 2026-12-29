@@ -11,6 +11,63 @@ import queue
 import uuid
 
 
+def check_computer_panel(command, pid, expected=None):
+    # The actual frozen panel worker must select only our disposable fixture.
+    with subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        encoding="utf-8", env={**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"},
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    ) as worker:
+        events = queue.Queue()
+
+        def read_events():
+            for line in worker.stdout:
+                if line.startswith("@panel:"):
+                    events.put(line[7:])
+            events.put(None)
+
+        reader = threading.Thread(target=read_events, daemon=True)
+        reader.start()
+
+        def send(message):
+            worker.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
+            worker.stdin.flush()
+
+        def receive():
+            line = events.get(timeout=20)
+            if line is None:
+                worker.wait(timeout=5)
+                message = worker.stderr.read().strip()[-400:]
+                raise RuntimeError(f"Frozen Computer Use worker exited before its next panel event: {message}")
+            return json.loads(line)
+
+        try:
+            send({"task": "验收隔离 WinForms 窗口", "model": "unused", "url": "http://127.0.0.1:1"})
+            selection = receive()
+            targets = [item for item in selection.get("windows", []) if item["pid"] == pid]
+            if selection["event"] != "select" or len(targets) != 1:
+                raise RuntimeError("Frozen Computer Use did not enumerate the owned test window")
+            if expected is None:
+                worker.stdin.close()
+                if worker.wait(timeout=8) == 0:
+                    raise RuntimeError("Frozen Computer Use treated a disconnected session as success")
+                return
+            send({"token": selection["token"], "ids": [targets[0]["id"]], "mode": "watch",
+                  "steps": 1, "seconds": 8, "text": True, "expected": expected})
+            result = receive()
+            audit = result.get("audit", {})
+            if (result["event"] != "report" or audit.get("outcome") != "matched" or
+                    audit.get("verification") != "UIA" or audit.get("actions") != [] or
+                    audit.get("model_requests") != 0 or worker.wait(timeout=8) != 0):
+                raise RuntimeError("Frozen Computer Use did not independently verify the fixture via UIA")
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+                worker.wait(timeout=8)
+            reader.join(timeout=5)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('executable',type=Path)
@@ -54,8 +111,12 @@ def main():
         inspected=call('desktop_inspect',{},binding)
         if (folder/'gui-saved.txt').read_text(encoding='utf-8')!=value:raise RuntimeError('Native Save did not persist actual input')
         if not any(c.get('name')=='已保存：'+value for c in inspected['controls']):raise RuntimeError('Saved UIA status did not reflect the actual saved value')
+        panel = [str(args.executable.resolve()), '--computer-use-panel']
+        check_computer_panel(panel, fixture.pid, '已保存：'+value)
+        check_computer_panel(panel, fixture.pid)
         fixture.terminate();fixture.wait(timeout=10);fixture=None
-        report.update(result='PASS',owned_window=True,saved_file=True,saved_uia_status=True,fixture_exited=True)
+        report.update(result='PASS',owned_window=True,saved_file=True,saved_uia_status=True,fixture_exited=True,
+                      computer_use_uia=True,computer_use_disconnected=True)
     except Exception as exc:
         code=getattr(exc,'code','')
         blocked=code in {'DESKTOP_SESSION_LOCKED','DESKTOP_SESSION_UNAVAILABLE','DESKTOP_SECURE_DESKTOP','BLOCKED_RESOURCE'}

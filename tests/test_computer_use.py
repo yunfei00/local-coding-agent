@@ -524,14 +524,14 @@ class ComputerUseTests(unittest.TestCase):
         desk.gui.EnumWindows.side_effect=lambda fn,data:[fn(i,data) for i in (55,66)]
         desk.gui.GetWindowText.side_effect=lambda hwnd:f"private {hwnd}"
         desk.gui.GetClassName.return_value="Test"
-        desk.process=lambda hwnd:(hwnd,98765)
         desk.answers=object()
         desk.saved,desk.authorized,desk.parents,desk.apps,desk.launch_once={},{},[],{},set()
         desk.first=True
         desk.args=SimpleNamespace(model="mock",url="http://127.0.0.1:11434",targets={})
         desk.ask=Mock(return_value=dict(ids=[1,0],aliases={"1":"editor","0":"calc"},mode="auto",steps=24))
         desk.activate=Mock()
-        with patch.dict(sys.modules,{"win32api":Mock()}):
+        processes = SimpleNamespace(GetWindowThreadProcessId=lambda hwnd: [hwnd, 98765])
+        with patch.dict(sys.modules,{"win32api":Mock(),"win32process":processes}):
             self.assertTrue(desk.pick("choose",""))
         desk.activate.assert_called_once_with(66,(66,98765))
         self.assertEqual(desk.args.targets,{"w1":"editor","w2":"calc"})

@@ -611,8 +611,6 @@ class Windows:
         self.stopped = threading.Event()
         self.paused = threading.Event()
         threading.Thread(target=self.watch, daemon=True).start()
-        import win32process
-        self.process = win32process.GetWindowThreadProcessId
         if args is not None:
             self.first, self.args = True, args
             self.apps, self.saved, self.parents = {}, {}, []
@@ -625,6 +623,11 @@ class Windows:
         time.sleep(5)
         self.hwnd = self.gui.GetForegroundWindow()
         self.identity = self.process(self.hwnd)
+
+    def process(self, hwnd):
+        from win32process import GetWindowThreadProcessId
+
+        return tuple(GetWindowThreadProcessId(hwnd))
 
     def follow_dialog(self):
         g = self.gui
@@ -1326,14 +1329,28 @@ class PanelWindows(Windows):
 
 
 
-def main():
-    if sys.argv[1:] == ["--panel"]:
-        if sys.platform!="win32":
-            raise RuntimeError("需要 Windows 交互桌面")
+def panel_main():
+    try:
+        # Frozen Windows processes can keep the system code page even when
+        # Electron sets PYTHONUTF8. The panel protocol is always UTF-8.
+        for stream in (sys.stdin, sys.stdout, sys.stderr):
+            stream.reconfigure(encoding="utf-8")
+        if not __package__:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from agent.desktop.session import require_interactive_session
+
+        require_interactive_session()
         args = desktop_args(io.StringIO(sys.stdin.readline()))
         args.panel=True
         print(audited_run(args,PanelWindows(args)))
-        return
+    except Exception as error:
+        print(f"已停止：{error}", file=sys.stderr)
+        raise SystemExit(1) from None
+
+
+def main():
+    if sys.argv[1:] == ["--panel"]:
+        return panel_main()
     if sys.argv[1:] == ["--watch"]:
         if sys.platform != "win32":
             raise RuntimeError("需要 Windows 交互桌面")

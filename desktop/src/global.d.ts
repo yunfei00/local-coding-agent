@@ -14,6 +14,7 @@ declare global {
   interface Window {
     localAgent: {
       computerAvailable:boolean;
+      computerJobsAvailable:boolean;
       computerStart:(model:string,task:string)=>Promise<string>;
       computerReply:(reply:Record<string,unknown>)=>Promise<boolean>;
       computerStop:()=>Promise<void>;
