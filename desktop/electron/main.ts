@@ -3423,7 +3423,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         }, scheduled && !allowedSkillIds.size ? [] : [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()],undefined,
         !scheduled&&ability==="supported"?{minImages:requiredImages.length,authorize:authorizeToolImages,
           recovery:visual?{prompt:()=>relayPrompt,current:images.length>0,originalPrompt:history.at(-1)?.content,required:requiredImages}:undefined}:undefined,network().fetchFor("models",connection.provider_type==="ollama"),undefined,
-        {customBudget:execution.mode==="custom",unlimitedOnline:Boolean(approval),
+        {customBudget:execution.mode==="custom",unlimitedOnline:Boolean(approval),foreground:!scheduled,
           firstActivityMs:execution.firstResponseSeconds*1000,idleActivityMs:execution.idleSeconds*1000,
           onContext:(sample,context,output)=>{
             if(scheduled||entry.controller.signal.aborted)return;
@@ -3441,7 +3441,19 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           const signal=AbortSignal.any([disconnect,entry.controller.signal]);
           if(entry.sessionId!==input.session || signal.aborted)return {error:"Shell 会话不匹配或执行已取消"};
           if(Object.values(credentials).some(key=>key.length>=12&&input.command.includes(key)))return {error:"Shell 请求包含受保护凭据"};
-          const {payload}=await shellRequest("prepare",{...input,task_id:task?.id,goal:entry.goal,proxy:toolProxy});
+          let prepared:AgentEnvelope;
+          try {
+            prepared=await shellRequest("prepare",{...input,task_id:task?.id,goal:entry.goal,proxy:toolProxy});
+          } catch(error) {
+            if(error instanceof AgentRequestRejected && typeof error.code==="string" &&
+              (error.code.startsWith("SHELL_POLICY_") || error.code==="PATH_OUTSIDE_WORKSPACE")) {
+              const message="Shell 未执行 ["+error.code+"] "+error.message;
+              if(!signal.aborted)broadcastAgentEvent({type:"turn.notice",thread_id:threadId,turn_id:turnId,payload:{message}});
+              return {error:message};
+            }
+            throw error;
+          }
+          const {payload}=prepared;
           const receipt=payload?.receipt;
           if(typeof receipt!=="string" || payload?.command!==input.command || typeof payload.cwd!=="string")
             return {error:"Shell 审批内容无法核对"};
@@ -3833,7 +3845,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         throw error;
       }
       acceptImages();
-      const timeoutAt = gateway.durationMs===null?Infinity:Date.now()+gateway.durationMs;
+      const timeoutAt = gateway.deadline??Infinity;
       const reconcileInterval=visual?15000:5000;
       let nextReconcile = Date.now() + (visual?reconcileInterval:3000);
       let reconnectDeadline = Infinity;
@@ -3871,6 +3883,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         }
         await new Promise((r) => setTimeout(r, 200));
       }
+      const turnTimedOut = !finished && !entry.controller.signal.aborted && Date.now() >= timeoutAt;
       entry.controller.abort();
       await drainEvents();
       let recovered = !entry.cancelled ? durableCompletion ?? await recover() : undefined;
@@ -3907,13 +3920,15 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         }
       }
       if (assistant && !scheduled) await sendRequest("turn.record_external", "turn.recorded", { project_id:projectId, role: "assistant", content: assistant.slice(0,200000) }, { threadId });
-      if (entry.cancelled || entry.outcome === "interrupted") {
+      const relayUsage=gateway.usage();
+      if (entry.cancelled || (entry.outcome === "interrupted" && !turnTimedOut && !relayUsage.interruption)) {
         end("turn.cancelled");
       } else if (!finished || entry.outcome !== "succeeded") {
-        const usage = gateway.usage();
+        const usage = relayUsage;
         const limit=usage.interruption;
-        const cause=limit ? `${limit.message}（${limit.source==="provider"?"上游":"本地"} HTTP ${limit.status}）` : undefined;
-        partial=!!limit && [...toolCalls.values()].some(tool=>tool.status==="completed" &&
+        const cause=limit ? `${limit.message}（${limit.source==="provider"?"上游":"本地"} HTTP ${limit.status}）`
+          : turnTimedOut ? `本轮执行达到总时限（${gateway.durationMs!/1000} 秒）` : undefined;
+        partial=!!cause && [...toolCalls.values()].some(tool=>tool.status==="completed" &&
           ["write","edit","multiedit","apply_patch","write_file","create_file"].includes(tool.name??""));
         interruptionMessage=partial ? `部分完成（未验收）：${cause}。已完成的文件操作已保留。` : cause;
         const redactDiagnostic = (value: string) => {
@@ -3947,10 +3962,9 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           toolFailureCount > 0 && `tool_failures=${toolFailureCount}`,
           failedToolDetails && `tool_errors=${failedToolDetails}`,
         ].filter(Boolean).join(" / ");
-        const timeoutMsg = Date.now() >= timeoutAt && !finished ? "OpenCode 执行超时" : undefined;
         const bridgeMsg = bridgeFailed && !finished ? ["OpenCode 连接中断或状态无法确认",bridgeFailureReason,recoveryFailureReason,diagnostic].filter(Boolean).join("；") : undefined;
         const failedMsg = `OpenCode 执行失败 (${diagnostic || "unknown"})`;
-        const msg = interruptionMessage ?? timeoutMsg ?? bridgeMsg ?? failedMsg;
+        const msg = interruptionMessage ?? bridgeMsg ?? failedMsg;
         end("turn.failed", msg);
         if(partial && !scheduled) await sendRequest("turn.record_external","turn.recorded",{project_id:projectId,role:"assistant",content:msg},{threadId});
       } else if (visual && !gateway.usage().imageRequests) {

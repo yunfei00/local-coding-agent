@@ -16,6 +16,29 @@ from agent.tools.processes import ProcessManager
 from agent.tools.workspace import Workspace
 
 
+# Only a standalone commit with an optional literal message qualifies. Git
+# options, shell expansion and additional commands retain the standard gate.
+PLAIN_GIT_COMMIT = re.compile(
+    r"""[ \t]*git(?:\.exe)?[ \t]+commit(?:[ \t]+(?:-m[ \t]+|--message(?:[ \t]+|=))"""
+    r"""(?:[\w.-]+|'[^'\r\n`$;&|<>%\\!]*'|"[^"\r\n`$;&|<>%\\!]*"))?[ \t]*""",
+    re.IGNORECASE,
+)
+
+
+def shell_policy_error(risk):
+    reasons = {
+        "git_commit_intent": ("GIT_COMMIT_INTENT", "创建 Git 提交前，需要你在当前任务中明确授权。"),
+        "git_publish_intent": ("GIT_PUBLISH_INTENT", "向远程推送前，需要你在当前任务中明确授权。"),
+        "system_admin": ("SYSTEM", "这条命令被识别为会修改或关闭操作系统。"),
+        "system_protection": ("SYSTEM", "这条命令被识别为提权或修改系统保护。"),
+        "credential_access": ("CREDENTIAL", "这条命令可能读取受保护的凭据。"),
+        "credential_transport": ("CREDENTIAL", "这条命令可能通过工具参数传递凭据。"),
+        "read_only": ("READ_ONLY", "当前工程或任务处于只读权限。"),
+    }
+    suffix, message = reasons.get(risk, ("DENIED", "这条命令未获当前工作区权限允许。"))
+    return ToolError("SHELL_POLICY_" + suffix, message)
+
+
 @dataclass
 class ShellJob:
     owner: object
@@ -85,15 +108,17 @@ class OpenCodeShell:
         risk = project_command_risk(workspace, command, str(cwd))
         if risk:
             action = {"git_commit": "commit", "git_publish": "push"}.get(risk[0])
-            if risk[0] in {"system_protection", "system_admin", "credential_access"} or (
-                    action and not explicit_git_intent(goal, action)):
-                raise ValueError("Shell command is blocked by the workspace policy")
+            if action and not explicit_git_intent(goal, action):
+                raise shell_policy_error(risk[0] + "_intent")
+            if risk[0] in {"system_protection", "system_admin", "credential_access"}:
+                raise shell_policy_error(risk[0])
         policy = self.authorizations.effective(project.id, task_id)
         arguments = {"command": command, "cwd": str(cwd)}
         verdict = policy.evaluate(tool_name="run_command", arguments=arguments, workspace=workspace, user_prompt=goal)
         protection = continuous_verdict(policy, "run_command", arguments, workspace, {}, goal)
-        if not verdict.allowed or not protection.allowed:
-            raise ValueError("Shell command is blocked by the workspace policy")
+        for decision in (verdict, protection):
+            if not decision.allowed:
+                raise shell_policy_error(decision.risk)
         proxy = payload.get("proxy") or {}
         if not isinstance(proxy, dict) or any(
             key not in {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
@@ -102,11 +127,16 @@ class OpenCodeShell:
         ):
             raise ValueError("Invalid scoped Shell proxy")
         revision = self.verify_permission(project.id, task_id)
+        plain_commit_allowed = (
+            policy.continuous and risk is not None and risk[0] == "git_commit"
+            and bool(PLAIN_GIT_COMMIT.fullmatch(command))
+            and not verdict.requires_approval and not protection.requires_approval
+        )
         receipt = uuid4().hex
         self.jobs[receipt] = ShellJob(owner, thread, project.id, identity, task_id, revision,
                                       root, cwd, command, timeout, dict(proxy), monotonic() + 300)
         return {"receipt": receipt, "command": command, "cwd": str(cwd), "seconds": timeout,
-                "requires_approval": (policy.mode.value != "full_access" or bool(risk)
+                "requires_approval": (not policy.continuous or (risk is not None and not plain_commit_allowed)
                                       or verdict.requires_approval or protection.requires_approval)}
 
     def lookup(self, owner, thread, project, turn, receipt):

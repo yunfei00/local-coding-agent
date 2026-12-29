@@ -485,7 +485,10 @@ class TaskService:
         except ToolError as exc:
             if not kind.startswith("task.external.shell."):
                 raise
-            await self.server.send_error(ws, exc.code, "Shell 工作目录或执行资源不可用", request_id=request_id, thread_id=thread_id or None)
+            message = (str(exc) if exc.code.startswith("SHELL_POLICY_") else
+                       "Shell 工作目录不在已授权的工程内" if exc.code == "PATH_OUTSIDE_WORKSPACE" else
+                       "Shell 工作目录或执行资源不可用")
+            await self.server.send_error(ws, exc.code, message, request_id=request_id, thread_id=thread_id or None)
 
     def make_provider(self, snapshot, route, profile):
         if self.provider_factory_override:

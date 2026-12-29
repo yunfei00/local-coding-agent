@@ -141,14 +141,19 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
     // status are retained separately for the desktop and subsequent relay calls.
     if(interruption)return rejectLimit();
     if(active.size){res.writeHead(409);res.end();return;}
-    if(closed||(deadline!==null&&Date.now()>=deadline))return stopLocal("time","本地 Gateway 执行时间已到");
+    const turnTimeout = `本轮执行达到总时限（${(limits.durationMs??0)/1000} 秒）`;
+    if(closed)return reject(403,"本地模型中转已关闭");
+    if(deadline!==null&&Date.now()>=deadline)return stopLocal("time",turnTimeout);
     const requestBudgetUsed=()=>limits.requests!==null&&upstreamRequests>=limits.requests;
     if(requestBudgetUsed())return stopLocal("budget","本地 Gateway 的模型请求预算已用完");
     requests++;
     const controller=new AbortController();active.add(controller);
     const started=Date.now();
-    const total=Math.min(limits.requestMs??Infinity,deadline===null?Infinity:deadline-started);
-    const totalTimer=Number.isFinite(total)?setTimeout(()=>expire("本地模型请求或执行期限已到"),Math.max(1,total)):undefined;
+    const requestMs=limits.requestMs??Infinity;
+    const remaining=deadline===null?Infinity:deadline-started;
+    const total=Math.min(requestMs,remaining);
+    const totalTimer=Number.isFinite(total)?setTimeout(()=>expire(remaining<=requestMs
+      ?turnTimeout:`单次模型请求达到总时限（${requestMs/1000} 秒）`),Math.max(1,total)):undefined;
     let activityTimer:NodeJS.Timeout|undefined;
     function expire(message:string){
       if(controller.signal.aborted)return;
@@ -313,7 +318,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         lastRequestedOutput=max;
         lastFinishReason=undefined;
         if(imageCount)imageRequests++;
-        armActivity(limits.firstActivityMs,"模型未在等待时间内返回有效内容");
+        armActivity(limits.firstActivityMs,`等待模型首次有效响应超时（${(limits.firstActivityMs??0)/1000} 秒）`);
         try{
           response=await (limits.request??fetch)(upstream,{
             method:"POST",headers:{"content-type":"application/json",...(endpoint.apiKey ? {authorization:"Bearer "+endpoint.apiKey} : {})},
@@ -393,7 +398,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
                 lastActivityAt=Date.now();
                 observed=true;
                 evidence.update(event.evidence);
-                if(limits.idleActivityMs!==undefined)armActivity(limits.idleActivityMs,"模型流长时间没有有效输出");
+                armActivity(limits.idleActivityMs,`模型输出已中断，连续 ${(limits.idleActivityMs??0)/1000} 秒没有有效输出`);
               }
             }
           }
@@ -425,7 +430,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",()=>{server.removeListener("error",reject);resolve();});});
   const address=server.address();
   if(!address||typeof address==="string")throw new Error("Gateway address unavailable");
-  return {port:address.port,token,usage:()=>({requests,upstreamRequests,providerRetries,imageRequests,restoredImages,lastImageCount,lastSource,bytes,reserved,lastStatus,
+  return {port:address.port,token,deadline,usage:()=>({requests,upstreamRequests,providerRetries,imageRequests,restoredImages,lastImageCount,lastSource,bytes,reserved,lastStatus,
     failure,interruption,incompleteOutput,truncatedRequests,lastRequestedOutput,lastFinishReason,lastActivityAt,actualUsage:{...actualUsage}}),close:async()=>{
     closed=true;for(const c of active)c.abort();
     await new Promise<void>((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();});

@@ -105,6 +105,60 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request("task.external.shell.execute", **args))["type"], "error")
         self.assertEqual((await self.prepare_shell("echo safe", call="call_read_only"))["type"], "error")
 
+    async def test_opencode_shell_commit_requires_current_request_and_single_approval(self):
+        args = {"project_id": self.project.id, "session": "session_fixture", "cwd": ".", "seconds": 15}
+        command = "git commit -m fixture"
+        ordinary = await self.request("task.external.shell.prepare", **args, turn="turn_first",
+                                      message="message_first", call="call_status", command="git status --short", goal="检查项目")
+        self.assertEqual(ordinary["type"], "task.loaded")
+        resumed = await self.request("task.external.shell.prepare", **args, turn="turn_second",
+                                     message="message_second", call="call_commit", command=command, goal="继续")
+        self.assertEqual(resumed["payload"]["code"], "SHELL_POLICY_GIT_COMMIT_INTENT")
+        self.assertNotIn(command, resumed["payload"]["message"])
+        self.assertNotIn("receipt", resumed["payload"])
+        authorized = await self.request("task.external.shell.prepare", **args, turn="turn_third",
+                                         message="message_third", call="call_commit", command=command,
+                                         goal="请提交当前改动，不要推送。")
+        self.assertEqual(authorized["type"], "task.loaded", authorized)
+        self.assertEqual(authorized["payload"]["command"], command)
+        self.assertTrue(authorized["payload"]["requires_approval"])
+
+    async def test_opencode_shell_full_access_executes_requested_plain_commit_without_extra_approval(self):
+        self.server.authorizations.configure("full_access", scope="project", target=self.project.id, confirmed=True)
+        hooks = self.repo / ".git" / "empty-fixture-hooks"
+        hooks.mkdir()
+        for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.test"),
+                           ("commit.gpgSign", "false"), ("core.hooksPath", str(hooks))):
+            subprocess.run(["git", "config", key, value], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / "value.py").write_text("value = 2\n", encoding="utf-8")
+        subprocess.run(["git", "add", "value.py"], cwd=self.repo, check=True, capture_output=True)
+        scope = {"project_id": self.project.id, "turn": "turn_full", "session": "session_fixture",
+                 "message": "message_full", "cwd": ".", "seconds": 30}
+
+        async def prepare(command, call, goal):
+            return await self.request("task.external.shell.prepare", **scope, command=command, call=call, goal=goal)
+
+        commit = 'git commit -m "save fixture"'
+        self.assertEqual((await prepare(commit, "missing_intent", "继续"))["payload"]["code"],
+                         "SHELL_POLICY_GIT_COMMIT_INTENT")
+        for command, call, goal in (
+            (commit + "; echo extra", "compound", "请提交代码"),
+            ('git commit --no-verify -m "save fixture"', "extra_option", "请提交代码"),
+            ("git push origin HEAD", "publish", "请推送到远程"),
+        ):
+            with self.subTest(call=call):
+                response = await prepare(command, call, goal)
+                self.assertEqual(response["type"], "task.loaded", response)
+                self.assertTrue(response["payload"]["requires_approval"])
+        approved = await prepare(commit, "authorized", "请提交当前改动，不要推送。")
+        self.assertEqual(approved["type"], "task.loaded", approved)
+        self.assertFalse(approved["payload"]["requires_approval"])
+        result = await self.request("task.external.shell.execute", project_id=self.project.id,
+                                    turn=scope["turn"], receipt=approved["payload"]["receipt"])
+        self.assertEqual(result["payload"].get("exitCode"), 0, result)
+        saved = subprocess.check_output(["git", "log", "-1", "--format=%s"], cwd=self.repo, text=True)
+        self.assertEqual(saved.strip(), "save fixture")
+
     async def test_opencode_shell_cancellation_waits_for_owned_process(self):
         command = ("[IO.File]::WriteAllText('shell.pid',[string]$PID); [Threading.Thread]::Sleep(60000); "
                    "[IO.File]::WriteAllText('late.txt','unexpected')") if os.name == "nt" else (

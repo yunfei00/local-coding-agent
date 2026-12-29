@@ -37,7 +37,7 @@ if (isolatedModel !== undefined) {
   assert(!mock && !online && process.env.LCA_TEST_OLLAMA_ORIGIN && /^[\w.:-]+$/.test(isolatedModel),
     "An explicit Ollama model requires an isolated loopback test origin");
 }
-const model = online ?? isolatedModel ?? (onlineApprovals?"approval-runner-fixture":proxyScope ? "proxy-scope-fixture" : modelLimits ? "qwen4-max" : "qwen3:4b");
+const model = online ?? isolatedModel ?? (onlineApprovals?"approval-runner-fixture":proxyScope ? "proxy-scope-fixture" : modelLimits ? "model-limits-fixture" : "qwen3:4b");
 const probeCommand = 'node -p "\'PROXY_SCOPE_ENV=\' + (process.env.HTTP_PROXY || \'NONE\')"';
 const fixtureProxy = "http://127.0.0.1:9";
 if (online && mock) throw new Error("Choose mock or online");
@@ -75,6 +75,8 @@ let modelRequests = 0;
 let toolRequests = 0;
 let nativeShellResult = false;
 const deniedShellCommand = "Set-Content -LiteralPath denied-shell.txt -Value unexpected";
+const autoCommitSubject = "OpenCode full access fixture";
+const autoCommitCommand = 'git commit -m "' + autoCommitSubject + '"';
 let cancelledProviderStream = false;
 let resumedPlan;
 const kimiWire = [];
@@ -247,6 +249,20 @@ async function main() {
         res.writeHead(200,{"Content-Type":"text/event-stream"});
         return res.end(delta({role:"assistant",content:"LIMIT_RETRY_COMPLETED"},null)+delta({},"stop")+"data: [DONE]\n\n");
       }
+      if (modelLimits && requestText.includes("TIMEOUT_ACTIVE_FIXTURE")) {
+        res.writeHead(200,{"Content-Type":"text/event-stream"});
+        res.write(delta({role:"assistant",reasoning_content:"Working on fixture"},null));
+        let pulses=0;
+        const timer=setInterval(()=>{
+          if (++pulses<4) res.write(delta({reasoning_content:"Still working"},null));
+          else res.end(delta({content:"ACTIVE_STREAM_COMPLETED"},null)+delta({},"stop")+"data: [DONE]\n\n");
+        },650);
+        res.once("close",()=>clearInterval(timer));
+        return;
+      }
+      if (modelLimits && requestText.includes("TIMEOUT_NO_FIRST_OUTPUT_FIXTURE")) {
+        return; // Hold upstream headers until the gateway cancels the request.
+      }
       if (modelLimits && requestText.includes("LIMIT_FILE_FIXTURE")) {
         if (thisTurn.some(message=>message.role==="tool")) {
           res.writeHead(429,{"Content-Type":"application/json","Retry-After":"0"});
@@ -290,6 +306,28 @@ async function main() {
         }
         return res.end(delta({role:"assistant",tool_calls:[{index:0,id:"call_denied_shell",type:"function",
           function:{name:"shell",arguments:JSON.stringify({command:deniedShellCommand,workdir:"shell fixture"})}}]},null)
+          +delta({},"tool_calls")+"data: [DONE]\n\n");
+      }
+      if (requestText.includes("OPENCODE_COMMIT_POLICY_FIXTURE")) {
+        const result = thisTurn.find(message=>message.role==="tool");
+        if(result) {
+          const notified = JSON.stringify(result.content).includes("SHELL_POLICY_GIT_COMMIT_INTENT");
+          return res.end(delta({role:"assistant",content:notified?"OPEN_CODE_COMMIT_POLICY_EXPLAINED":"OPEN_CODE_COMMIT_POLICY_MISSING"},null)
+            +delta({},"stop")+"data: [DONE]\n\n");
+        }
+        return res.end(delta({role:"assistant",tool_calls:[{index:0,id:"call_commit_policy",type:"function",
+          function:{name:"shell",arguments:JSON.stringify({command:"git commit -m fixture"})}}]},null)
+          +delta({},"tool_calls")+"data: [DONE]\n\n");
+      }
+      if (requestText.includes("OPENCODE_AUTO_COMMIT_FIXTURE")) {
+        const result = thisTurn.find(message => message.role === "tool");
+        if (result) {
+          const committed = JSON.stringify(result.content).includes("Exit code: 0");
+          return res.end(delta({role:"assistant",content:committed?"OPEN_CODE_AUTO_COMMIT_DONE":"OPEN_CODE_AUTO_COMMIT_FAILED"},null)
+            +delta({},"stop")+"data: [DONE]\n\n");
+        }
+        return res.end(delta({role:"assistant",tool_calls:[{index:0,id:"call_auto_commit",type:"function",
+          function:{name:"shell",arguments:JSON.stringify({command:autoCommitCommand})}}]},null)
           +delta({},"tool_calls")+"data: [DONE]\n\n");
       }
       if (requestText.includes("RESUME_CHECKPOINT_FIXTURE")) {
@@ -366,6 +404,19 @@ async function main() {
       await api.taskRequest("","task.settings.update",{config:{...saved,budget:{...saved.budget,request_seconds:240,task_seconds:600}}});
     });
   }
+  if (modelLimits) {
+    const configured=await page.evaluate(async ({origin,model})=>{
+      const api=window.localAgent;
+      const {payload:{catalog}}=await api.taskRequest("","task.catalog.get");
+      const id="model-limits-fixture";
+      catalog.connections.push({connection_id:id,display_name:"Online loopback fixture",
+        provider_type:"openai_compatible",base_url:origin+"/v1",credential_reference:null,enabled:true});
+      catalog.profiles.push({model_profile_id:id,connection_id:id,model_id:model,display_name:"Online loopback fixture"});
+      return api.taskRequest("","task.catalog.update",{catalog,chat_default:id});
+    },{origin:providerUrl,model});
+    assert.equal(configured.type,"task.loaded");
+    await page.reload();
+  }
   if (dropText) {
     await application.evaluate((_electron, {mainFile,dropCompletion}) => {
       const requireFromApp = process.getBuiltinModule("node:module").createRequire(mainFile);
@@ -382,10 +433,10 @@ async function main() {
   await application.evaluate(({dialog}, folder) => {
     dialog.showOpenDialog = async () => ({canceled:false, filePaths:[folder]});
   }, project);
-  await page.evaluate(model => window.localAgent.openProject(model), onlineProfile ?? model);
+  await page.evaluate(model => window.localAgent.openProject(model), onlineProfile ?? (modelLimits?"profile:model-limits-fixture":model));
   await page.locator(".composer textarea").waitFor();
   await attachUsage(page);
-  await page.evaluate(({online,probeCommand,deniedShellCommand}) => {
+  await page.evaluate(({online,probeCommand,deniedShellCommand,autoCommitCommand}) => {
     window.openc = [];
     window.localAgent.onAgentEvent(e => {
       if (e.type.startsWith("turn.") || e.type.startsWith("tool.")) {
@@ -408,11 +459,13 @@ async function main() {
         if (allowedEdit || ownedWorktree || fixtureShell) {
           void window.localAgent.respondApproval(e.payload.approval_id,"allow_once",e.turn_id).catch(error =>
             window.openc.push({type:"approval.error",message:String(error)}));
-        } else if (online) void window.localAgent.respondApproval(e.payload.approval_id,"deny",e.turn_id);
+        } else if (online || e.payload?.arguments?.command === autoCommitCommand) {
+          void window.localAgent.respondApproval(e.payload.approval_id,"deny",e.turn_id);
+        }
       }
       if (e.type === "task.updated") window.openc.push({type:e.type,task:e.payload?.task});
     });
-  },{online:Boolean(online),probeCommand:proxyScope?probeCommand:undefined,deniedShellCommand});
+  },{online:Boolean(online),probeCommand:proxyScope?probeCommand:undefined,deniedShellCommand,autoCommitCommand});
   if (modelDeletion) {
     const profileId = await page.evaluate(async () => {
       const api = window.localAgent;
@@ -527,7 +580,9 @@ async function main() {
     return;
   }
   if (modelLimits) {
+    await page.locator(".model-select").selectOption("profile:model-limits-fixture");
     await checkLimits(page);
+    await checkTimeouts(page);
     return;
   }
   if (liveTask && !online) {
@@ -617,6 +672,34 @@ async function main() {
       assert(!fs.existsSync(path.join(shellDirectory,"denied-shell.txt")));
       assert(!fs.existsSync(path.join(project,"denied-shell.txt")));
       checks.push("Denied Shell showed the exact command and absolute working directory, then produced no side effect");
+      const beforeCommit = execFileSync("git",["rev-parse","HEAD"],{cwd:project,env:testEnv,encoding:"utf8"});
+      await sendChat(page,"OPENCODE_COMMIT_POLICY_FIXTURE：继续","OPEN_CODE_COMMIT_POLICY_EXPLAINED");
+      assert.equal(execFileSync("git",["rev-parse","HEAD"],{cwd:project,env:testEnv,encoding:"utf8"}),beforeCommit);
+      checks.push("OpenCode received a specific commit authorization denial and the project HEAD stayed unchanged");
+      const commitFile = "full-access-commit.txt";
+      fs.writeFileSync(path.join(project,commitFile),"OpenCode fixture\n");
+      for (const args of [["config","user.name","Fixture"],["config","user.email","fixture@example.test"],["add","--",commitFile]]) {
+        execFileSync("git",args,{cwd:project,env:testEnv});
+      }
+      await application.evaluate(({dialog})=>{
+        const show = dialog.showMessageBox;
+        dialog.showMessageBox = async (...args) => {
+          if (args[0]?.title !== "启用完全访问") return show.apply(dialog,args);
+          dialog.showMessageBox = show;
+          return {response:1,checkboxChecked:false};
+        };
+      });
+      const permission = await page.evaluate(()=>window.localAgent.setPermission("full_access"));
+      assert.equal(permission.type,"permission.changed");
+      try {
+        await page.evaluate(()=>{window.openc.length=0;});
+        await sendChat(page,"OPENCODE_AUTO_COMMIT_FIXTURE：请提交当前改动，不要推送。","OPEN_CODE_AUTO_COMMIT_DONE");
+        assert.equal(execFileSync("git",["log","-1","--format=%s"],{cwd:project,env:testEnv,encoding:"utf8"}).trim(),autoCommitSubject);
+        assert.equal(await page.evaluate(()=>window.openc.filter(e=>e.type==="approval.requested").length),0);
+        checks.push("A requested local Git commit in confirmed Full Access changed HEAD without a second approval");
+      } finally {
+        await page.evaluate(()=>window.localAgent.setPermission("workspace"));
+      }
       await checkCancellation(page, "OPENCODE_CANCEL_STREAM_FIXTURE");
       await sendChat(page,"OPENCODE_AFTER_CANCEL_FIXTURE","OPEN_CODE_REPLY_AFTER_CANCEL");
       assert(cancelledProviderStream,"Stop must close the upstream model stream");
@@ -707,7 +790,7 @@ async function attachUsage(page) {
   }));
 }
 
-async function sendChat(page,prompt,answer,expected="turn.completed") {
+async function sendChat(page,prompt,answer,expected="turn.completed",timeout=analysis?1_800_000:630_000) {
   await page.evaluate(() => {
     if (!window.matrixEvents) {
       window.matrixEvents=[];
@@ -721,7 +804,7 @@ async function sendChat(page,prompt,answer,expected="turn.completed") {
   await input.fill(prompt);
   await page.waitForFunction(() => document.querySelector(".send-button")?.disabled === false);
   await input.press("Enter");
-  await page.waitForFunction(() => window.matrixEvents.length>0,null,{timeout:analysis?1_800_000:630_000});
+  await page.waitForFunction(() => window.matrixEvents.length>0,null,{timeout});
   const terminal=await page.evaluate(()=>window.matrixEvents[0]);
   assert.equal(terminal.type,expected,terminal.payload?.message);
   if (answer) await page.locator(".message.agent").last().filter({hasText:answer}).waitFor();
@@ -755,6 +838,23 @@ async function checkLimits(page) {
   assert(resumeObserved && resumedFileRead);
   assert.equal(fs.statSync(target).mtimeMs,original);
   checks.push("Retry-After and request statistics passed; quota exhaustion preserved one completed file card and the partially completed turn");
+}
+
+async function checkTimeouts(page) {
+  const updated=await page.evaluate(async ()=>{
+    const api=window.localAgent;
+    const {payload:{config}}=await api.taskRequest("","task.settings.get");
+    return api.taskRequest("","task.settings.update",{config:{...config,budget:{...config.budget,request_seconds:2,task_seconds:30}}});
+  });
+  assert.equal(updated.type,"task.loaded");
+
+  const before=modelRequests;
+  await sendChat(page,"TIMEOUT_ACTIVE_FIXTURE","ACTIVE_STREAM_COMPLETED","turn.completed",30_000);
+  assert.equal(modelRequests,before+1);
+  const failed=await sendChat(page,"TIMEOUT_NO_FIRST_OUTPUT_FIXTURE",undefined,"turn.failed",30_000);
+  assert.match(failed.message,/等待模型首次有效响应超时（2 秒）（本地 HTTP 504）/);
+  assert.equal(modelRequests,before+2,"A timed-out request must not be resent upstream");
+  checks.push("Active model output outlasted the wait window, while a silent upstream timed out once with the correct phase");
 }
 
 async function checkChatTools(page) {

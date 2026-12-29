@@ -111,8 +111,36 @@ it("uses valid stream activity and lets heartbeat-only streams expire",async()=>
     expect(gateway.usage().lastActivityAt).toBeGreaterThan(0);
     expect(gateway.usage().interruption).toBeUndefined();
     await expect(async()=>{const response=await send(gateway);await response.text();}).rejects.toThrow();
-    expect(gateway.usage().interruption).toMatchObject({category:"time",status:504});
+    expect(gateway.usage().interruption).toMatchObject({category:"time",status:504,
+      message:"等待模型首次有效响应超时（0.22 秒）"});
     await wait(1);
+  }finally{await gateway.close();await upstream.close();}
+});
+
+it.each([
+  {requestMs:600,durationMs:2000,message:"单次模型请求达到总时限"},
+  {requestMs:2000,durationMs:600,message:"本轮执行达到总时限"},
+  {requestMs:2000,durationMs:2000,message:"模型输出已中断"},
+])("reports the timeout phase as $message",async({requestMs,durationMs,message})=>{
+  let attempts=0;
+  const idle=message==="模型输出已中断";
+  const upstream=await listen(response=>{
+    attempts++;
+    response.writeHead(200,{"Content-Type":"text/event-stream"});
+    response.write(chunk({content:"Started"}));
+    const timer=setInterval(()=>response.write(idle?": heartbeat\n\n":chunk({content:"Progress"})),70);
+    response.once("close",()=>clearInterval(timer));
+  });
+  const gateway=await startCompatibleGateway(model,{baseUrl:upstream.url+"/v1"},{requests:3,durationMs,requestMs,
+    inputBytes:4096,maxOutput:128,firstActivityMs:500,idleActivityMs:400});
+  try{
+    const reply=await send(gateway);
+    expect(reply.status).toBe(200);
+    await expect(reply.text()).rejects.toThrow();
+    expect(gateway.usage().interruption).toMatchObject({source:"gateway",category:"time",status:504,
+      message:expect.stringContaining(message)});
+    expect((await send(gateway)).status).toBe(403);
+    expect(attempts).toBe(1);
   }finally{await gateway.close();await upstream.close();}
 });
 

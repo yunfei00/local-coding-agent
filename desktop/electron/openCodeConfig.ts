@@ -163,7 +163,7 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   reserveOnline?: (inputBytes:number,maxOutput:number)=>Promise<void>,
   skillDirectories?: readonly string[], mcp?: NativeMcpConfig, vision?: GatewayVision, request?:typeof fetch,
   analysis?:{reserve:(inputBytes:number,maxOutput:number)=>Promise<void>},
-  execution?:{customBudget?:boolean;unlimitedOnline?:boolean;firstActivityMs?:number;idleActivityMs?:number;onContext?:(sample:import("./localModelGateway").ContextSample,context:number,output:number)=>void}) {
+  execution?:{customBudget?:boolean;unlimitedOnline?:boolean;foreground?:boolean;firstActivityMs?:number;idleActivityMs?:number;onContext?:(sample:import("./localModelGateway").ContextSample,context:number,output:number)=>void}) {
   const spec = buildOpenCodeConfig({catalog, config, credentials, selectedProfileId:profileId,skillDirectories,mcp});
   const profile = catalog.profiles.find(item => item.model_profile_id === profileId)!;
   const connection = catalog.connections.find(item => item.connection_id === profile.connection_id)!;
@@ -196,14 +196,21 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
     customLocal?budget.api_tokens??undefined:undefined;
   if ((requests!==null&&requests<1) || (reserveTokens !== undefined && reserveTokens <= maxOutput)) throw new Error("BUDGET_EXHAUSTED：执行预算耗尽");
   const durationMs=metered?Math.min((budget.task_seconds??600)*1000,600_000):customLocal?(budget.task_seconds??600)*1000:null;
+  const requestMs=(budget.request_seconds??120)*1000;
+  const timeouts=durationMs===null
+    ? {firstActivityMs:execution?.firstActivityMs??600_000,idleActivityMs:execution?.idleActivityMs??300_000}
+    // Interactive streams may stay active past one wait window. Their turn
+    // deadline and paid request/token caps still apply.
+    : metered && execution?.foreground && !execution.customBudget
+      ? {firstActivityMs:requestMs,idleActivityMs:requestMs}
+      : {requestMs};
   const thinking=connection.provider_type==="ollama"?profile.ollama_thinking:undefined;
   const reasoningEffort=thinking==="on"?"high":thinking==="off"?"none":
     thinking===undefined&&!analysis&&connection.provider_type==="ollama"&&profile.model_id==="qwen3:4b"?"none":undefined;
   const gateway = await startCompatibleGateway(profile.model_id, {baseUrl:provider.settings.baseURL, apiKey:provider.settings.apiKey}, {
     onContext:sample=>execution?.onContext?.(sample,limits.context??32768,maxOutput),
     requests, reserveTokens, inputBytes:modelRequestByteLimit(limits.context??32768,!!vision), maxOutput, durationMs, vision, request,retryConnection:!online,
-    ...(durationMs===null?{firstActivityMs:execution?.firstActivityMs??600_000,idleActivityMs:execution?.idleActivityMs??300_000}:
-      {requestMs:Math.min((budget.request_seconds??120)*1000,durationMs)}),
+    ...timeouts,
     temperature: profile.temperature ?? undefined, allowTools: profile.tool_mode !== "none",
     reasoningEffort,
     reserve:analysis?async(inputBytes,maxOutput)=>{
@@ -212,6 +219,6 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
     }:online && !providerQuotaOnly ? reserveOnline : undefined,
   });
   provider.settings = {baseURL:`http://127.0.0.1:${gateway.port}/v1`,apiKey:gateway.token};
-  return {configContent:JSON.stringify(spec), model:{providerID,id:profile.model_id}, durationMs, close:gateway.close, usage:gateway.usage, online,
+  return {configContent:JSON.stringify(spec), model:{providerID,id:profile.model_id}, durationMs, deadline:gateway.deadline, close:gateway.close, usage:gateway.usage, online,
     taggedThinking: connection.provider_type === "ollama" && profile.model_id === "qwen3:4b"};
 }
