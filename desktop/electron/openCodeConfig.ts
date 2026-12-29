@@ -195,7 +195,11 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   const reserveTokens=metered?Math.min(budget.api_tokens??0,(budget.global_api_tokens??0)-(globalUsage.reserved_tokens??0)):
     customLocal?budget.api_tokens??undefined:undefined;
   if ((requests!==null&&requests<1) || (reserveTokens !== undefined && reserveTokens <= maxOutput)) throw new Error("BUDGET_EXHAUSTED：执行预算耗尽");
-  const durationMs=metered?Math.min((budget.task_seconds??600)*1000,600_000):customLocal?(budget.task_seconds??600)*1000:null;
+  const taskMs=(budget.task_seconds??600)*1000;
+  // Interactive turns honor the saved task budget. Background calls keep
+  // their existing ceiling so they cannot occupy the runtime for hours.
+  const durationMs=metered ? (execution?.foreground ? taskMs : Math.min(taskMs,600_000))
+    : customLocal ? taskMs : null;
   const requestMs=(budget.request_seconds??120)*1000;
   const timeouts=durationMs===null
     ? {firstActivityMs:execution?.firstActivityMs??600_000,idleActivityMs:execution?.idleActivityMs??300_000}

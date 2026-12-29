@@ -65,6 +65,43 @@ it("preserves online caps by default and still records every explicitly unmetere
   }
 });
 
+it.each([
+  {foreground:true,configured:7200,effective:7200},
+  {foreground:true,configured:45,effective:45},
+  {foreground:false,configured:7200,effective:600},
+])("applies a $effective second online deadline (foreground: $foreground)",async({foreground,configured,effective})=>{
+  const catalog:ModelCatalog={
+    connections:[{connection_id:"fixture",display_name:"Fixture",provider_type:"openai_compatible",
+      base_url:"https://provider.example.invalid/v1",credential_reference:null,enabled:true}],
+    profiles:[{model_profile_id:"fixture",connection_id:"fixture",model_id:model,display_name:model,max_output_tokens:128}],
+  };
+  const reserve=vi.fn(async()=>{});
+  const upstream=vi.fn(async()=>new Response("{}"));
+  const clock=vi.spyOn(Date,"now");
+  const now=Date.now();
+  clock.mockReturnValue(now);
+  const gateway=await startOpenCodeModel(catalog,{budget:{task_seconds:configured,api_calls:2,global_api_calls:2,
+    global_api_tokens:5000,api_tokens:5000}},{},"fixture",undefined,reserve,[],undefined,undefined,upstream,undefined,{foreground});
+  try{
+    expect(gateway.deadline).toBe(now+effective*1000);
+    const config=JSON.parse(gateway.configContent).providers.fixture.settings;
+    const endpoint={port:Number(new URL(config.baseURL).port),token:config.apiKey};
+    clock.mockReturnValue(now+(effective>600?601:effective-5)*1000);
+    const allowed=await send(endpoint);
+    expect(allowed.status).toBe(200);
+    await allowed.text();
+
+    clock.mockReturnValue(now+effective*1000);
+    const timedOut=await send(endpoint);
+    expect(timedOut.status).toBe(403);
+    await timedOut.text();
+    expect(gateway.usage().interruption).toMatchObject({source:"gateway",category:"time",status:504,
+      message:`本轮执行达到总时限（${effective} 秒）`});
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  }finally{clock.mockRestore();await gateway.close();}
+});
+
 it("uses the production local policy beyond the former request, token estimate and turn limits",async()=>{
   const upstream=await listen(response=>response.end("{}"));
   const catalog:ModelCatalog={connections:[{connection_id:"local",display_name:"Local fixture",provider_type:"ollama",base_url:upstream.url,credential_reference:null,enabled:true}],
