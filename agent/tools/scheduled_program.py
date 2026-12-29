@@ -27,7 +27,7 @@ PROXY_KEYS = {"HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","NO_PROXY"}
 LOG_LIMIT = 16384
 INTERPRETERS = {
     "python": ("python", "python3"), "uv": ("uv",),
-    "powershell": ("powershell.exe", "pwsh.exe") if os.name == "nt" else ("pwsh",),
+    "powershell": ("pwsh.exe", "powershell.exe") if os.name == "nt" else ("pwsh",),
     "cmd": ("cmd.exe",), "node": ("node",), "bash": ("bash",),
 }
 
