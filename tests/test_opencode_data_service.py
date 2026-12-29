@@ -105,8 +105,8 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.prepare_shell("echo safe", call="call_read_only"))["type"], "error")
 
     async def test_opencode_shell_cancellation_waits_for_owned_process(self):
-        command = ("Set-Content -LiteralPath shell.pid -Value $PID; Start-Sleep -Seconds 60; "
-                   "Set-Content -LiteralPath late.txt -Value unexpected") if os.name == "nt" else (
+        command = ("[IO.File]::WriteAllText('shell.pid',[string]$PID); [Threading.Thread]::Sleep(60000); "
+                   "[IO.File]::WriteAllText('late.txt','unexpected')") if os.name == "nt" else (
                    "echo $$ > shell.pid; sleep 60; echo unexpected > late.txt")
         prepared = await self.prepare_shell(command)
         self.assertEqual(prepared["type"], "task.loaded", prepared)
@@ -114,8 +114,12 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
         operation = (self.ws, self.thread.id, self.project.id, "turn_fixture", prepared["payload"]["receipt"])
         running = asyncio.create_task(broker.execute(*operation))
         try:
-            async with asyncio.timeout(8):
+            # Wait for the actual in-command marker within the operation's own
+            # deadline. Cancellation before startup would not exercise cleanup.
+            async with asyncio.timeout(prepared["payload"]["seconds"]):
                 while not (self.repo / "shell.pid").is_file() or not (self.repo / "shell.pid").stat().st_size:
+                    if running.done():
+                        self.fail(f"Shell ended before its readiness marker: {await running}")
                     await asyncio.sleep(.05)
             pid = int((self.repo / "shell.pid").read_text())
         finally:
