@@ -233,6 +233,46 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.server.tasks.runtime.usage()["reserved_tokens"], 840)
         self.assertFalse(self.server.tasks.runtime.usage()["actual_cost_known"])
 
+    async def test_foreground_token_accounting_keeps_call_cost_and_explicit_off_limits(self):
+        directory = self.repo.parent / "desktop-budget"
+        directory.mkdir()
+        os.environ["LCA_DESKTOP_DATA_DIR"] = str(directory)
+        policy = directory / "agent-execution-settings.json"
+        profile = {**PROFILE, "pricing": {"input_price": 1, "output_price": 1}}
+        catalog = {"connections": [CONNECTION], "profiles": [profile]}
+        limits = {"api_calls": 2, "global_api_calls": 10, "api_tokens": 100, "global_api_tokens": 200}
+        request = {"project_id": self.project.id, "profile_id": profile["model_profile_id"],
+                   "input_bytes": 20_000, "max_output": 64}
+
+        async def configure(**changes):
+            saved = await self.request("task.catalog.update", catalog=catalog, config={"budget": {**limits, **changes}})
+            self.assertEqual(saved["type"], "task.loaded", saved)
+
+        async def reserve(marker, **options):
+            return await self.request("task.external.reserve", **request, turn_id="turn_"+marker*32, **options)
+
+        await configure()
+        first = await reserve("a", foreground=True)
+        self.assertTrue(first["payload"]["reserved"], first)
+        self.assertTrue((await reserve("a", foreground=True))["payload"]["reserved"])
+        self.assertIn("api_calls", (await reserve("a", foreground=True))["payload"]["message"])
+        self.assertEqual(self.server.tasks.runtime.usage()["reserved_tokens"], 40_640)
+        self.assertIn("api_tokens", (await reserve("b"))["payload"]["message"])
+
+        policy.write_text('{"mode":"custom"}', encoding="utf-8")
+        denied = await reserve("c", foreground=True)
+        self.assertEqual(denied["payload"]["code"], "OPENCODE_BUDGET_EXHAUSTED")
+        self.assertIn("api_tokens", denied["payload"]["message"])
+        policy.write_text('{"mode":"unlimited"}', encoding="utf-8")
+
+        for field in ("api_cost", "global_api_cost", "api_tokens", "global_api_tokens"):
+            with self.subTest(field=field):
+                await configure(**{field: 0})
+                denied = await reserve("d", foreground=True)
+                self.assertEqual(denied["payload"]["code"], "OPENCODE_BUDGET_EXHAUSTED")
+                self.assertIn(field, denied["payload"]["message"])
+        self.assertEqual(self.server.tasks.runtime.usage()["api_calls"], 2)
+
     async def test_unmetered_reservation_requires_durable_scoped_approval(self):
         await self.request("task.catalog.update", catalog={"connections":[CONNECTION],"profiles":[PROFILE]},
                            config={"budget":{"api_calls":1,"global_api_calls":1}})

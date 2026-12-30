@@ -43,12 +43,14 @@ class BudgetExceeded(ProviderError):
         self.role = details.get("role") if details else None
 
 
-def check_api_scope(*, scope, caps, used, tokens, cost, context):
+def check_api_scope(*, scope, caps, used, tokens, cost, context, enforce_token_cap=True):
     """Shared pre-dispatch cap check for Task and unified turn ownership."""
     prefix = 'global_' if scope == 'global' else ''
     for field, usage_key, required in (("api_calls","api_calls",1),("api_tokens","reserved_tokens",tokens),("api_cost","reserved_cost",cost)):
         key=prefix+field
         cap=caps[key]
+        if field == "api_tokens" and not enforce_token_cap and cap != 0:
+            continue
         if cap is not None and used[usage_key]+required > cap:
             details={**context,'scope':scope,'field':key,'rule':'used_plus_request_exceeds_limit','limit':cap,'used':used[usage_key],
                      'required':required,'remaining':max(0,cap-used[usage_key]),'api_calls':used['api_calls'],

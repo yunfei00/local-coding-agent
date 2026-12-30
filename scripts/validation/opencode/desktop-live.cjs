@@ -252,6 +252,10 @@ async function main() {
         res.writeHead(200,{"Content-Type":"text/event-stream"});
         return res.end(delta({role:"assistant",content:"LIMIT_RETRY_COMPLETED"},null)+delta({},"stop")+"data: [DONE]\n\n");
       }
+      if (modelLimits && requestText.includes("TOKEN_ACCOUNTING_FIXTURE")) {
+        res.writeHead(200,{"Content-Type":"text/event-stream"});
+        return res.end(delta({role:"assistant",content:"LONG_CONTEXT_COMPLETED"},null)+delta({},"stop")+"data: [DONE]\n\n");
+      }
       if (modelLimits && requestText.includes("TIMEOUT_ACTIVE_FIXTURE")) {
         res.writeHead(200,{"Content-Type":"text/event-stream"});
         res.write(delta({role:"assistant",reasoning_content:"Working on fixture"},null));
@@ -607,6 +611,7 @@ async function main() {
     await page.locator(".model-select").selectOption("profile:model-limits-fixture");
     await checkLimits(page);
     await checkTimeouts(page);
+    await checkForegroundTokenAccounting(page);
     return;
   }
   if (liveTask && !online) {
@@ -956,6 +961,49 @@ async function checkTimeouts(page) {
   checks.push("Active model output outlasted the wait window, while a silent upstream timed out once with the correct phase");
 }
 
+async function checkForegroundTokenAccounting(page) {
+  const saved=await page.evaluate(async()=>{
+    const api=window.localAgent;
+    const execution=await api.getExecutionSettings();
+    const {payload:{config}}=await api.taskRequest("","task.settings.get");
+    await api.saveExecutionSettings({...execution,mode:"unlimited"});
+    await api.taskRequest("","task.settings.update",{config:{...config,budget:{...config.budget,
+      api_tokens:256,global_api_tokens:512,request_seconds:20,task_seconds:60}}});
+    const {payload:{global_usage}}=await api.taskRequest("","task.catalog.get");
+    return {execution,config,usage:global_usage.reserved_tokens};
+  });
+  const before=modelRequests;
+  try{
+    const prompt="TOKEN_ACCOUNTING_FIXTURE "+ "上下文验收".repeat(450);
+    await sendChat(page,prompt,"LONG_CONTEXT_COMPLETED","turn.completed",30_000);
+    assert.equal(modelRequests,before+1);
+    const tokens=await page.evaluate(async()=>{
+      const api=window.localAgent;
+      const {payload:{global_usage}}=await api.taskRequest("","task.catalog.get");
+      const execution=await api.getExecutionSettings();
+      await api.saveExecutionSettings({...execution,mode:"custom"});
+      return global_usage.reserved_tokens;
+    });
+    assert(tokens>saved.usage+512,"The online request was still recorded in the persistent usage ledger");
+    const denied=await sendChat(page,"TOKEN_ACCOUNTING_FIXTURE 自定义预算",undefined,"turn.failed",30_000);
+    assert.match(denied.message,/本地 Token 预算不足.*本地 HTTP 429/);
+    assert.equal(modelRequests,before+1);
+    await page.evaluate(async()=>{
+      const api=window.localAgent;
+      await api.saveExecutionSettings({...await api.getExecutionSettings(),mode:"unlimited"});
+    });
+    await checkTask(page,{strategy:"single-agent",roles:{executor:{route:"api",model_profile_id:"model-limits-fixture"}},
+      budget:{api_tokens:256,global_api_tokens:512}});
+    assert.equal(modelRequests,before+4);
+  } finally {
+    await page.evaluate(async({execution,config})=>{
+      await window.localAgent.saveExecutionSettings(execution);
+      await window.localAgent.taskRequest("","task.settings.update",{config});
+    },saved);
+  }
+  checks.push("Long foreground chat and a verified engineering task crossed the former Token caps; custom budgets still prevented a request");
+}
+
 async function checkChatTools(page) {
   const tag="FILE_"+randomBytes(6).toString("hex");
   fs.writeFileSync(path.join(project,"source.txt"),tag);
@@ -991,7 +1039,7 @@ async function checkCancellation(page, prompt="慢慢撰写较长的中文说明
   checks.push("Cancelled an actual streaming model response and Send returned");
 }
 
-async function checkTask(page) {
+async function checkTask(page,taskConfig) {
   const thread = await page.evaluate(async model => {
     const session = await window.localAgent.getProject();
     return session.payload.active_thread?.id ?? (await window.localAgent.createThread(model)).payload.thread.id;
@@ -999,12 +1047,12 @@ async function checkTask(page) {
   const goal = liveTask
     ? "请搜索当前工作树中的 Python 文件，读取 calculator.py 和测试文件。通过 python -m unittest discover -v 复现失败，修复 add，使测试通过，然后重新运行同一命令并检查 git diff。请只编辑 calculator.py，保留测试预期。程序也会独立运行测试和检查 Git Diff。"
     : "open-code-task-fixture: repair calculator.py";
-  const taskID = await page.evaluate(async ({threadId,goal,tuned}) => {
-    const config={verification_commands:["python -m unittest discover -v"]};
+  const taskID = await page.evaluate(async ({threadId,goal,tuned,taskConfig}) => {
+    const config={verification_commands:["python -m unittest discover -v"],...taskConfig};
     if (tuned) config.budget={request_seconds:240,task_seconds:600};
     const prepared = await window.localAgent.taskRequest(threadId,"task.start",{goal,config});
     return prepared.payload.task.id;
-  },{threadId:thread,goal,tuned:Boolean(tunedOrigin)});
+  },{threadId:thread,goal,tuned:Boolean(tunedOrigin),taskConfig});
   await page.waitForFunction(id => window.openc.some(e => e.type === "task.updated" && e.task?.id === id),taskID,{timeout:liveTask ? 660_000 : 60_000});
   const events = await page.evaluate(() => window.openc);
   const task = events.find(e => e.type === "task.updated" && e.task?.id === taskID).task;

@@ -192,9 +192,13 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   const customLocal=!online&&execution?.customBudget;
   const requests=metered?Math.min(budget.api_calls??0,(budget.global_api_calls??0)-(globalUsage.api_calls??0),32):
     customLocal?budget.api_calls??null:null;
-  const reserveTokens=metered?Math.min(budget.api_tokens??0,(budget.global_api_tokens??0)-(globalUsage.reserved_tokens??0)):
+  const taskTokenCap=budget.api_tokens??0;
+  const globalTokenCap=budget.global_api_tokens??0;
+  const accountTokensOnly=execution?.foreground && !execution.customBudget && taskTokenCap>0 && globalTokenCap>0;
+  const reserveTokens=metered && !accountTokensOnly
+    ? Math.min(taskTokenCap,globalTokenCap-(globalUsage.reserved_tokens??0)):
     customLocal?budget.api_tokens??undefined:undefined;
-  if ((requests!==null&&requests<1) || (reserveTokens !== undefined && reserveTokens <= maxOutput)) throw new Error("BUDGET_EXHAUSTED：执行预算耗尽");
+  if (requests!==null && requests<1) throw new Error("本地 API 请求次数预算已用完");
   const taskMs=(budget.task_seconds??600)*1000;
   // Interactive turns honor the saved task budget. Background calls keep
   // their existing ceiling so they cannot occupy the runtime for hours.
@@ -204,7 +208,7 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   const timeouts=durationMs===null
     ? {firstActivityMs:execution?.firstActivityMs??600_000,idleActivityMs:execution?.idleActivityMs??300_000}
     // Interactive streams may stay active past one wait window. Their turn
-    // deadline and paid request/token caps still apply.
+    // deadline and configured request/cost caps still apply.
     : metered && execution?.foreground && !execution.customBudget
       ? {firstActivityMs:requestMs,idleActivityMs:requestMs}
       : {requestMs};

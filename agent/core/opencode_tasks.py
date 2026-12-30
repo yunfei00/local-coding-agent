@@ -153,6 +153,21 @@ def has_unmetered_approval(proof, project_id, profile_id, scopes):
     raise ValueError("在线不限额授权已撤销")
 
 
+def account_foreground_tokens_only(payload, background_owner):
+    if background_owner or payload.get("foreground") is not True:
+        return False
+    directory = os.getenv("LCA_DESKTOP_DATA_DIR")
+    if not directory:
+        return False
+    try:
+        policy = json.loads((Path(directory) / "agent-execution-settings.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return True  # Same foreground default as the desktop execution settings.
+    except (OSError, ValueError):
+        return False
+    return isinstance(policy, dict) and policy.get("mode") in {"unlimited", "unlimited-online"}
+
+
 def reserve_online_request(service, thread_id, payload, *, background_owner=None):
     """Persist a conservative online reservation before the gateway dispatches."""
     runtime = service.runtime
@@ -202,8 +217,11 @@ def reserve_online_request(service, thread_id, payload, *, background_owner=None
     db.execute("BEGIN IMMEDIATE")
     try:
         if not unmetered:
-            check_api_scope(scope="task", caps=limits, used=runtime.usage(owner), tokens=tokens, cost=cost, context={})
-            check_api_scope(scope="global", caps=global_limits, used=runtime.usage(), tokens=tokens, cost=cost, context={})
+            enforce_tokens = not account_foreground_tokens_only(payload, background_owner)
+            check_api_scope(scope="task", caps=limits, used=runtime.usage(owner), tokens=tokens, cost=cost, context={},
+                            enforce_token_cap=enforce_tokens)
+            check_api_scope(scope="global", caps=global_limits, used=runtime.usage(), tokens=tokens, cost=cost, context={},
+                            enforce_token_cap=enforce_tokens)
         db.execute("INSERT INTO opencode_model_reservations VALUES(?,?,?,?)", (new_id("oc_req"), owner, tokens, cost))
         db.commit()
     except BaseException:

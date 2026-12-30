@@ -163,6 +163,7 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
       <p>Single Agent requires only one online Executor profile. It calls tools directly, without a separate Planner, Reviewer or escalation model.</p>
       <p>Local-only and API-only reject incompatible bindings. No silent fallback. Local-first defaults to local planning, execution and review with API escalation.</p>
       <h3>API Budget</h3>
+      <p>默认策略下，手动在线任务只统计累计 Token。选择自定义预算后才按正数 Token 额度拦截，费用和请求次数仍分别生效。</p>
       <button onClick={() => setConfig(longTaskBudget(config))}>Use long task budget</button>
       <p>长任务额度：每任务至少 200 次 API、1,000 万 Token、2 小时；全局至少 2,000 次、1 亿 Token。可能增加费用。保存后用于新任务；保留费用上限、重试和停止保护。</p>
       <p>0 in api_calls or api_tokens explicitly disables API calls; changing strategy preserves these values. Global limits include earlier tasks across restarts. New tasks use saved Settings; existing tasks retain their snapshots.</p>

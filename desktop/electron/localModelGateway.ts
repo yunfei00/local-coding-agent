@@ -33,6 +33,7 @@ function digest(data:string){
 export type ContextSample={input:number;output:number;source:"provider"|"estimated"};
 export type GatewayLimits={onContext?:(sample:ContextSample)=>void;requests:number|null;inputBytes:number;maxOutput:number;durationMs:number|null;allowTools?:boolean;upstreamBaseUrl?:string;requestMs?:number;firstActivityMs?:number;idleActivityMs?:number;reserveTokens?:number;temperature?:number;reasoningEffort?:"none"|"high";retryConnection?:boolean;vision?:GatewayVision;reserve?: (inputBytes:number, maxOutput:number)=>Promise<void>;request?:typeof fetch};
 export type CompatibleEndpoint = { baseUrl:string; apiKey?:string };
+export class ModelReservationDenied extends Error {}
 const MAX_JSON_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_SSE_LINE_BYTES = 1024 * 1024;
 const MAX_SSE_RESPONSE_BYTES = 32 * 1024 * 1024;
@@ -307,9 +308,10 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
       for (;;) {
         if (requestBudgetUsed()) return stopLocal("budget","本地 Gateway 的模型请求预算已用完");
         if (limits.reserveTokens !== undefined && reserved + reservation > limits.reserveTokens)
-          return stopLocal("budget","本地 Gateway 的 Token 预算不足");
+          return stopLocal("budget","当前策略的本地 Token 预算不足，本次请求尚未发送");
         try { await limits.reserve?.(billedInput,max); }
-        catch { return stopLocal("budget","本地持久预算不足或无法预留请求"); }
+        catch(error) { return stopLocal("budget",error instanceof ModelReservationDenied
+          ? error.message : "本地无法记录在线请求预算，本次请求尚未发送"); }
         reserved += reservation;
         publishContext({input:Math.ceil(billedInput/2),output:0,source:"estimated"});
         controller.signal.throwIfAborted();

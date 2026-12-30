@@ -32,6 +32,7 @@ import { decodeImage, fitImagesToTurn, persistImage, readHistoryImage, readSelec
 import { confirmVisionSend, DEFAULT_IMAGE_PROMPT, MAX_IMAGES, MAX_SOURCE_BYTES, MAX_TURN_SOURCE_BYTES, MAX_TURN_IMAGE_BYTES, ollamaVision, parseVisionSettings, resolveVisionInput, visionIdentity,
   type ImageMeta, type VisionState } from "./visionInput";
 import { buildDiagnosticOpenCodeConfig, selectOpenCodeProfile, startOpenCodeModel, type ModelCatalog } from "./openCodeConfig";
+import {ModelReservationDenied} from "./localModelGateway";
 import {decryptTransfer,encryptTransfer,MAX_MODEL_PACKAGE_BYTES,mergeModelPackage,readModelPackage,selectTransferModels,
   type ModelPackage} from "./modelTransfer";
 import {OpenCodeUpdateManager} from "./openCodeUpdateManager";
@@ -3408,7 +3409,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         tool.readOnly&&scheduledMcp.includes(tool.action))).map(server=>server.serverId));
       const nativeMcp=buildNativeMcpConfig(scheduled?scopedMcp.filter(server=>scheduledApprovedServers.has(server.id)):scopedMcp,mcpSecrets,process.env);
       const execution=await executionSettings();
-      const approval=await permitsUnmeteredOnline(projectId,"foreground",profile,connection,mode);
+      const approval=scheduled ? undefined : await permitsUnmeteredOnline(projectId,"foreground",profile,connection,mode);
       const bindingKey = task ? "task:" + task.id : threadId;
       const authorizeToolImages=async()=>{
         entry.controller.signal.throwIfAborted();
@@ -3429,9 +3430,16 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           entry.controller.signal.throwIfAborted();
           if(approval&&await permitsUnmeteredOnline(projectId,"foreground",profile,connection,mode)!==approval)
             throw new Error("在线不限额授权已撤销");
-          await sendRequest("task.external.reserve", "task.loaded", {
-            project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,approval,
-          }, {threadId});
+          try {
+            await sendRequest("task.external.reserve", "task.loaded", {
+              project_id:projectId, task_id:task?.id, turn_id:turnId, profile_id:selectedProfileId, input_bytes, max_output,approval,
+              foreground:!scheduled,
+            }, {threadId});
+          } catch(error) {
+            if(error instanceof AgentRequestRejected && error.code==="OPENCODE_BUDGET_EXHAUSTED")
+              throw new ModelReservationDenied(error.message);
+            throw error;
+          }
         }, scheduled && !allowedSkillIds.size ? [] : [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()],undefined,
         !scheduled&&ability==="supported"?{minImages:requiredImages.length,authorize:authorizeToolImages,
           recovery:visual?{prompt:()=>relayPrompt,current:images.length>0,originalPrompt:history.at(-1)?.content,required:requiredImages}:undefined}:undefined,network().fetchFor("models",connection.provider_type==="ollama"),undefined,

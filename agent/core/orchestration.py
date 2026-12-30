@@ -487,7 +487,20 @@ class TaskService:
                     result = {"task": self.public(self.runtime.get(plan_id))}
             await ws.send_json(envelope("task.loaded", result, request_id=request_id, thread_id=thread_id or None))
         except (ValueError, TypeError, KeyError, OSError, TimeoutError, ProviderError) as exc:
-            await self.server.send_error(ws, "TASK_INVALID", redact_text(str(exc), exact_secrets=self.server._exact_secrets()), request_id=request_id, thread_id=thread_id or None)
+            message = str(exc)
+            code = "TASK_INVALID"
+            if kind == "task.external.reserve" and isinstance(exc, BudgetExceeded):
+                code = "OPENCODE_BUDGET_EXHAUSTED"
+                field = (exc.details or {}).get("field", "")
+                label = {"api_calls": "本轮 API 请求次数已达上限",
+                         "global_api_calls": "全局 API 请求次数已达上限",
+                         "api_tokens": "本轮自定义 Token 预算不足",
+                         "global_api_tokens": "全局自定义 Token 预算不足",
+                         "api_cost": "本轮费用预算不足",
+                         "global_api_cost": "全局费用预算不足"}.get(field)
+                if label:
+                    message = f"{label}（{field}），本次请求尚未发送"
+            await self.server.send_error(ws, code, redact_text(message, exact_secrets=self.server._exact_secrets()), request_id=request_id, thread_id=thread_id or None)
         except ToolError as exc:
             if not kind.startswith("task.external.shell."):
                 raise

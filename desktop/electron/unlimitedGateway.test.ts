@@ -66,6 +66,42 @@ it("preserves online caps by default and still records every explicitly unmetere
 });
 
 it.each([
+  {foreground:true,customBudget:false,tokenCap:200,expected:200},
+  {foreground:true,customBudget:true,tokenCap:200,expected:403},
+  {foreground:false,customBudget:false,tokenCap:200,expected:403},
+  {foreground:true,customBudget:false,tokenCap:0,expected:403},
+])("uses the foreground Token policy for $foreground/$customBudget/$tokenCap",async({foreground,customBudget,tokenCap,expected})=>{
+  const catalog:ModelCatalog={
+    connections:[{connection_id:"fixture",display_name:"Fixture",provider_type:"openai_compatible",
+      base_url:"https://provider.example.invalid/v1",credential_reference:null,enabled:true}],
+    profiles:[{model_profile_id:"fixture",connection_id:"fixture",model_id:model,display_name:model,max_output_tokens:128}],
+  };
+  const reserve=vi.fn(async()=>{});
+  const upstream=vi.fn(async()=>new Response("{}"));
+  const gateway=await startOpenCodeModel(catalog,{budget:{api_calls:1,global_api_calls:3,api_tokens:tokenCap,
+    global_api_tokens:500}},{},"fixture",{reserved_tokens:1000},reserve,[],undefined,undefined,upstream,undefined,
+    {foreground,customBudget});
+  try{
+    const settings=JSON.parse(gateway.configContent).providers.fixture.settings;
+    const endpoint={port:Number(new URL(settings.baseURL).port),token:settings.apiKey};
+    const first=await send(endpoint,"fixture ".repeat(8000));
+    expect(first.status).toBe(expected);
+    await first.text();
+    if(expected===200){
+      expect(gateway.usage().reserved).toBeGreaterThan(64000);
+      const second=await send(endpoint);
+      expect(second.status).toBe(403);
+      await second.text();
+      expect(gateway.usage().interruption?.message).toContain("模型请求预算");
+    } else {
+      expect(gateway.usage().interruption?.message).toContain("Token 预算不足");
+    }
+    expect(reserve).toHaveBeenCalledTimes(expected===200?1:0);
+    expect(upstream).toHaveBeenCalledTimes(expected===200?1:0);
+  }finally{await gateway.close();}
+});
+
+it.each([
   {foreground:true,configured:7200,effective:7200},
   {foreground:true,configured:45,effective:45},
   {foreground:false,configured:7200,effective:600},
