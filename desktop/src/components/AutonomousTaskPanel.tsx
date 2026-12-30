@@ -1,3 +1,4 @@
+import {budgetLabel,modelRole} from "../lib/uiLabels";
 import {OpenCodeTaskList} from "./OpenCodeTaskList";
 import {useEffect, useState} from "react";
 import {RecentExecutions} from "./RecentExecutions";
@@ -93,7 +94,7 @@ export function AutonomousTaskPanel({threadId, ensureThread, running, onClose, o
   return <aside className="context-overlay" aria-label="Autonomous task">
     <div className="context-panel task-panel">
       <header className="context-panel-header"><div><span className="eyebrow">自主编码</span><h2>自主任务</h2></div><button className="panel-close" onClick={onClose}>关闭</button></header>
-      {activeTask ? <div className="task-live-controls" role="status"><strong>{activeTask.status}</strong><span>Task {activeTask.id.slice(0,12)}</span><button disabled={stopping} onClick={() => void interrupt("task.pause")}>暂停当前任务</button><button className="stop-button" disabled={stopping} onClick={() => void interrupt("task.cancel")}>{stopping ? "正在停止…" : "取消当前任务"}</button></div> : null}
+      {activeTask ? <div className="task-live-controls" role="status"><strong>{activeTask.status}</strong><span>任务 {activeTask.id.slice(0,12)}</span><button disabled={stopping} onClick={() => void interrupt("task.pause")}>暂停当前任务</button><button className="stop-button" disabled={stopping} onClick={() => void interrupt("task.cancel")}>{stopping ? "正在停止…" : "取消当前任务"}</button></div> : null}
       {error ? <div className="error-banner">{error}</div> : null}
       {notice ? <p role="status">{notice}</p> : null}
       {model ? <p className="task-model" role="status">{model}</p> : null}
@@ -101,7 +102,7 @@ export function AutonomousTaskPanel({threadId, ensureThread, running, onClose, o
         <label>任务策略<select aria-label="任务策略" value={config.strategy} disabled={running} onChange={e => setConfig({...config, strategy:e.target.value})}>
           <option value="single-agent">单智能体（在线模型）</option><option value="local-first">本地优先</option><option value="local-only">仅本地模型</option><option value="api-only">仅在线 API</option>
         </select></label>
-        <p>{config.strategy === "single-agent" ? "单智能体仅使用在线执行模型进行推理和工具调用，无需单独配置规划、复核或本地模型。请在下方选择在线执行模型并预留足够的调用额度。" : "Strategy validates the saved role bindings. For 仅在线 API, choose API profiles for Planner, Executor and Reviewer. Existing tasks keep their configuration snapshot."}</p>
+        <p>{config.strategy === "single-agent" ? "单智能体直接使用一个在线执行模型。请在下方选择模型并预留足够的调用额度。" : "仅在线策略需要为规划、执行和审查选择在线模型。已启动的任务保留原有配置。"}</p>
         <p>新任务使用最新保存的设置及此处修改的参数；已有任务保持原配置。切换策略不会自动修改设为零的额度。</p>
         <p>任务获得授权后在隔离的 Git 工作区修改代码，不会自动提交、推送或合并。</p>
         <textarea aria-label="Autonomous task goal" placeholder="请描述需要完成的开发任务…" value={goal} onChange={e => setGoal(e.target.value)} />
@@ -123,11 +124,11 @@ export function AutonomousTaskPanel({threadId, ensureThread, running, onClose, o
           <button onClick={onSettings}>连接地址与 API 密钥设置</button>
           {(["local", "api"] as const).map(route => <button key={route} disabled={busy} onClick={() => void request("task.connection.test", {route}).then(event => {if (event) setNotice(JSON.stringify(event.payload, null, 2));})}>测试 {route === "local" ? "本地" : "在线"}连接</button>)}
           {Object.entries(config.roles).filter(([role]) => config.strategy !== "single-agent" || role === "executor").map(([role, profile]) => <div className="task-role" key={role}>
-            <label>{role}<select aria-label={role + " task profile"} value={profile.model_profile_id ?? ""} onChange={e => setConfig({...config, roles:{...config.roles, [role]:{...profile, model_profile_id:e.target.value}}})}><option value="">Legacy: {profile.model || "Not configured"}</option>{catalog.profiles.map(p => <option key={p.model_profile_id} value={p.model_profile_id}>{modelLabel(catalog,p)}</option>)}</select></label>
+            <label>{modelRole[role]??role}<select aria-label={role + " task profile"} value={profile.model_profile_id ?? ""} onChange={e => setConfig({...config, roles:{...config.roles, [role]:{...profile, model_profile_id:e.target.value}}})}><option value="">原配置 · {profile.model || "未配置"}</option>{catalog.profiles.map(p => <option key={p.model_profile_id} value={p.model_profile_id}>{modelLabel(catalog,p)}</option>)}</select></label>
           </div>)}
           <button disabled={busy || running} onClick={() => setConfig(longTaskBudget(config))}>使用长任务预算</button>
           <p>长任务额度：每任务至少 200 次 API、1,000 万 Token、2 小时；全局至少 2,000 次、1 亿 Token。可能增加费用。新任务直接使用；暂停任务需应用配置。保留已用额度、费用上限和循环保护。</p>
-          {Object.entries(config.budget).map(([key, value]) => <label key={key}>{key}<input aria-label={key} type="number" min="0" value={value ?? ""} placeholder="不限制费用" onChange={e => setConfig({...config, budget:{...config.budget, [key]:e.target.value === "" ? null : Number(e.target.value)}})} /></label>)}
+          {Object.entries(config.budget).map(([key, value]) => <label key={key}>{budgetLabel[key]??key}<input aria-label={key} type="number" min="0" value={value ?? ""} placeholder="不限制费用" onChange={e => setConfig({...config, budget:{...config.budget, [key]:e.target.value === "" ? null : Number(e.target.value)}})} /></label>)}
           <p>全局用量包含历史任务及重启前的累计值：API 调用 {String(globalUsage.api_calls ?? 0)}, 预留 Token {String(globalUsage.reserved_tokens ?? 0)}.</p>
           <p>Token 与费用上限按保守估算预留；不同服务商的计费方式可能不同。状态不明的请求仍保留预留额度。价格按每百万 Token 计。</p>
           <button disabled={busy || running} onClick={() => void request("task.settings.update", {config:currentConfig()}).then(event => {if (event) {setSavedConfig(event.payload?.config as Config); setNotice("任务默认配置已保存，正在运行的任务仍使用原配置快照。");}})}>保存任务默认配置</button>
@@ -142,8 +143,8 @@ export function AutonomousTaskPanel({threadId, ensureThread, running, onClose, o
       </section> : <p>正在加载任务配置…</p>}
       {tasks.map(task => <section className="context-section" key={task.id}>
         <h3>{task.goal}</h3><strong data-task-status={task.status}>{task.status}</strong><p>{task.reason}</p>
-        {task.last_error ? <p role="alert">{task.last_error.code} — open 任务诊断 for the request and parsing details.</p> : null}
-        {task.last_error?.budget ? <div role="alert" aria-label="Budget rejection details"><strong>{task.last_error.budget.scope} / {task.last_error.budget.field}</strong><p>Limit {task.last_error.budget.limit} · Used/reserved {task.last_error.budget.used} · This request {task.last_error.budget.required} · 剩余 {task.last_error.budget.remaining}</p><p>Request Token estimate: input {task.last_error.budget.input_token_estimate} + output limit {task.last_error.budget.output_limit} = {task.last_error.budget.request_token_reservation}. No API request sent. Global usage includes other tasks.</p><p>Review the named field in Settings → 模型与预算 and the model output limit. Saved Settings apply to new tasks. To change this paused snapshot, review the configuration above and explicitly apply it. Usage is retained.</p><button onClick={onSettings}>检查已保存的模型和预算设置</button></div> : null}
+        {task.last_error ? <p role="alert">{task.last_error.code} — 请打开任务诊断查看请求与解析详情。</p> : null}
+        {task.last_error?.budget ? <div role="alert" aria-label="Budget rejection details"><strong>{task.last_error.budget.scope} / {task.last_error.budget.field}</strong><p>上限 {task.last_error.budget.limit} · 已用或预留 {task.last_error.budget.used} · 本次请求 {task.last_error.budget.required} · 剩余 {task.last_error.budget.remaining}</p><p>本次预计输入 {task.last_error.budget.input_token_estimate} + 输出上限 {task.last_error.budget.output_limit} = {task.last_error.budget.request_token_reservation}。未发出请求。全局用量包括其他任务。</p><p>请在设置的策略与预算中检查相应字段和模型输出上限。更改已暂停任务时，需要核对并应用配置，已用额度会保留。</p><button onClick={onSettings}>检查已保存的模型和预算设置</button></div> : null}
         <p>{task.config?.strategy === "single-agent" ? "单智能体 · 在线执行模型 · 无独立规划请求" : `规划尝试 ${task.planning_attempts ?? 0} / ${task.config?.budget.planning_attempts ?? 4}`}</p>
         <button onClick={() => void window.localAgent.taskRequest(threadId, "task.diagnostics", {task_id:task.id}).then(event => setDiagnostic(event.payload?.diagnostics as typeof diagnostic)).catch(cause => setError(String(cause)))}>任务诊断 {task.id.slice(0,8)}</button>
         <p>尝试 {task.attempts} · 修复 {task.repairs} · 升级 {task.escalations} · {Math.round(task.elapsed_seconds)}s</p>
@@ -154,7 +155,7 @@ export function AutonomousTaskPanel({threadId, ensureThread, running, onClose, o
         <p>验收轮次 {task.attempts} · 自动修复 {task.repairs}</p>
         <TaskEvidence task={task} />
         {task.verification_history?.length ? <details><summary>独立验收与自动修复记录</summary>{task.verification_history.map(round => <div key={round.attempt}><strong>#{round.attempt} {round.passed ? "通过" : "失败"}</strong>{round.results.filter(r => !r.ok).map((r,i) => <pre key={i}>{r.command + ": " + r.summary}</pre>)}</div>)}</details> : null}
-        {task.report.gui_verification ? <p>GUI acceptance: {task.report.gui_verification}</p> : null}
+        {task.report.gui_verification ? <p>界面验收 {task.report.gui_verification}</p> : null}
         <p>预留费用 {task.usage.reserved_cost.toFixed(6)} · 实际 {task.usage.actual_cost_known ? task.usage.actual_cost.toFixed(6) : "不可用"}</p>
         <details><summary>用量精度</summary><p>{task.usage.precision}</p></details>
         {taskIsActive(task) ? <><button disabled={busy} onClick={() => void request("task.pause", {task_id:task.id})}>暂停任务</button><button disabled={busy} onClick={() => void request("task.cancel", {task_id:task.id})}>停止任务</button></> : <>
@@ -163,15 +164,15 @@ export function AutonomousTaskPanel({threadId, ensureThread, running, onClose, o
           {task.config?.strategy !== "single-agent" ? <button disabled={busy || running} onClick={() => void resume(task, true)}>仅本地模型继续</button> : null}
         </>}
         {task.status === "paused" ? <><button disabled={busy} onClick={() => {
-          const raw = window.prompt('Explicit task budget update, e.g. {"api_calls":4,"api_tokens":40000}');
+          const raw = window.prompt('指定要调整的预算，例如 {"api_calls":4,"api_tokens":40000}');
           if (!raw) return;
           try {void request("task.budget.add", {task_id:task.id, budget:JSON.parse(raw)});} catch (cause) {setError(String(cause));}
         }}>增加任务预算</button><button disabled={busy || running} onClick={() => {
-          if (window.confirm("Apply the model strategy, verification commands and budget currently shown above to this paused task? Provider addresses also refresh from Settings. Existing usage remains charged.")) void request("task.configure", {task_id:task.id, config:currentConfig()});
+          if (window.confirm("将上方的模型策略、验证命令和预算应用到暂停的任务？这也会刷新服务地址，保留已用额度。")) void request("task.configure", {task_id:task.id, config:currentConfig()});
         }}>将配置应用到暂停任务</button></> : null}
         <details><summary>任务计划与检查点</summary><ol>{task.plan.steps.map(step => <li key={step.id}>{step.description} — {step.state}</li>)}</ol><p>隔离工作区：{task.workspace || "等待隔离工作区授权"}<br />分支：{task.branch}</p></details>
         <RecentExecutions calls={task.plan.steps.flatMap(s => s.executions ?? [])} />
-        {task.verification.map((test, i) => <details key={i}><summary>{test.ok ? "通过" : "失败"} · {test.command || "未配置验收命令"} · {test.category} · exit {test.exit_code ?? "—"} · {test.duration_ms}ms</summary><pre>{test.summary}</pre><p>完整日志：{test.log_path}</p></details>)}
+        {task.verification.map((test, i) => <details key={i}><summary>{test.ok ? "通过" : "失败"} · {test.command || "未配置验收命令"} · {test.category} · 退出码 {test.exit_code ?? "—"} · {test.duration_ms}ms</summary><pre>{test.summary}</pre><p>完整日志：{test.log_path}</p></details>)}
         {task.report.review ? <details><summary>完成报告与 Git 审查</summary><p>{task.report.review}</p><p>{task.report.git_approval}</p><pre>{task.report.diff || "无已跟踪文件差异"}</pre><button onClick={() => void window.localAgent.copyText(JSON.stringify(task, null, 2))}>复制任务报告</button></details> : null}
         {task.status === "awaiting_approval" ? <button disabled={busy || running} onClick={() => void request("task.approve", {task_id:task.id})}>接受已验证报告</button> : null}
       </section>)}

@@ -13,7 +13,7 @@ describe("agent context evidence", () => {
     expect(html).toContain("src/AGENTS.md");
     expect(html).toContain("source-hash");
     expect(html).toContain("工具结果 40 次");
-    expect(html).toContain("失败 · Exit 1（历史）");
+    expect(html).toContain("失败 · 退出码 1（历史）");
     expect(html).toContain("不代表当前文件已通过验证");
     expect(html).toContain("calculator.py");
     expect(html).not.toContain("tool_0 ·");

@@ -5,16 +5,16 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 
-function CopyButton({ text, label = "Copy" }: { text: string | (() => string); label?: string }) {
+function CopyButton({ text, label = "复制" }: { text: string | (() => string); label?: string }) {
   const [status, setStatus] = useState(label);
   return <button type="button" className="copy-button" onClick={() => {
-    void window.localAgent.copyText(typeof text === "function" ? text() : text).then(() => setStatus("Copied")).catch(() => setStatus("Copy failed"));
+    void window.localAgent.copyText(typeof text === "function" ? text() : text).then(() => setStatus("已复制")).catch(() => setStatus("复制失败"));
   }}>{status}</button>;
 }
 
 function CodeBlock({children}: {children?: React.ReactNode}) {
   const pre = useRef<HTMLPreElement>(null);
-  return <div className="code-block"><CopyButton text={() => pre.current?.textContent ?? extractText(children)} label="Copy code" /><pre ref={pre}>{children}</pre></div>;
+  return <div className="code-block"><CopyButton text={() => pre.current?.textContent ?? extractText(children)} label="复制代码" /><pre ref={pre}>{children}</pre></div>;
 }
 
 const markdownComponents: Components = {
@@ -26,7 +26,7 @@ const markdownComponents: Components = {
 export function MessageContent({ text, markdown }: { text: string; markdown: boolean }) {
   return <div className="message-content">
     {markdown ? <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={markdownComponents}>{text}</Markdown> : <div className="plain-message">{text}</div>}
-    {text && <CopyButton text={text} label="Copy message" />}
+    {text && <CopyButton text={text} label="复制消息" />}
   </div>;
 }
 

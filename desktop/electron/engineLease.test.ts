@@ -1,10 +1,27 @@
-import {describe,it,expect} from "vitest";
+import {describe,it,expect,vi} from "vitest";
+import fs from "node:fs/promises";
 import {mkdtemp,rm,mkdir,readFile,writeFile,stat} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {acquireEngineLease} from "./engineLease";
 
 describe("shared engine lease",()=>{
+  it("recovers from a busy owner file but stops if the owner changes",async()=>{
+    const root=await mkdtemp(path.join(tmpdir(),"lca-lease-"));
+    const owner=path.join(root,"engine-execution.lock","owner");
+    const busy=Object.assign(new Error("busy"),{code:"EBUSY"});
+    const unlink=vi.spyOn(fs,"unlink");
+    try{
+      const release=await acquireEngineLease(root);
+      unlink.mockRejectedValueOnce(busy);
+      await release();
+      expect(unlink).toHaveBeenCalledTimes(2);
+      const next=await acquireEngineLease(root);
+      unlink.mockImplementationOnce(async()=>{await writeFile(owner,"replacement");throw busy;});
+      await expect(next()).rejects.toThrow(/ownership changed/);
+      expect(await readFile(owner,"ascii")).toBe("replacement");
+    }finally{unlink.mockRestore();await rm(root,{recursive:true,force:true});}
+  });
   it("excludes competing owners and permits acquisition after release",async()=>{
     const root=await mkdtemp(path.join(tmpdir(),"lca-lease-"));
     try{

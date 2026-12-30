@@ -2,8 +2,8 @@ import {ReactNode, useEffect, useId, useRef} from "react";
 import {createPortal} from "react-dom";
 
 /** Native modal provides focus trapping, Escape, and focus restoration. */
-export function Modal({title, onClose, busy = false, children, className = ""}: {
-  title:string; onClose:() => void; busy?:boolean; children:ReactNode; className?:string;
+export function Modal({title, onClose, busy = false, children, className = "", actions}: {
+  title:string; onClose:() => void; busy?:boolean; children:ReactNode; className?:string; actions?:ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -19,7 +19,7 @@ export function Modal({title, onClose, busy = false, children, className = ""}: 
       const rect = event.currentTarget.getBoundingClientRect();
       if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) onClose();
     }}>
-    <header className="modal-header"><h2 id={titleId}>{title}</h2><button type="button" aria-label="Close dialog" disabled={busy} onClick={onClose}>×</button></header>
+    <header className="modal-header"><h2 id={titleId}>{title}</h2>{actions}<button type="button" aria-label="Close dialog" disabled={busy} onClick={onClose}>×</button></header>
     {children}
   </dialog>, document.body);
 }

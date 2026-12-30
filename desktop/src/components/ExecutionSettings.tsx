@@ -15,8 +15,8 @@ export function ExecutionSettings(){
       .then(setApprovals).catch(error=>setNotice(String(error)));
   },[value?.mode]);
   const profile=approvals?.profiles.find(item=>item.id===profileId);
-  return <section className="settings-section">
-    <h2>Agent 执行策略</h2>
+  return <section className="pref-group execution-settings">
+    <h3>智能体执行策略</h3>
     {value&&<form onSubmit={event=>{
       event.preventDefault();setSaving(true);setNotice("");
       void window.localAgent.saveExecutionSettings(value).then(saved=>{setValue(saved);setNotice("执行策略已保存");})

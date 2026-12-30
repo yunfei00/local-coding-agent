@@ -19,7 +19,7 @@ async function launch(){
   module.UpdateManager.prototype.check=function(){this.fetchMetadata=async()=>({tag_name:'v'+updateVersion,body:'受控方案A验收，不是真实线上新版',assets:[name,'SHA256SUMS.txt'].map(n=>({name:n,size:n===name?size:200,browser_download_url:'https://github.com/yunfei00/local-coding-agent/releases/download/v'+updateVersion+'/'+n}))});this.download=module.assetDownloader((url,options,callback)=>http.get('http://127.0.0.1:'+port+url.pathname,options,callback));return original.call(this);};
   globalThis.updateOpenCalls=[];globalThis.updateFolders=[];shell.openPath=async file=>{globalThis.updateOpenCalls.push(file);return '';};shell.showItemInFolder=file=>globalThis.updateFolders.push(file);dialog.showMessageBox=async()=>({response:1,checkboxChecked:false});
  },{port:server.address().port,name,size:data.length,hash,updateVersion});
- await page.getByRole('button',{name:'Settings',exact:true}).click();await page.getByRole('button',{name:'关于',exact:true}).click();return page;
+ await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByRole('button',{name:'关于',exact:true}).click();return page;
 }
 async function close(){if(app){Object.assign(report,await closeOwnedApplication(app,app.process()));app=null;}}
 (async()=>{try{

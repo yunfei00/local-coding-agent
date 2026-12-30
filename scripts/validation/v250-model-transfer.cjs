@@ -28,7 +28,7 @@ async function launch(profile){
     LCA_PROVIDER:"ollama",LCA_OLLAMA_URL:"http://127.0.0.1:1"});
   app=await _electron.launch({executablePath:require("../../desktop/node_modules/electron"),args:[path.join(root,"desktop"),"--disable-gpu"],env});
   const page=await app.firstWindow();page.setDefaultTimeout(25000);
-  await page.getByRole("button",{name:"Settings",exact:true}).click();
+  await page.getByRole("button",{name:"设置",exact:true}).click();
   await page.getByRole("button",{name:"模型与连接",exact:true}).click().catch(async error=>{
     report.settingsPanel=await page.locator(".settings-panel").innerText({timeout:1000}).catch(()=>"panel not mounted");
     throw error;
@@ -54,6 +54,7 @@ async function run(){
   await request(page,"task.catalog.update",{catalog:{connections:[...saved.catalog.connections,connection],profiles:[...saved.catalog.profiles,profile]}});
   await close();page=await launch("source");
   await app.evaluate(({dialog},file)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath:file});},filename);
+  await page.getByRole("button",{name:"导入与导出",exact:true}).click();
   const transfer=page.getByRole("group",{name:"模型配置迁移"});
   await transfer.getByLabel("导出范围").selectOption("profile");
   await transfer.getByLabel("导出项目").selectOption(profile.model_profile_id);
@@ -68,6 +69,7 @@ async function run(){
   await close();page=await launch("destination");
   const before=(await request(page,"task.catalog.get")).payload.catalog;
   await app.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},filename);
+  await page.getByRole("button",{name:"导入与导出",exact:true}).click();
   await page.getByRole("button",{name:"选择导入文件"}).click();
   const preview=page.getByRole("region",{name:"模型配置导入预览"});
   await preview.getByText(/Migration test model/).waitFor();

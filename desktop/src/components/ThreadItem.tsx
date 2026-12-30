@@ -47,8 +47,8 @@ export function ThreadItem({title, active, disabled, onOpen, onRename, onDelete}
     <button className="thread-actions-button" ref={more} aria-label={"More actions for " + title} aria-haspopup="menu" aria-expanded={Boolean(position)}
       onClick={() => position ? setPosition(null) : showAtButton()}>⋯</button>
     {position ? createPortal(<div className="thread-context-menu" ref={menu} role="menu" aria-label="Conversation actions" style={{left:position.x, top:position.y}}>
-      <button role="menuitem" disabled={disabled} onClick={() => {setPosition(null); onRename(more.current!);}}>Rename</button>
-      <button role="menuitem" className="delete-conversation" onClick={() => {setPosition(null); onDelete(more.current!);}}>Delete</button>
+      <button role="menuitem" disabled={disabled} onClick={() => {setPosition(null); onRename(more.current!);}}>重命名</button>
+      <button role="menuitem" className="delete-conversation" onClick={() => {setPosition(null); onDelete(more.current!);}}>删除</button>
     </div>, document.body) : null}
   </div>;
 }

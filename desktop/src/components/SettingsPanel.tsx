@@ -4,7 +4,6 @@ import { SkillsSettingsSection } from "./SkillsSettingsSection";
 import { WebsiteCredentialSettings } from "./WebsiteCredentialSettings";
 import { MCPSettingsSection } from "./MCPSettingsSection";
 import { ModelSettingsSection } from "./ModelSettingsSection";
-import { ExecutionSettings } from "./ExecutionSettings";
 import { VisionSettings } from "./VisionSettings";
 import { NetworkSettings } from "./NetworkSettings";
 import { useEffect, useMemo, useState } from "react";
@@ -64,6 +63,7 @@ type Tab =
   | "safety";
 
 type Props = {
+  theme:string;onTheme:(theme:string)=>void;
   projectId?: string;
   threadId?: string;
   permissionMode: PermissionMode;
@@ -75,17 +75,17 @@ type Props = {
 };
 
 const tabs: Array<{ id: Tab; label: string }> = [
-  { id: "network", label: "网络与代理" },
   { id: "general", label: "常规" },
-  { id: "about", label: "关于" },
+  { id: "network", label: "网络与代理" },
   { id: "models", label: "模型与连接" },
-  { id: "agent", label: "Agent" },
-  { id: "context", label: "Context" },
-  { id: "skills", label: "Skills 技能" },
+  { id: "agent", label: "智能体" },
+  { id: "context", label: "上下文" },
+  { id: "skills", label: "技能管理" },
   { id: "credentials", label: "凭据管理" },
-  { id: "mcp", label: "MCP" },
-  { id: "prompt_rules", label: "Prompt Rules" },
-  { id: "safety", label: "Safety" }
+  { id: "mcp", label: "MCP 工具" },
+  { id: "prompt_rules", label: "提示词规则" },
+  { id: "safety", label: "权限与安全" },
+  { id: "about", label: "关于" }
 ];
 
 function numberValue(value: string, fallback: number): number {
@@ -121,18 +121,19 @@ function readRules(event: AgentEnvelope): PromptRulesPayload {
 
 function secretLabel(secret: SecretStatus | null): string {
   if (!secret?.configured) {
-    return "Not configured";
+    return "未配置";
   }
   if (secret.mode === "os_protected") {
-    return "Stored with OS-protected encryption";
+    return "系统加密保护";
   }
   if (secret.mode === "environment") {
-    return "Provided by environment";
+    return "来自环境变量";
   }
-  return "Session only";
+  return "仅当前会话";
 }
 
 export function SettingsPanel({
+  theme,onTheme,
   projectId,
   threadId,
   permissionMode,
@@ -142,6 +143,7 @@ export function SettingsPanel({
   onProviderChanged,
   onPermissionChanged
 }: Props) {
+  const [ruleScope,setRuleScope]=useState<"global"|"project"|"thread">("global");
   const [tab, setTab] = useState<Tab>("general");
   const [settings, setSettings] = useState<RuntimeSettings | null>(null);
   const [secret, setSecret] = useState<SecretStatus | null>(null);
@@ -278,7 +280,7 @@ export function SettingsPanel({
       setApiKeyInput("");
       setSecretAction("keep");
       onProviderChanged(result.provider);
-      setMessage("Settings saved and applied.");
+      setMessage("设置已保存并生效。");
     } catch (nextError) {
       setError(String(nextError));
     } finally {
@@ -303,7 +305,7 @@ export function SettingsPanel({
       setApiKeyInput("");
       setSecretAction("keep");
       onProviderChanged(result.provider);
-      setMessage("Runtime settings reset to defaults.");
+      setMessage("已恢复默认运行设置。");
     } catch (nextError) {
       setError(String(nextError));
     } finally {
@@ -319,7 +321,7 @@ export function SettingsPanel({
     }
     const content = ruleDrafts[scope].trim();
     if (!content) {
-      setError("Prompt rule content cannot be empty. Use Reset to remove it.");
+      setError("规则不能为空，请使用重置按钮删除。");
       return;
     }
     setBusy(true);
@@ -334,7 +336,7 @@ export function SettingsPanel({
         threadId
       );
       await loadRules();
-      setMessage(scope + " Prompt Rule saved.");
+      setMessage("提示词规则已保存");
     } catch (nextError) {
       setError(String(nextError));
     } finally {
@@ -358,7 +360,7 @@ export function SettingsPanel({
         threadId
       );
       await loadRules();
-      setMessage(scope + " Prompt Rule reset.");
+      setMessage("提示词规则已重置");
     } catch (nextError) {
       setError(String(nextError));
     } finally {
@@ -401,9 +403,9 @@ export function SettingsPanel({
           <span>
             {rules[scope]
               ? rules[scope]?.enabled
-                ? "Enabled"
-                : "Disabled"
-              : "Not configured"}
+                ? "已启用"
+                : "已禁用"
+              : "未配置"}
           </span>
         </div>
         <label className="settings-toggle">
@@ -418,7 +420,7 @@ export function SettingsPanel({
               }))
             }
           />
-          Enabled
+          启用
         </label>
       </div>
       <textarea
@@ -426,8 +428,8 @@ export function SettingsPanel({
         disabled={disabled || busy || running}
         placeholder={
           disabled
-            ? "Open the required project/thread first."
-            : "Add instructions for this scope…"
+            ? "请先打开工程或会话。"
+            : "填写适用于此范围的指令…"
         }
         onChange={(event) =>
           setRuleDrafts((current) => ({
@@ -442,15 +444,15 @@ export function SettingsPanel({
           disabled={disabled || busy || running}
           onClick={() => void saveRule(scope)}
         >
-          Save rule
+          保存规则
         </button>
         <button
           type="button"
           className="settings-secondary"
           disabled={disabled || busy || running || !rules[scope]}
-          onClick={() => void resetRule(scope)}
+          onClick={() => {if(window.confirm("确认重置此范围的提示词规则？"))void resetRule(scope);}}
         >
-          Reset
+          重置
         </button>
       </div>
     </div>
@@ -460,7 +462,7 @@ export function SettingsPanel({
     return (
       <section className="settings-panel">
         <div className="settings-loading">
-          {error ?? "Loading settings…"}
+          {error ?? "加载设置中…"}
         </div>
       </section>
     );
@@ -470,10 +472,10 @@ export function SettingsPanel({
     <section className="settings-panel">
       <header className="settings-header">
         <div>
-          <h1>Settings</h1>
+          <h1>设置</h1>
         </div>
         <button type="button" onClick={onClose}>
-          Close
+          关闭
         </button>
       </header>
 
@@ -484,62 +486,56 @@ export function SettingsPanel({
               key={item.id}
               type="button"
               className={tab === item.id ? "active" : ""}
-              onClick={() => setTab(item.id)}
+              onClick={() => {setTab(item.id);setError(null);setMessage(null);}}
             >
               {item.label}
             </button>
           ))}
         </nav>
 
-        <div className="settings-content">
+        <div className="settings-content" key={tab}>
           {error ? <div className="error-banner">{error}</div> : null}
           {message ? <div className="settings-success">{message}</div> : null}
           {running ? (
             <div className="settings-warning">
-              Stop the active turn before changing runtime settings.
+              请先停止当前任务，再修改运行设置。
             </div>
           ) : null}
 
           {tab === "general" ? (
             <div className="settings-section">
-              <h2>General</h2>
-              <p>
-                Settings are local to this desktop installation. Non-secret
-                values persist in SQLite; provider credentials use protected
-                desktop storage when available.
-              </p>
+              <h2>常规</h2>
+              <p>调整桌面外观，查看当前配置与本机存储状态。</p>
+              <section className="pref-group appearance">
+                <h3>外观</h3>
+                <div className="theme-options">
+                  {["light","dark"].map(mode=><button key={mode} className={"theme-option "+mode} aria-pressed={theme===mode}
+                    onClick={()=>onTheme(mode)}><span aria-hidden="true"/>{mode==="light"?"浅色":"深色"}</button>)}
+                </div>
+              </section>
               <div className="settings-summary-grid">
                 <div>
-                  <span>Provider</span>
-                  <strong>{settings.provider}</strong>
+                  <span>默认服务</span>
+                  <strong>{settings.provider==="ollama"?"Ollama":"兼容 API"}</strong>
                 </div>
                 <div>
-                  <span>Context window</span>
+                  <span>上下文容量</span>
                   <strong>{activeContextWindow.toLocaleString()}</strong>
                 </div>
                 <div>
-                  <span>API key</span>
+                  <span>密钥存储</span>
                   <strong>{secretLabel(secret)}</strong>
                 </div>
                 <div>
-                  <span>Workspace</span>
-                  <strong>{projectId ? "Open" : "None"}</strong>
+                  <span>工作区</span>
+                  <strong>{projectId ? "已打开" : "未打开"}</strong>
                 </div>
               </div>
+              <div className="pref-group"><VisionSettings/></div>
               <div className="settings-bottom-actions">
-                <button
-                  type="button"
-                  className="settings-secondary"
-                  disabled={busy || running}
-                  onClick={() => void reset()}
-                >
-                  Reset runtime settings
-                </button>
+                <button type="button" className="settings-secondary" disabled={busy || running}
+                  onClick={()=>{if(window.confirm("确认将运行设置恢复为默认值？"))void reset();}}>恢复默认运行设置</button>
               </div>
-              <div className="settings-field" style={{ marginTop: 16 }}>
-                <p className="settings-hint">v2.0.0 RC2: OpenCode is the sole formal Agent execution core.</p>
-              </div>
-              <VisionSettings/>
             </div>
           ) : null}
 
@@ -565,11 +561,13 @@ export function SettingsPanel({
 
           {tab === "agent" ? (
             <div className="settings-section">
-              <h2>Agent</h2>
+              <h2>智能体</h2>
+              <p>设置执行步数、工具调用和失败重试的上限。</p>
+              <div className="pref-group pref-preset">
+              <div><h3>长任务预设</h3><p>模型步数至少 100 步，工具调用至少 512 次。保存后生效，保留失败保护。</p></div>
               <button disabled={busy || running} onClick={() => setSettings({...settings,
                 max_model_steps:Math.max(settings.max_model_steps,100),
-                max_tool_calls:Math.max(settings.max_tool_calls,512)})}>Use long task execution limits</button>
-              <p>提高模型步骤与工具调用额度，保留重复操作、连续失败和 Provider 重试保护。点击 Save settings 后生效。</p>
+                max_tool_calls:Math.max(settings.max_tool_calls,512)})}>填入长任务预设</button></div>
               <div className="settings-field-row">
                 <label className="settings-field">
                   <span>每个执行段的模型步数</span>
@@ -588,7 +586,7 @@ export function SettingsPanel({
                   />
                 </label>
                 <label className="settings-field">
-                  <span>Max tool calls</span>
+                  <span>工具调用上限</span>
                   <input
                     type="number"
                     min={1}
@@ -606,7 +604,7 @@ export function SettingsPanel({
               </div>
               <div className="settings-field-row">
                 <label className="settings-field">
-                  <span>Blocked repeats</span>
+                  <span>重复拦截上限</span>
                   <input
                     type="number"
                     min={1}
@@ -625,7 +623,7 @@ export function SettingsPanel({
                   />
                 </label>
                 <label className="settings-field">
-                  <span>Failure limit</span>
+                  <span>连续失败上限</span>
                   <input
                     type="number"
                     min={1}
@@ -645,7 +643,7 @@ export function SettingsPanel({
                 </label>
               </div>
               <label className="settings-field">
-                <span>Provider retry attempts</span>
+                <span>模型请求重试次数</span>
                 <input
                   type="number"
                   min={1}
@@ -668,13 +666,12 @@ export function SettingsPanel({
 
           {tab === "context" ? (
             <div className="settings-section">
-              <h2>Context</h2>
+              <h2>上下文</h2>
               <p>
-                The Agent keeps system rules and recent work inside the active
-                provider context window, while reserving output capacity.
+                为模型的回答预留空间，其余容量用于系统规则、近期对话和工具返回。
               </p>
               <label className="settings-field">
-                <span>Reserved output tokens</span>
+                <span>预留输出长度（Token）</span>
                 <input
                   type="number"
                   min={256}
@@ -692,13 +689,13 @@ export function SettingsPanel({
                   }
                 />
                 <small>
-                  Current provider window: {activeContextWindow.toLocaleString()}
+                  当前上下文容量 {activeContextWindow.toLocaleString()}
                 </small>
               </label>
             </div>
           ) : null}
 
-          {tab === "models" ? <><ModelSettingsSection threadId={threadId} running={running} /><ExecutionSettings/></> : null}
+          {tab === "models" ? <ModelSettingsSection threadId={threadId} running={running} /> : null}
           {tab === "skills" ? <SkillsSettingsSection running={running} /> : null}
           {tab === "credentials" ? <WebsiteCredentialSettings /> : null}
           {tab === "mcp" ? (
@@ -707,14 +704,16 @@ export function SettingsPanel({
 
           {tab === "prompt_rules" ? (
             <div className="settings-section">
-              <h2>Prompt Rules</h2>
+              <h2>提示词规则</h2>
               <p>
-                Effective order is Global → Project → Thread. Runtime
-                permission and approval rules always remain authoritative.
+                按全局、工程、会话的顺序叠加。提示词不能改变执行权限或跳过审批。
               </p>
-              {renderRule("global", "Global rules", false)}
-              {renderRule("project", "Project rules", !projectId)}
-              {renderRule("thread", "Thread rules", !threadId)}
+              <div className="pref-tabs">
+                {(["global","project","thread"] as const).map((scope,i)=>
+                  <button key={scope} aria-pressed={ruleScope===scope} onClick={()=>setRuleScope(scope)}>{["全局","当前工程","当前会话"][i]}</button>)}
+              </div>
+              {renderRule(ruleScope,{global:"全局规则",project:"工程规则",thread:"会话规则"}[ruleScope],
+                (ruleScope==="project"&&!projectId)||(ruleScope==="thread"&&!threadId))}
             </div>
           ) : null}
 
@@ -754,18 +753,16 @@ export function SettingsPanel({
         </div>
       </div>
 
-      {tab !== "about" && tab !== "models" && <footer className="settings-footer">
+      {(tab==="agent"||tab==="context") && <footer className="settings-footer">
         <span>
-          {secret?.mode === "session_only"
-            ? "OS protected storage unavailable: API key is session-only."
-            : "Secrets are never stored in SQLite."}
+          保存后应用到后续执行。
         </span>
         <button
           type="button"
           disabled={busy || running}
           onClick={() => void save()}
         >
-          {busy ? "Applying…" : "Save settings"}
+          {busy ? "正在保存…" : "保存设置"}
         </button>
       </footer>}
     </section>

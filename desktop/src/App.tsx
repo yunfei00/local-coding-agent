@@ -1,3 +1,6 @@
+import {lazy,Suspense} from "react";
+import {ConversationRail} from "./components/ConversationRail";
+const ProjectTerminal=lazy(()=>import("./components/ProjectTerminal"));
 import {ComputerPanel,type PanelEvent} from "./components/ComputerPanel";
 import {ChatImageTile, IMAGE_PROMPT, type DraftImage, type HistoryImage, type VisionStatus} from "./components/ChatImages";
 import {ProjectDiffDialog} from "./components/ProjectDiffDialog";
@@ -628,7 +631,7 @@ function App() {
               typeof event.payload.arguments === "object"
                 ? (event.payload.arguments as Record<string, unknown>)
                 : {},
-            reason: String(event.payload?.reason ?? "Approval required."),
+            reason: String(event.payload?.reason ?? "需要审批。"),
             risk: String(event.payload?.risk ?? "sensitive")
           }
         ]);
@@ -644,7 +647,7 @@ function App() {
       }
 
       if (event.type === "model.identity" || event.type === "vision.observed") {
-        setModelIdentity(`${event.type === "vision.observed" ? "Vision" : "Active"}: ${String(event.payload?.connection_id || "Task")} / ${String(event.payload?.model_id || "")} · image ${event.payload?.image_attached ? "attached" : "none"}`);
+        setModelIdentity(`${event.type === "vision.observed" ? "视觉" : "当前"}: ${String(event.payload?.connection_id || "Task")} / ${String(event.payload?.model_id || "")} · ${event.payload?.image_attached ? "已附图片" : "无图片"}`);
       }
       if (event.type === "model.selected") {
         const thread = readThread(event);
@@ -1028,7 +1031,7 @@ function App() {
           {
             id: "changed:" + event.turn_id + ":" + path + ":" + Date.now(),
             role: "system",
-            text: "Changed file: " + path
+            text: "文件变更 · " + path
           }
         ]);
         return;
@@ -1051,7 +1054,7 @@ function App() {
       }
 
       if (event.type === "turn.status" && event.turn_id) {
-        const message = String(event.payload?.message ?? "Agent is working…");
+        const message = String(event.payload?.message ?? "正在处理…");
         const id = "status:" + event.turn_id;
         const turnId = event.turn_id;
         const discarded = Number(event.payload?.discard_response_characters ?? 0);
@@ -1130,7 +1133,7 @@ function App() {
             id: "system:" + event.turn_id,
             role: "system",
             fileChanges: readTurnFileChanges(event.payload?.file_changes),
-            text: "Turn cancelled."
+            text: "本轮已取消。"
           }
         ]);
         return;
@@ -1142,7 +1145,7 @@ function App() {
         setApprovals((current) =>
           current.filter((item) => item.turnId !== event.turn_id)
         );
-        const message = String(event.payload?.message ?? "Agent turn failed.");
+        const message = String(event.payload?.message ?? "本轮执行失败。");
         setRunningTurnId((current) =>
           current === event.turn_id ? null : current
         );
@@ -1161,7 +1164,7 @@ function App() {
       }
 
       if (event.type === "error") {
-        setUiError(String(event.payload?.message ?? "Agent error"));
+        setUiError(String(event.payload?.message ?? "执行错误"));
       }
     });
   }, [applyProjectSession]);
@@ -1329,10 +1332,10 @@ function App() {
 
   const ensureConversation = async (prompt:string): Promise<ThreadRecord> => {
     if (activeThread) return activeThread;
-    if (!workspace || !prompt.trim()) throw new Error("Enter content before creating a conversation.");
+    if (!workspace || !prompt.trim()) throw new Error("请输入内容后再创建会话。");
     const event = await window.localAgent.createThread(selectedModel || undefined, prompt);
     const thread = readThread(event);
-    if (!thread) throw new Error("The server did not confirm the new conversation.");
+    if (!thread) throw new Error("服务未确认新会话。");
     return thread;
   };
 
@@ -1457,7 +1460,7 @@ function App() {
       if (target.threadId) {
         const event = await window.localAgent.getThread(target.threadId);
         const thread = readThread(event);
-        if (!thread) throw new Error("This conversation is no longer available.");
+        if (!thread) throw new Error("会话已不可用。");
         if (selected) applyProjectSession(selected);
         setActiveThread(thread);
         setSelectedModel(thread.active_model ?? provider?.default_model ?? "");
@@ -1477,7 +1480,7 @@ function App() {
     if (!title || title === target.thread.title) return;
     const event = await window.localAgent.renameThread(target.thread.id, title, target.projectId);
     const updated = readThread(event);
-    if (!updated) throw new Error("The server did not confirm the new conversation name.");
+    if (!updated) throw new Error("服务未确认新的会话名称。");
     setThreads((items) => items.map((item) => item.id === updated.id ? updated : item));
     setProjectThreadCache((cache) => ({
       ...cache,
@@ -1712,7 +1715,30 @@ function App() {
     }
   };
 
+  const [terminalProject,setTerminalProject]=useState("");
+  const [terminalOpen,setTerminalOpen]=useState(false);
+  const [modelSearchOpen,setModelSearchOpen]=useState(false);
+  const questions=useMemo(()=>items.filter(item=>item.role==="user"),[items]);
+  useEffect(()=>{
+    setTerminalProject("");setTerminalOpen(false);
+  },[workspace?.id]);
+  const toggleTerminal=()=>{
+    if(!workspace||settingsOpen)return;
+    setGitOpen(false);setTaskOpen(false);setPlanOpen(false);setContextOpen(false);setDiagnosticsOpen(false);
+    setTerminalProject(workspace.id);setTerminalOpen(value=>!value);
+  };
+  useEffect(()=>{
+    function shortcut(event:KeyboardEvent){
+      if(event.ctrlKey&&event.code==="Backquote"&&!event.repeat&&!document.querySelector("dialog[open]")){
+        event.preventDefault();toggleTerminal();
+      }
+    }
+    window.addEventListener("keydown",shortcut);
+    return ()=>window.removeEventListener("keydown",shortcut);
+  },[workspace?.id,settingsOpen]);
+
   const togglePanel = (panel: "git" | "task" | "plan" | "context" | "diagnostics" | "settings") => {
+    setTerminalOpen(false);
     setGitOpen(panel === "git" && !gitOpen);
     setTaskOpen(panel === "task" && !taskOpen);
     setPlanOpen(panel === "plan" && !planOpen);
@@ -1729,14 +1755,13 @@ function App() {
 
   return (
     <div className={"app-shell" + (sidebarCollapsed ? " sidebar-collapsed" : "")}>
-      {skillsCenterOpen&&<Modal title="技能中心" className="task-center" onClose={()=>{setSkillsCenterOpen(false);setSkillEditorDraft(undefined);}}>
-        <SkillsSettingsSection running={runningTurnId!==null} initialDraft={skillEditorDraft} onAddTask={(name,scope,website)=>{
+      {skillsCenterOpen&&<SkillsSettingsSection running={runningTurnId!==null} initialDraft={skillEditorDraft}
+        onClose={()=>{setSkillsCenterOpen(false);setSkillEditorDraft(undefined);}} onAddTask={(name,scope,website)=>{
           setScheduleEdit({title:name,kind:"smart",body:website?"执行已授权的网站工作流":"使用技能 "+name+" 分析所选范围并生成报告",
             timeout:0,project_id:workspace?.id,source_thread_id:activeThread?.id,
             options:{...blankProgram(),...(website?{workflow:blankWorkflow(name,scope)}:{skills:[name],native_skill:{name,scope}})}});
           setSkillsCenterOpen(false);setSkillEditorDraft(undefined);setTaskCenterOpen(true);
-        }} />
-      </Modal>}
+        }} />}
       {taskCenterOpen && <TaskCenter initialTask={scheduleEdit}
         onNavigate={async(projectId,threadId)=>{
           if(runningTurnId)throw new Error("请先结束当前聊天回合");
@@ -1750,9 +1775,9 @@ function App() {
         onClose={()=>{setTaskCenterOpen(false);setScheduleEdit(undefined);}} />}
         <header className="topbar" aria-label="Window title bar">
           <div className="window-navigation">
-            <button type="button" aria-label="Go back" title="Go back" disabled={historyBusy || Boolean(runningTurnId) || status.state !== "ready" || (!settingsOpen && chatHistory.current.index <= 0)} onClick={() => void navigateChat(-1)}><Icon name="back" /></button>
-            <button type="button" aria-label="Go forward" title="Go forward" disabled={historyBusy || Boolean(runningTurnId) || status.state !== "ready" || chatHistory.current.index >= chatHistory.current.entries.length - 1} onClick={() => void navigateChat(1)}><Icon name="forward" /></button>
-            <button type="button" aria-label="Toggle sidebar" title="Toggle sidebar" aria-controls="project-sidebar" aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}><Icon name="sidebar" /></button>
+            <button type="button" aria-label="Go back" title="后退" disabled={historyBusy || Boolean(runningTurnId) || status.state !== "ready" || (!settingsOpen && chatHistory.current.index <= 0)} onClick={() => void navigateChat(-1)}><Icon name="back" /></button>
+            <button type="button" aria-label="Go forward" title="前进" disabled={historyBusy || Boolean(runningTurnId) || status.state !== "ready" || chatHistory.current.index >= chatHistory.current.entries.length - 1} onClick={() => void navigateChat(1)}><Icon name="forward" /></button>
+            <button type="button" aria-label="Toggle sidebar" title="切换侧栏" aria-controls="project-sidebar" aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}><Icon name="sidebar" /></button>
           </div>
           <nav className="app-menubar" role="menubar" aria-label="Application menu">
             <ActionMenu label="引擎" className="app-menu-button" menuBarItem actions={[
@@ -1775,6 +1800,7 @@ function App() {
               {label:"全选", onSelect:() => editAction("selectAll")}
             ]}>编辑</ActionMenu>
             <ActionMenu label="视图" className="app-menu-button" menuBarItem actions={[
+              {label:"切换终端",disabled:!workspace||settingsOpen,onSelect:toggleTerminal},
               {label:"浅色模式", onSelect:() => setTheme("light")},
               {label:"深色模式", onSelect:() => setTheme("dark")},
               {label:"放大", onSelect:() => void window.localAgent.menuAction("zoomIn")},
@@ -1796,19 +1822,19 @@ function App() {
         </div>
 
         <div className="sidebar-scroll">
-          <button className="scheduler-entry" onClick={()=>setTaskCenterOpen(true)}>任务中心</button>
-          <button className="scheduler-entry" onClick={()=>setSkillsCenterOpen(true)}>技能中心</button>
+          <button className="scheduler-entry" onClick={()=>setTaskCenterOpen(true)}><Icon name="task"/>任务中心</button>
+          <button className="scheduler-entry" onClick={()=>setSkillsCenterOpen(true)}><Icon name="layers"/>技能中心</button>
           <div className="projects-heading">
-            <span>Projects</span>
-            <ActionMenu label="Add project" className="icon-button" disabled={status.state !== "ready" || Boolean(runningTurnId)}
+            <span>工程</span>
+            <ActionMenu label="添加工程" className="icon-button" disabled={status.state !== "ready" || Boolean(runningTurnId)}
               actions={[
-                {label:"Add existing folder", onSelect:() => void openProject()},
-                {label:"Create new project", onSelect:() => setNewProjectOpen(true)}
+                {label:"打开已有目录", onSelect:() => void openProject()},
+                {label:"新建工程", onSelect:() => setNewProjectOpen(true)}
               ]}><Icon name="folder" /></ActionMenu>
           </div>
           <div className="project-tree">
             {projects.length === 0 ? (
-              <div className="empty-list">No projects opened</div>
+              <div className="empty-list">还没有打开工程</div>
             ) : projects.map((project) => (
               <div className="project-group" key={project.id}>
                 <div className="project-row">
@@ -1827,13 +1853,13 @@ function App() {
                   {label:expandedProjectIds.includes(project.id) ? "折叠会话" : "展开会话", onSelect:() => setExpandedProjectIds(ids => ids.includes(project.id) ? ids.filter(id => id !== project.id) : [...ids,project.id])},
                   {label:"移出项目", danger:true, separatorBefore:true, disabled:status.state !== "ready" || historyBusy || (Boolean(runningTurnId) && workspace?.id === project.id), onSelect:() => {setRemoveError(""); setRemovingProject(project);}}
                 ]}><Icon name="more" /></ActionMenu>
-                <button type="button" className="icon-button project-new-chat" aria-label={"New chat in " + project.name} title="New chat"
+                <button type="button" className="icon-button project-new-chat" aria-label={"New chat in " + project.name} title="新建会话"
                   disabled={status.state !== "ready" || Boolean(runningTurnId)} onClick={() => void createThread(project)}><Icon name="compose" /></button>
                 </div>
                 {expandedProjectIds.includes(project.id) && (
                   <div className="project-tree-threads">
                     {(workspace?.id === project.id ? threads : (projectThreadCache[project.id] ?? [])).length === 0 ? (
-                      <div className="empty-list">No threads loaded</div>
+                      <div className="empty-list">暂无会话</div>
                     ) : (workspace?.id === project.id ? threads : (projectThreadCache[project.id] ?? [])).map((thread) => (
                       <ThreadItem key={thread.id} title={thread.title} active={workspace?.id === project.id && activeThread?.id === thread.id}
                         disabled={Boolean(runningTurnId)} onOpen={() => void openProjectThread(project, thread)}
@@ -1849,7 +1875,7 @@ function App() {
 
         <div className="sidebar-footer">
           <button type="button" className={"sidebar-settings" + (settingsOpen ? " active" : "")}
-            onClick={() => togglePanel("settings")}><Icon name="settings" />Settings</button>
+            onClick={() => togglePanel("settings")}><Icon name="settings" />设置</button>
         </div>
       </aside>
 
@@ -1857,26 +1883,31 @@ function App() {
         <header className="chat-header" aria-label="Conversation toolbar">
           <div className="chat-header-title">
             <Icon name="folder" />
-            <strong title={activeThread?.title ?? "Local Coding Agent"}>{activeThread?.title ?? "New chat"}</strong>
+            <strong title={activeThread?.title ?? "Local Coding Agent"}>{activeThread?.title ?? "新会话"}</strong>
             {workspace ? <span title={workspace.path}>{workspace.name}</span> : null}
           </div>
           <div className="chat-header-actions">
-            <ActionMenu label="Open" className="header-open" disabled={!workspace}
-              actions={[{label:window.localAgent.platform === "win32" ? "Open in File Explorer" : "Open in file manager",
+            <ActionMenu label="打开" className="header-open" disabled={!workspace}
+              actions={[{label:window.localAgent.platform === "win32" ? "在文件资源管理器中打开" : "在文件管理器中打开",
                 onSelect:() => {void window.localAgent.openProjectFolder().catch(cause => setUiError(String(cause)));}}]}>
-              <Icon name="open" /><span>Open</span><Icon name="chevron" />
+              <Icon name="open" /><span>打开</span><Icon name="chevron" />
             </ActionMenu>
-            <button type="button" className={"icon-button" + (gitOpen ? " active" : "")} aria-label="Git" title="Review changes"
+            <button type="button" className={"icon-button" + (gitOpen ? " active" : "")} aria-label="Git" title="查看变更"
               disabled={!workspace} onClick={() => togglePanel("git")}><Icon name="changes" /></button>
-            <button type="button" className={"icon-button" + (taskOpen ? " active" : "")} aria-label="Task" title="Tasks"
+            <button type="button" className={"icon-button" + (taskOpen ? " active" : "")} aria-label="Task" title="自主任务"
               disabled={!workspace} onClick={() => togglePanel("task")}><Icon name="task" /></button>
-            <button type="button" className={"icon-button" + (contextOpen ? " active" : "")} aria-label="Context" title="Context"
+            <button type="button" className={"icon-button" + (contextOpen ? " active" : "")} aria-label="Context" title="上下文"
               disabled={!activeThread} onClick={() => togglePanel("context")}><Icon name="context" /></button>
-            <ActionMenu label="More" className="icon-button" actions={[
-              {label:"Plan", disabled:!activeThread, onSelect:() => togglePanel("plan")},
-              {label:"Diagnostics", onSelect:() => togglePanel("diagnostics")},
-              {label:"Refresh models", onSelect:() => void refreshModels()},
-              {label:"Toggle color theme", onSelect:() => setTheme(theme === "dark" ? "light" : "dark")}
+            <button type="button" className={"icon-button"+(terminalOpen?" active":"")} title="终端 (Ctrl + 反引号)" aria-label="终端"
+              disabled={!workspace} aria-pressed={terminalOpen} onClick={toggleTerminal}><Icon name="terminal"/></button>
+            <ActionMenu label="更多" className="icon-button" actions={[
+              ...(window.localAgent.computerAvailable?[{label:computerMode?"退出电脑操作":"电脑操作（调试）",
+                disabled:computerBusy||!!draftImages.length||!!runningTurnId||!!conversationTasks.active||skillDraftBusy||scheduleDraftBusy,
+                onSelect:()=>setComputerMode(v=>!v)}]:[]),
+              {label:"任务计划", disabled:!activeThread, onSelect:() => togglePanel("plan")},
+              {label:"运行诊断", onSelect:() => togglePanel("diagnostics")},
+              {label:"刷新模型", onSelect:() => void refreshModels()},
+              {label:"切换明暗主题", onSelect:() => setTheme(theme === "dark" ? "light" : "dark")}
             ]}><Icon name="more" /></ActionMenu>
           </div>
         </header>
@@ -1885,54 +1916,26 @@ function App() {
         <div className={"conversation-shell" + (gitOpen || planOpen || taskOpen || contextOpen || diagnosticsOpen ? " with-panel" : "")}>
           <section
             ref={conversationRef}
-            className="conversation"
+            className={"conversation"+(questions.length?" has-questions":"")}
             onScroll={handleConversationScroll}
           >
           {items.length === 0 && approvals.length === 0 ? (
             <div className="welcome-card">
-              <FirstRunCard ready={status.state==='ready'} onModels={()=>setSettingsOpen(true)}/>
-              <div className="eyebrow">
-                {workspace ? "WORKSPACE READY" : "LOCAL-FIRST CODING"}
-              </div>
-              <h1>
-                {workspace
-                  ? "What would you like to build?"
-                  : "Open a project to start coding locally."}
-              </h1>
-              <p>
-                {workspace
-                  ? "Ask the Agent to inspect, change, run, test or review this workspace. Tool execution stays inside the selected permission mode."
-                  : "Projects and threads stay local to this desktop. Open a workspace to inspect code, run tools and review changes with your selected model."}
-              </p>
-
-              {workspace ? (
-                <div className="welcome-status-grid">
-                  <div>
-                    <span>Model</span>
-                    <strong>{selectedLabel || "—"}</strong>
-                  </div>
-                  <div>
-                    <span>Permission</span>
-                    <strong>{permissionMode.replace("_", " ")}</strong>
-                  </div>
-                  <div>
-                    <span>Context</span>
-                    <strong>{contextLabel || "Ready"}</strong>
-                  </div>
-                </div>
-              ) : (
+              <h1>{workspace?"今天想做什么？":"打开一个工程"}</h1>
+              {!workspace&&<>
+                <FirstRunCard ready={status.state==='ready'} onModels={()=>setSettingsOpen(true)}/>
                 <div className="welcome-actions">
-                  <ActionMenu label="Add project" className="welcome-add-project" disabled={status.state !== "ready"}
+                  <ActionMenu label="添加工程" className="welcome-add-project" disabled={status.state !== "ready"}
                     actions={[
-                      {label:"Add existing folder", onSelect:() => void openProject()},
-                      {label:"Create new project", onSelect:() => setNewProjectOpen(true)}
-                    ]}><Icon name="folder" />Add project</ActionMenu>
+                      {label:"打开已有目录", onSelect:() => void openProject()},
+                      {label:"新建工程", onSelect:() => setNewProjectOpen(true)}
+                    ]}><Icon name="folder" />添加工程</ActionMenu>
                 </div>
-              )}
+              </>}
 
               {status.state === "ready" && !provider?.online ? (
                 <div className="provider-warning">
-                  <strong>Provider unavailable</strong>
+                  <strong>模型服务不可用</strong>
                   <span>
                     {provider?.error?.message ??
                       "请在设置的「模型与连接」中检查服务地址和模型。"}
@@ -1965,8 +1968,8 @@ function App() {
                         </div>)}
                   </ToolCard>
                 ) : (
-                  <div key={item.id} className={"message " + item.role + (item.fileChanges ? " turn-file-result" : "")}>
-                    <div className="message-role">{item.role}</div>
+                  <div key={item.id} data-question={item.role==="user"?item.id:undefined} className={"message " + item.role + (item.fileChanges ? " turn-file-result" : "")}>
+                    <div className="message-role">{item.role==="user"?"你":item.role==="agent"?"助手":"系统"}</div>
                     <MessageContent text={item.text} markdown={item.role === "agent"} />
                     {item.fileChanges && <TurnFileList changes={item.fileChanges} />}
                     {item.skillDraft&&<section className="scheduler-item" data-model-requests={item.skillDraft.model_requests}>
@@ -1990,7 +1993,7 @@ function App() {
               {approvals.map((approval) => (
                 <div key={approval.id} className="approval-card">
                   <div className="approval-header">
-                    <strong>Approval required</strong>
+                    <strong>等待审批</strong>
                     <span>{approval.risk}</span>
                   </div>
                   <div className="approval-tool">{approval.tool}</div>
@@ -2003,7 +2006,7 @@ function App() {
                         void respondApproval(approval, "allow_once")
                       }
                     >
-                      Allow once
+                      允许一次
                     </button>
                     <button
                       type="button"
@@ -2011,14 +2014,14 @@ function App() {
                         void respondApproval(approval, "allow_turn")
                       }
                     >
-                      Allow for this turn
+                      本轮允许
                     </button>
                     <button
                       type="button"
                       className="deny-button"
                       onClick={() => void respondApproval(approval, "deny")}
                     >
-                      Deny
+                      拒绝
                     </button>
                   </div>
                 </div>
@@ -2045,12 +2048,13 @@ function App() {
             </div>
           )}
           </section>
+          {questions.length>0&&<ConversationRail key={activeThread?.id} scroll={conversationRef} questions={questions}/>}
           {showJumpToBottom ? (
             <button
               type="button"
               className="jump-to-bottom"
               aria-label="Jump to latest"
-              title="Jump to latest"
+              title="跳到最新消息"
               onClick={() => scrollConversationToBottom(true)}
             >
               ↓
@@ -2088,6 +2092,10 @@ function App() {
           {diagnosticsOpen ? <DiagnosticsPanel threadId={activeThread?.id} onClose={() => setDiagnosticsOpen(false)} /> : null}
         </div>
 
+        {workspace&&workspace.id===terminalProject&&<Suspense fallback={null}>
+          <ProjectTerminal key={workspace.id} projectId={workspace.id} light={theme==="light"} visible={terminalOpen&&!settingsOpen}
+            hide={()=>setTerminalOpen(false)} close={()=>{setTerminalOpen(false);setTerminalProject("");}}/>
+        </Suspense>}
         <form className="composer" onSubmit={submit}
           onDragOver={event=>{if(event.dataTransfer.types.includes("Files"))event.preventDefault();}}
           onDrop={event=>{const files=Array.from(event.dataTransfer.files);if(files.length){event.preventDefault();void addImageFiles(files);}}}>
@@ -2143,21 +2151,17 @@ function App() {
             disabled={!workspace||computerBusy}
             placeholder={computerMode?"描述电脑操作目标，例如：在记事本中输入测试记录并核对…":
               !workspace
-                ? "Open a project first."
+                ? "请先打开工程"
                 : !provider?.online
-                  ? "Provider is offline."
+                  ? "模型服务未连接"
                   : !modelAvailable
-                    ? "Choose an available chat model below."
-                  : "Ask the Agent to inspect, test or modify this project…"
+                    ? "请在下方选择可用模型"
+                  : "描述你的需求，输入 @ 引用文件…"
             }
           />
           <div className="composer-row">
             <div className="model-controls">
-              {window.localAgent.computerAvailable && <button type="button" aria-pressed={computerMode}
-                style={computerMode?{background:"#087665",color:"#fff"}:undefined}
-                title="切换电脑操作模式，输入目标后按回车"
-                disabled={computerBusy||!!draftImages.length||!!runningTurnId||!!conversationTasks.active||skillDraftBusy||scheduleDraftBusy}
-                onClick={()=>setComputerMode(value=>!value)}>{computerMode?"✓ 电脑操作":"电脑操作"}</button>}
+              {computerMode&&<button type="button" disabled={computerBusy} onClick={()=>setComputerMode(false)}>退出电脑操作</button>}
               <button type="button" disabled={computerMode||!workspace||status.state!=="ready"} onClick={()=>void addImages(window.localAgent.selectChatImages)}>添加图片</button>
               {visionState==="supported" ? <span className="composer-hints">支持图片识别</span> :
                 <button type="button" onClick={()=>{refreshVision(true); if(visionState==="unknown" && selectedModel) setSettingsOpen(true);}}
@@ -2179,11 +2183,13 @@ function App() {
                 <option value="workspace">工作区</option>
                 <option value="full_access">完全访问</option>
               </select>
-              <input aria-label="Search chat models" placeholder="搜索模型或连接" value={modelSearch} onChange={e=>setModelSearch(e.target.value)} style={{maxWidth:180,minWidth:100}} />
+              <button type="button" className="search-models" title="搜索模型" aria-label="搜索模型" aria-pressed={modelSearchOpen}
+                onClick={()=>{setModelSearchOpen(!modelSearchOpen);setModelSearch("");}}><Icon name="search"/></button>
+              {modelSearchOpen&&<input autoFocus aria-label="Search chat models" placeholder="搜索模型或连接" value={modelSearch} onChange={e=>setModelSearch(e.target.value)} style={{maxWidth:180,minWidth:100}} />}
               <select
                 className="model-select"
                 aria-label="Chat model"
-                title="Agent model"
+                title={modelIdentity||selectedLabel||"聊天模型"}
                 value={selectedModel}
                 disabled={
                   !provider?.online ||
@@ -2194,28 +2200,26 @@ function App() {
                 onChange={(event) => void changeModel(event.target.value)}
               >
                 <option value="auto">自动选择（按已确认能力）</option>
-                {selectedModel && !modelAvailable ? <option value={selectedModel} disabled>{selectedModel} (unavailable — choose a model)</option> : null}
+                {selectedModel && !modelAvailable ? <option value={selectedModel} disabled>{selectedModel}（不可用，请重新选择）</option> : null}
                 {provider?.models.length ? (
-                  [...new Set(provider.models.map(m=>m.connection_name || "Migrated provider"))].map(group=><optgroup key={group} label={group}>{provider.models.filter(m=>(m.connection_name || "Migrated provider")===group && (m.name===selectedModel || `${m.display_name} ${m.model_id} ${group}`.toLowerCase().includes(modelSearch.toLowerCase()))).map(m=><option key={m.name} value={m.name} disabled={m.enabled===false}>{m.display_name || m.model_id || m.name}{m.supports_vision ? " · Vision" : ""}</option>)}</optgroup>)
+                  [...new Set(provider.models.map(m=>m.connection_name || "原有连接"))].map(group=><optgroup key={group} label={group}>{provider.models.filter(m=>(m.connection_name || "原有连接")===group && (m.name===selectedModel || `${m.display_name} ${m.model_id} ${group}`.toLowerCase().includes(modelSearch.toLowerCase()))).map(m=><option key={m.name} value={m.name} disabled={m.enabled===false}>{m.display_name || m.model_id || m.name}{m.supports_vision ? " · 视觉" : ""}</option>)}</optgroup>)
                 ) : (
-                  <option value="">{status.state === "ready" ? "No models" : "等待本地数据服务"}</option>
+                  <option value="">{status.state === "ready" ? "暂无模型" : "等待本地数据服务"}</option>
                 )}
               </select>
               <span className="composer-hints">
-                {modelIdentity ? <span title={modelIdentity}>{modelIdentity}</span> : null}
+
                 {contextLabel ? (
                   <span className="context-chip" tabIndex={0} title={contextUsage ? `${contextUsage.usage_source==='provider'?'服务商实测':'估算'}输入：${contextUsage.estimated_input_tokens.toLocaleString()} Tokens；总容量：${contextUsage.context_window_tokens.toLocaleString()}；预留输出：${contextUsage.reserved_output_tokens.toLocaleString()}；可用输入余额：${Math.max(0,contextUsage.input_budget_tokens-contextUsage.estimated_input_tokens).toLocaleString()}` : "当前模型配置容量；尚未收到上下文用量，不能视为零。"}>
                     <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" style={{verticalAlign:"middle",marginRight:4}}>
                       <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" strokeOpacity=".2" strokeWidth="3"/>
                       {contextPercent!==null && <circle cx="10" cy="10" r="7" fill="none" stroke={contextPercent>=90?"#dc2626":contextPercent>=75?"#d97706":"currentColor"} strokeWidth="3" pathLength="100" strokeDasharray={`${contextPercent} 100`} transform="rotate(-90 10 10)"/>}
                     </svg>
-                    Context {contextLabel}{contextPercent!==null ? ` · ${contextUsage?.usage_source==='provider'?'实测':'估算'} ${Math.round(contextPercent)}%` : " · 待统计"}
+                    上下文 {contextLabel}{contextPercent!==null ? ` · ${contextUsage?.usage_source==='provider'?'实测':'估算'} ${Math.round(contextPercent)}%` : " · 待统计"}
                   </span>
                 ) : null}
                 {contextCompaction && <span role="status">{contextCompaction==='started'?'上下文压缩中…':contextCompaction==='ended'?'上下文已压缩':'上下文压缩失败'}</span>}
-                <span>@file adds one-turn context</span>
-                <span>Enter to send</span>
-                <span>Shift+Enter newline</span>
+
               </span>
             </div>
             {runningTurnId || conversationTasks.active ? (
@@ -2226,7 +2230,7 @@ function App() {
                 className="stop-button"
                 onClick={() => void stop()}
               >
-                Stop
+                停止
               </button>
               </>
             ) : skillDraftBusy ? (
@@ -2243,7 +2247,7 @@ function App() {
                   (computerMode ? !modelAvailable : !providerReady && !isScheduleIntent(input.trim())) || scheduleDraftBusy
                 }
               >
-                {computerMode?(computerBusy?"操作中…":"选择窗口"):scheduleDraftBusy?"生成任务草稿…":"Send"}
+                {computerMode?(computerBusy?"操作中…":"选择窗口"):scheduleDraftBusy?"生成任务草稿…":"发送"}
               </button>
             )}
           </div>
@@ -2252,6 +2256,7 @@ function App() {
 
         {settingsOpen ? (
           <SettingsPanel
+            theme={theme} onTheme={setTheme}
             agentReady={status.state === "ready"}
             projectId={workspace?.id}
             threadId={activeThread?.id}
@@ -2291,12 +2296,12 @@ function App() {
           <button type="button" className="delete-conversation" disabled={removingBusy} onClick={() => void removeProject()}>{removingBusy ? "正在移出…" : "移出项目"}</button>
         </div>
       </Modal> : null}
-      {deletingThread ? <Modal title="Delete conversation?" busy={deletingBusy} onClose={() => setDeletingThread(null)}>
-        <p className="modal-description">Delete “{deletingThread.thread.title}”? This stops unfinished tasks in this conversation and removes it from the list. Project files, Worktrees, checkpoints and usage audit records are retained.</p>
+      {deletingThread ? <Modal title="删除会话？" busy={deletingBusy} onClose={() => setDeletingThread(null)}>
+        <p className="modal-description">删除“{deletingThread.thread.title}”将停止未完成的任务并移除会话。工程文件、工作树、检查点和用量记录将保留。</p>
         {deleteError ? <div role="alert" className="error-banner">{deleteError}</div> : null}
         <div className="modal-actions">
-          <button type="button" disabled={deletingBusy} onClick={() => setDeletingThread(null)}>Cancel</button>
-          <button type="button" className="delete-conversation" disabled={deletingBusy} onClick={() => void deleteConversation()}>Delete conversation</button>
+          <button type="button" disabled={deletingBusy} onClick={() => setDeletingThread(null)}>取消</button>
+          <button type="button" className="delete-conversation" disabled={deletingBusy} onClick={() => void deleteConversation()}>删除会话</button>
         </div>
       </Modal> : null}
       {newProjectOpen ? <NewProjectDialog model={selectedModel || undefined} onClose={() => setNewProjectOpen(false)} onCreated={async event => {
@@ -2305,7 +2310,7 @@ function App() {
         if (id) setExpandedProjectIds(ids => ids.includes(id) ? ids : [...ids, id]);
         setUiError(event.payload?.warning ? String(event.payload.warning) : null);
         try {setProjects(readProjectList(await window.localAgent.listProjects()));}
-        catch (cause) {setUiError("Project created. Could not refresh the sidebar: " + String(cause));}
+        catch (cause) {setUiError("工程已创建，侧栏刷新失败 · " + String(cause));}
       }} /> : null}
     </div>
   );

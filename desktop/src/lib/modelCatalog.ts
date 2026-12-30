@@ -56,7 +56,16 @@ export function taskConfigOverrides(saved: TaskConfig, edited: TaskConfig): Reco
   if (Object.keys(roles).length) changes.roles = roles;
   return changes;
 }
+export function connectionLabel(connection: Connection): string {
+  const kind=connection.provider_type==="ollama"?"Ollama":"兼容 API";
+  return connection.display_name===kind?kind:`${connection.display_name} · ${kind}`;
+}
 export function modelLabel(catalog: ModelCatalog, model: ModelProfile): string {
   const connection = catalog.connections.find(c => c.connection_id === model.connection_id);
-  return `${connection?.display_name ?? model.connection_id} / ${model.display_name} (${connection?.provider_type === "ollama" ? "Local" : "API"}) · ${model.model_profile_id}`;
+  const service=connection?connectionLabel(connection):model.connection_id;
+  const label=`${model.display_name || model.model_id} · ${service}`;
+  const duplicate=catalog.profiles.some(p=>p.model_profile_id!==model.model_profile_id &&
+    p.display_name===model.display_name && (p.connection_id===model.connection_id ||
+      catalog.connections.some(c=>c.connection_id===p.connection_id && connectionLabel(c)===service)));
+  return duplicate?`${label} · ${model.model_id} · ${model.model_profile_id}`:label;
 }

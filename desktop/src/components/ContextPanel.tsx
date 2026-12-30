@@ -132,15 +132,15 @@ export function ContextPanel({
       <div className="context-panel">
         <header className="context-panel-header">
           <div>
-            <span className="eyebrow">EXPLICIT CONTEXT</span>
-            <h2>{projectName ?? "Workspace"} context</h2>
+            <span className="eyebrow">文件与索引</span>
+            <h2>{projectName ?? "工作区"} 上下文</h2>
             <p>
-              Pinned files persist for this thread. Use <code>@path/file.ext</code>
-              in a message for one-turn context.
+              固定文件对当前会话持续生效。输入 <code>@path/file.ext</code>
+              可仅在本轮引用文件。
             </p>
           </div>
           <button type="button" className="panel-close" onClick={onClose}>
-            Close
+            关闭
           </button>
         </header>
 
@@ -149,20 +149,20 @@ export function ContextPanel({
 
         <section className="context-repo-summary">
           <div>
-            <span>Indexed files</span>
+            <span>已索引文件</span>
             <strong>{repo.file_count ?? 0}</strong>
           </div>
           <div>
-            <span>Symbols</span>
+            <span>符号</span>
             <strong>{repo.symbol_count ?? 0}</strong>
           </div>
           <div>
-            <span>Revision</span>
+            <span>版本</span>
             <strong>{repo.revision ?? 0}</strong>
           </div>
           <div>
-            <span>Bounded</span>
-            <strong>{repo.truncated ? "Truncated" : "Complete"}</strong>
+            <span>范围</span>
+            <strong>{repo.truncated ? "已截断" : "完整"}</strong>
           </div>
         </section>
 
@@ -179,8 +179,8 @@ export function ContextPanel({
         <section className="context-section">
           <div className="context-section-heading">
             <div>
-              <h3>Pinned files</h3>
-              <p>Loaded before ordinary chat history on every turn.</p>
+              <h3>固定文件</h3>
+              <p>每轮在聊天历史之前加载。</p>
             </div>
             <button
               type="button"
@@ -188,7 +188,7 @@ export function ContextPanel({
               disabled={busy || running}
               onClick={() => void refresh()}
             >
-              {busy ? "Working…" : "Refresh repo map"}
+              {busy ? "处理中…" : "刷新索引"}
             </button>
           </div>
 
@@ -196,7 +196,7 @@ export function ContextPanel({
             <input
               value={pathValue}
               disabled={busy || running}
-              placeholder="Type a workspace file path, e.g. src/app.ts"
+              placeholder="输入工程内路径，例如 src/app.ts"
               onChange={(event) => setPathValue(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
@@ -211,11 +211,11 @@ export function ContextPanel({
               disabled={busy || running || !pathValue.trim()}
               onClick={() => void pin(pathValue)}
             >
-              Pin file
+              固定文件
             </button>
           </div>
           <p className="context-pin-help">
-            Or choose a file from the Repository Map below and click its Pin button.
+            也可以从下方工程索引中选择并固定文件。
           </p>
 
           {pinned.length ? (
@@ -225,7 +225,7 @@ export function ContextPanel({
                   <div className="context-pinned-copy">
                     <strong>{item.path}</strong>
                     <span className={"context-file-status status-" + item.status}>
-                      {item.status === "ready" ? "Ready" : item.status}
+                      {item.status === "ready" ? "就绪" : item.status}
                       {item.truncated ? " · truncated" : ""}
                     </span>
                   </div>
@@ -235,14 +235,14 @@ export function ContextPanel({
                     disabled={busy || running}
                     onClick={() => void unpin(item.path)}
                   >
-                    Remove
+                    移除
                   </button>
                 </div>
               ))}
             </div>
           ) : (
             <div className="context-empty">
-              No pinned files for this thread.
+              此会话还没有固定文件。
             </div>
           )}
         </section>
@@ -250,17 +250,16 @@ export function ContextPanel({
         <section className="context-section context-repo-files">
           <div className="context-section-heading">
             <div>
-              <h3>Repository map</h3>
+              <h3>工程索引</h3>
               <p>
-                Deterministic source/config index. Build/dependency trees are
-                ignored; no embeddings or vector database are used.
+                仅索引源码和配置，忽略构建产物和依赖目录，不使用向量数据库。
               </p>
             </div>
           </div>
           <input
             className="context-filter"
             value={filter}
-            placeholder="Filter indexed files…"
+            placeholder="筛选已索引文件…"
             onChange={(event) => setFilter(event.target.value)}
           />
           <div className="context-file-list">
@@ -274,9 +273,9 @@ export function ContextPanel({
                     className="context-row-pin"
                     disabled={busy || running || alreadyPinned}
                     onClick={() => void pin(path)}
-                    title={alreadyPinned ? "Already pinned" : "Pin " + path}
+                    title={alreadyPinned ? "已固定" : "Pin " + path}
                   >
-                    {alreadyPinned ? "Pinned" : "Pin"}
+                    {alreadyPinned ? "已固定" : "固定"}
                   </button>
                 </div>
               );

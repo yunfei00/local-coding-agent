@@ -385,8 +385,7 @@ export function MCPSettingsSection({
         <div>
           <h2>MCP 工具</h2>
           <p>
-            接入本地 stdio 或 Streamable HTTP MCP 服务。工具调用由 OpenCode 原生权限逐项审批，
-            未登记的工具默认拒绝。
+            管理本地进程和远程服务。工具调用需逐项审批，未登记的工具默认拒绝。
           </p>
         </div>
         <div className="settings-inline-actions">
@@ -449,6 +448,7 @@ export function MCPSettingsSection({
         </aside>
 
         <div className="mcp-editor">
+          <h3>{draft.id?"服务配置":"添加 MCP 服务"}</h3>
           <div className="settings-field-row">
             <label className="settings-field">
               <span>名称</span>
@@ -524,7 +524,7 @@ export function MCPSettingsSection({
                 <input
                   value={draft.cwd}
                   disabled={busy || running}
-                  placeholder="D:\\code\\my-project"
+                  placeholder={"D:\\code\\my-project"}
                   onChange={(event) =>
                     setDraft((current) => ({
                       ...current,
@@ -599,6 +599,7 @@ export function MCPSettingsSection({
             </label>
           </div>
 
+          <h3>授权与访问</h3>
           <div className="mcp-switches">
             <label className="settings-toggle">
               <input
@@ -629,6 +630,8 @@ export function MCPSettingsSection({
               授权启动该服务
             </label>
           </div>
+          <details className="mcp-advanced" key={draft.id??"new"}>
+            <summary>环境变量、请求头与凭据</summary>
 
           <label className="settings-field">
             <span>
@@ -729,6 +732,7 @@ export function MCPSettingsSection({
             </div>
           ) : null}
 
+          </details>
           <div className="mcp-trust-note">
             <strong>
               {draft.trusted ? "已授权启动该服务" : "默认不启动、不授权"}
@@ -821,7 +825,7 @@ export function MCPSettingsSection({
                 type="button"
                 className="settings-secondary"
                 disabled={busy || running}
-                onClick={() => void remove()}
+                onClick={() => {if(window.confirm("确认删除此 MCP 服务？"))void remove();}}
               >
                 删除服务
               </button>

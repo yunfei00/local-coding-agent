@@ -69,7 +69,7 @@ function FileList({
           ))}
         </div>
       ) : (
-        <div className="git-empty-small">None</div>
+        <div className="git-empty-small">无</div>
       )}
     </section>
   );
@@ -145,11 +145,10 @@ export function GitPanel({
       <div className="git-panel">
         <header className="git-panel-header">
           <div>
-            <span className="eyebrow">GIT WORKFLOW</span>
-            <h2>{projectName ?? "Workspace"}</h2>
+            <span className="eyebrow">版本控制</span>
+            <h2>{projectName ?? "工作区"}</h2>
             <p>
-              Review branch and working-tree state. Commit and push remain
-              explicit-request + approval operations.
+              查看分支、文件差异和工作树状态。
             </p>
           </div>
           <div className="settings-inline-actions">
@@ -159,10 +158,10 @@ export function GitPanel({
               disabled={busy || running}
               onClick={() => void load()}
             >
-              {busy ? "Refreshing…" : "Refresh"}
+              {busy ? "刷新中…" : "刷新"}
             </button>
             <button type="button" className="panel-close" onClick={onClose}>
-              Close
+              关闭
             </button>
           </div>
         </header>
@@ -174,7 +173,7 @@ export function GitPanel({
             {errors.map((item, index) => (
               <div key={(item.tool ?? "git") + ":" + index}>
                 <strong>{item.tool ?? "Git"}</strong>
-                <span>{item.message ?? "Git operation failed."}</span>
+                <span>{item.message ?? "Git 操作失败。"}</span>
               </div>
             ))}
           </div>
@@ -182,19 +181,19 @@ export function GitPanel({
 
         <section className="git-summary-grid">
           <div>
-            <span>Branch</span>
-            <strong>{status.branch ?? (status.detached ? "Detached" : "—")}</strong>
+            <span>分支</span>
+            <strong>{status.branch ?? (status.detached ? "已分离" : "—")}</strong>
           </div>
           <div>
-            <span>Staged</span>
+            <span>已暂存</span>
             <strong>{status.staged_count ?? 0}</strong>
           </div>
           <div>
-            <span>Unstaged</span>
+            <span>未暂存</span>
             <strong>{status.unstaged_count ?? 0}</strong>
           </div>
           <div>
-            <span>Untracked</span>
+            <span>未跟踪</span>
             <strong>{status.untracked_count ?? 0}</strong>
           </div>
         </section>
@@ -202,28 +201,27 @@ export function GitPanel({
         <section className="git-section">
           <div className="git-section-heading">
             <div>
-              <h3>Working tree</h3>
+              <h3>工作目录</h3>
               <p>
-                Stage/unstage are available to the Agent in Workspace or Full
-                Access mode.
+                工作区或完全访问模式允许暂存和取消暂存。
               </p>
             </div>
             <span className={"git-clean-badge " + (status.clean ? "clean" : "dirty")}>
-              {status.clean ? "Clean" : "Changes"}
+              {status.clean ? "无变更" : "有变更"}
             </span>
           </div>
           <div className="git-file-grid">
-            <FileList title="Staged" items={status.staged ?? []} />
-            <FileList title="Unstaged" items={status.unstaged ?? []} />
-            <FileList title="Untracked" items={status.untracked ?? []} />
+            <FileList title="已暂存" items={status.staged ?? []} />
+            <FileList title="未暂存" items={status.unstaged ?? []} />
+            <FileList title="未跟踪" items={status.untracked ?? []} />
           </div>
         </section>
 
         <section className="git-section">
           <div className="git-section-heading">
             <div>
-              <h3>Local branches</h3>
-              <p>Current branch is marked below.</p>
+              <h3>本地分支</h3>
+              <p>当前分支已标记。</p>
             </div>
           </div>
           <div className="git-branch-list">
@@ -239,15 +237,15 @@ export function GitPanel({
                   </div>
                   <span>
                     {branch.current
-                      ? "Current"
+                      ? "当前"
                       : branch.upstream
                         ? branch.upstream
-                        : "Local"}
+                        : "本地"}
                   </span>
                 </div>
               ))
             ) : (
-              <div className="git-empty-small">No local branches found.</div>
+              <div className="git-empty-small">没有本地分支。</div>
             )}
           </div>
         </section>
@@ -255,17 +253,16 @@ export function GitPanel({
         <section className="git-section">
           <div className="git-section-heading">
             <div>
-              <h3>Worktrees</h3>
+              <h3>工作树</h3>
               <p>
-                Task worktrees created by Local Coding Agent live outside the
-                source working tree.
+                任务工作树创建在源工程目录之外。
               </p>
             </div>
           </div>
 
           {sourceWorktree ? (
             <div className="git-source-worktree">
-              <span>Source worktree</span>
+              <span>源工作树</span>
               <code>{sourceWorktree.path}</code>
             </div>
           ) : null}
@@ -285,10 +282,10 @@ export function GitPanel({
                     <div>
                       <strong>
                         {item.branch ??
-                          (item.detached ? "Detached HEAD" : "Worktree")}
+                          (item.detached ? "分离指针" : "工作树")}
                       </strong>
-                      {item.current ? <span>Current</span> : null}
-                      {item.managed ? <span>Managed</span> : null}
+                      {item.current ? <span>当前</span> : null}
+                      {item.managed ? <span>受管</span> : null}
                     </div>
                     <code title={item.path}>{item.path}</code>
                   </div>
@@ -298,23 +295,21 @@ export function GitPanel({
                       disabled={running || busy || openingPath !== null}
                       onClick={() => void openWorktree(item.path)}
                     >
-                      {openingPath === item.path ? "Opening…" : "Open"}
+                      {openingPath === item.path ? "打开中…" : "打开"}
                     </button>
                   ) : null}
                 </div>
               ))
             ) : (
-              <div className="git-empty-small">No worktrees found.</div>
+              <div className="git-empty-small">没有工作树。</div>
             )}
           </div>
         </section>
 
         <div className="git-safety-note">
-          <strong>Git safety</strong>
+          <strong>Git 安全提示</strong>
           <p>
-            Stage/unstage can modify Git index state in Workspace mode.
-            Commit, push and task-worktree creation/removal still require an
-            explicit current-user request; commit/push also require approval.
+            暂存操作会修改 Git 索引。提交、推送和增删工作树需要明确指令，并遵循当前审批策略。
           </p>
         </div>
       </div>

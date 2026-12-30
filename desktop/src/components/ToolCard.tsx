@@ -106,26 +106,26 @@ function formatDuration(durationMs?: number): string {
 
 function statusLabel(tool: ToolView): string {
   if (tool.status === "running") {
-    return "Running";
+    return "运行中";
   }
   if (tool.status === "stopping") {
-    return "Stopping…";
+    return "正在停止…";
   }
   if (tool.status === "cancelled") {
-    return "Stopped";
+    return "已停止";
   }
   if (tool.status === "timed_out") {
-    return "Timed out";
+    return "超时";
   }
   if (tool.status === "failed") {
-    return "Failed";
+    return "失败";
   }
   if (tool.status === "completed") {
     return tool.exitCode === undefined || tool.exitCode === 0
-      ? "Completed"
-      : "Exit " + tool.exitCode;
+      ? "已完成"
+      : "退出码 " + tool.exitCode;
   }
-  return "Queued";
+  return "排队中";
 }
 
 function TerminalCard({ tool }: { tool: ToolView }) {
@@ -142,13 +142,13 @@ function TerminalCard({ tool }: { tool: ToolView }) {
     <div className={"tool-card terminal-card tool-" + tool.status}>
       <div className="tool-card-header">
         <div>
-          <span className="tool-kind">TERMINAL</span>
+          <span className="tool-kind">终端</span>
           <strong>{statusLabel(tool)}</strong>
         </div>
         <div className="tool-meta">
           {tool.pid ? <span>PID {tool.pid}</span> : null}
           {tool.shell ? <span>{tool.shell}</span> : null}
-          {tool.streamTruncated ? <span>Output limited</span> : null}
+          {tool.streamTruncated ? <span>输出已限制</span> : null}
           {tool.durationMs !== undefined ? (
             <span>{formatDuration(tool.durationMs)}</span>
           ) : null}
@@ -161,8 +161,8 @@ function TerminalCard({ tool }: { tool: ToolView }) {
       </div>
 
       {tool.cwd ? <div className="terminal-cwd">{tool.cwd}</div> : null}
-      {tool.processId ? <div className="terminal-cwd">Process {tool.processId}</div> : null}
-      {tool.logPath ? <div className="terminal-cwd">Output log: {tool.logPath}</div> : null}
+      {tool.processId ? <div className="terminal-cwd">进程 {tool.processId}</div> : null}
+      {tool.logPath ? <div className="terminal-cwd">输出日志 {tool.logPath}</div> : null}
 
       {tool.chunks.length ? (
         <pre ref={outputRef} className="terminal-output">
@@ -180,21 +180,21 @@ function TerminalCard({ tool }: { tool: ToolView }) {
           ))}
         </pre>
       ) : tool.status === "running" ? (
-        <div className="terminal-empty">Waiting for output…</div>
+        <div className="terminal-empty">正在等待输出…</div>
       ) : null}
 
       {tool.streamTruncated || (tool.droppedOutputChars ?? 0) > 0 ? (
         <div className="terminal-truncated">
-          Live output was limited to keep the desktop responsive.
+          为保持界面流畅，已限制实时输出。
           {(tool.droppedOutputChars ?? 0) > 0
-            ? " Older rendered output was dropped."
+            ? "较早的输出已折叠。"
             : ""}
         </div>
       ) : null}
 
       {tool.terminationReason ? (
         <div className="terminal-termination">
-          Process tree {tool.status === "stopping" ? "is stopping" : "stopped"}
+          进程树 {tool.status === "stopping" ? "正在停止" : "已停止"}
           {" · " + tool.terminationReason}
           {tool.terminationMethod ? " · " + tool.terminationMethod : ""}
         </div>
@@ -259,15 +259,15 @@ function DiffReview({ tool }: { tool: ToolView }) {
     <div className={"tool-card diff-card tool-" + tool.status}>
       <div className="tool-card-header">
         <div>
-          <span className="tool-kind">REVIEW</span>
+          <span className="tool-kind">变更审查</span>
           <strong>
-            {files.length} file{files.length === 1 ? "" : "s"}
+            {files.length} 个文件
           </strong>
-          <span className="diff-readonly">Read only</span>
+          <span className="diff-readonly">只读</span>
           {review?.complete_preview === false ? (
-            <span className="diff-partial">Partial preview</span>
+            <span className="diff-partial">部分预览</span>
           ) : files.length > 0 ? (
-            <span className="diff-complete">Review ready</span>
+            <span className="diff-complete">可审查</span>
           ) : null}
         </div>
         <div className="diff-totals">
@@ -277,12 +277,12 @@ function DiffReview({ tool }: { tool: ToolView }) {
       </div>
 
       {files.length === 0 ? (
-        <div className="diff-empty">No changes in this diff.</div>
+        <div className="diff-empty">没有文件变更。</div>
       ) : (
         <>
           <div className="diff-review-toolbar">
             <span>
-              {review?.mode === "staged" ? "Staged" : "Working tree"}
+              {review?.mode === "staged" ? "已暂存" : "工作目录"}
             </span>
             {statusCounts.map(([status, count]) => (
               <span key={status}>
@@ -290,10 +290,10 @@ function DiffReview({ tool }: { tool: ToolView }) {
               </span>
             ))}
             {(review?.binary_files?.length ?? 0) > 0 ? (
-              <span>{review?.binary_files?.length} binary</span>
+              <span>{review?.binary_files?.length} 二进制文件</span>
             ) : null}
             {(review?.truncated_files?.length ?? 0) > 0 ? (
-              <span>{review?.truncated_files?.length} limited</span>
+              <span>{review?.truncated_files?.length} 已截断</span>
             ) : null}
           </div>
 
@@ -323,7 +323,7 @@ function DiffReview({ tool }: { tool: ToolView }) {
                       <span className="diff-file-path">{file.path}</span>
                       {file.status === "renamed" && file.old_path ? (
                         <span className="diff-file-origin">
-                          from {file.old_path}
+                          原路径 {file.old_path}
                         </span>
                       ) : null}
                     </span>
@@ -381,11 +381,11 @@ function DiffReview({ tool }: { tool: ToolView }) {
 
                   {selectedFile.binary ? (
                     <div className="diff-binary">
-                      Binary file changed. Text patch preview is unavailable.
+                      二进制文件已更改，无法预览文本差异。
                     </div>
                   ) : (selectedFile.hunks ?? []).length === 0 ? (
                     <div className="diff-empty">
-                      No textual patch for this file.
+                      此文件没有文本差异。
                     </div>
                   ) : (
                     <div className="diff-hunks">
@@ -410,8 +410,7 @@ function DiffReview({ tool }: { tool: ToolView }) {
 
                   {selectedFile.truncated ? (
                     <div className="diff-truncated">
-                      This file preview was truncated for UI safety. Git
-                      statistics still describe the full detected change.
+                      此文件仅显示部分内容，Git 统计仍覆盖全部变更。
                     </div>
                   ) : null}
                 </>
@@ -444,7 +443,7 @@ function GenericToolCard({ tool }: { tool: ToolView }) {
           <span className="tool-kind">
             {mcpServerName(tool.name)
               ? "MCP · " + mcpServerName(tool.name)
-              : "TOOL"}
+              : "工具"}
           </span>
           <strong>{tool.name}</strong>
         </div>
@@ -475,7 +474,7 @@ export function ToolCard({ tool, children }: { tool: ToolView; children?: ReactN
 function ToolDetails({ tool }: { tool: ToolView }) {
   if (tool.name.startsWith("desktop_")) {
     return <div className={"tool-card tool-" + tool.status}>
-      <div className="tool-card-header"><strong>WINDOWS DESKTOP · {tool.name}</strong><span>{statusLabel(tool)}</span></div>
+      <div className="tool-card-header"><strong>Windows 桌面 · {tool.name}</strong><span>{statusLabel(tool)}</span></div>
       <pre>{JSON.stringify(tool.arguments, null, 2)}</pre>
       {tool.desktopData ? <pre aria-label="Desktop execution result">{JSON.stringify(tool.desktopData, null, 2)}</pre> : null}
       {tool.name === "desktop_screenshot" && typeof tool.desktopData?.path === "string" ? <ScreenshotPreview path={tool.desktopData.path} /> : null}

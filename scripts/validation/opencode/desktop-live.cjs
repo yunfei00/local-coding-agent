@@ -514,18 +514,18 @@ async function main() {
       return model_profile_id;
     });
     const openModels = async window => {
-      await window.getByRole("button",{name:"Settings",exact:true}).click();
+      await window.getByRole("button",{name:"设置",exact:true}).click();
       await window.getByRole("button",{name:"模型与连接",exact:true}).click();
       return window.getByLabel("Edit model profile",{exact:true});
     };
     const profile = await openModels(page);
     await profile.selectOption(profileId);
-    await page.getByRole("button",{name:"Delete model profile",exact:true}).click();
+    await page.getByRole("button",{name:"删除模型配置",exact:true}).click();
     await page.getByText("删除尚未保存。",{exact:false}).waitFor();
     const persisted = async window => window.evaluate(async () =>
       (await window.localAgent.taskRequest("","task.catalog.get")).payload.catalog);
     assert((await persisted(page)).profiles.some(p=>p.model_profile_id===profileId));
-    await page.getByRole("button",{name:"Save model configuration",exact:true}).click();
+    await page.getByRole("button",{name:"保存模型配置",exact:true}).click();
     await page.getByText("删除已保存。",{exact:true}).waitFor();
     await application.close();
     const restarted = await launch();
@@ -548,9 +548,10 @@ async function main() {
         connections:[...before.connections,fixture],profiles:[...before.profiles,profile],
       }});
     },{fixture,profile});
-    await page.getByRole("button",{name:"Settings",exact:true}).click();
+    await page.getByRole("button",{name:"设置",exact:true}).click();
     await page.getByRole("button",{name:"模型与连接",exact:true}).click();
-    const section=page.locator(".settings-section").filter({has:page.getByRole("heading",{name:"Agent 执行策略",exact:true})});
+    await page.getByRole("button",{name:"策略与预算",exact:true}).click();
+    const section=page.locator(".execution-settings").filter({has:page.getByRole("heading",{name:"智能体执行策略",exact:true})});
     await section.getByLabel("累计执行预算").selectOption("unlimited-online");
     await section.getByRole("button",{name:"保存执行策略"}).click();
     await section.getByLabel("在线模型",{exact:true}).selectOption(profile.model_profile_id);
@@ -627,9 +628,24 @@ async function main() {
     await checkForegroundTokenAccounting(page);
     await page.reload();
     await page.locator(".turn-file-list").filter({hasText:"v2-tool.txt"}).first().waitFor({timeout:15_000});
-    await page.locator(".tool-toggle").filter({hasText:/write.*Completed/}).first().waitFor({timeout:15_000});
-    assert.equal(await page.locator(".tool-toggle").filter({hasText:/Running|Queued/}).count(),0);
+    await page.locator(".tool-toggle").filter({hasText:/write.*已完成/}).first().waitFor({timeout:15_000});
+    assert.equal(await page.locator(".tool-toggle").filter({hasText:/运行中|排队中/}).count(),0);
     checks.push("Restored terminal tool cards and file changes from SQLite after renderer reload");
+    const rail=page.locator(".question-rail button");
+    assert.equal(await rail.count(),await page.locator(".message.user").count());
+    assert(await rail.count()>1);
+    await rail.first().hover();
+    const preview=page.locator(".question-preview");
+    await preview.waitFor();
+    assert.match(await preview.innerText(),/TEMPORARY_LIMIT_FIXTURE/);
+    const markerBounds=await rail.first().boundingBox();
+    const previewBounds=await preview.boundingBox();
+    assert(previewBounds.x>=markerBounds.x+markerBounds.width,"Question preview must not cover navigation markers");
+    await rail.first().click();
+    await page.waitForFunction(()=>document.querySelector(".conversation").scrollTop<90);
+    await rail.last().click();
+    await page.waitForFunction(()=>document.querySelector(".conversation").scrollTop>90);
+    checks.push("Question rail previewed and navigated restored user messages in both directions");
     return;
   }
   if (liveTask && !online) {
@@ -873,9 +889,9 @@ async function checkToolTimeline(page) {
   const order=await list.evaluate(el=>[...el.children].map(item=>item.textContent));
   const indices=[
     order.findLastIndex(text=>text.includes("TIMELINE_BEFORE_WRITE")),
-    order.findLastIndex(text=>/write · Completed.*timeline\.ps1/.test(text)),
+    order.findLastIndex(text=>/write · 已完成.*timeline\.ps1/.test(text)),
     order.findLastIndex(text=>text.includes("TIMELINE_BEFORE_SHELL")),
-    order.findLastIndex(text=>text.includes("shell · Completed")),
+    order.findLastIndex(text=>text.includes("shell · 已完成")),
     order.findLastIndex(text=>text.includes("TIMELINE_FINAL")),
     order.findLastIndex(text=>text.includes("本轮执行已结束")),
   ];
@@ -885,13 +901,13 @@ async function checkToolTimeline(page) {
   await changes.getByText("timeline.ps1",{exact:true}).waitFor();
   const reasoning=list.locator(".message-reasoning").last();
   assert.equal(await reasoning.evaluate(el=>getComputedStyle(el).alignSelf),"flex-start");
-  const write=list.locator(".tool-disclosure").filter({hasText:/write · Completed.*timeline\.ps1/});
+  const write=list.locator(".tool-disclosure").filter({hasText:/write · 已完成.*timeline\.ps1/});
   const shortcut=write.getByRole("button",{name:"添加到任务中心",exact:true});
   assert.equal(await shortcut.count(),0);
   await write.locator(".tool-toggle").click();
   await shortcut.waitFor();
   await write.getByRole("button",{name:"从已写入脚本创建技能草稿",exact:true}).waitFor();
-  const shell=list.locator(".tool-disclosure").filter({hasText:/shell · Completed/}).last();
+  const shell=list.locator(".tool-disclosure").filter({hasText:/shell · 已完成/}).last();
   assert.equal(await shell.locator(".tool-toggle").getAttribute("aria-expanded"),"false");
   await shell.locator(".tool-toggle").click();
   await shell.locator(".terminal-output").filter({hasText:"timeline.ps1"}).waitFor();
@@ -909,14 +925,14 @@ async function checkSystemStop(page) {
   assert.equal(modelRequests,before+2,"The system policy stop must prevent another model request");
   assert.equal(fs.readFileSync(path.join(project,"system-progress.txt"),"utf8"),"Write-Output TIMELINE_SCRIPT\n");
   assert(!fs.existsSync(path.join(project,"system-blocked.txt")));
-  const blocked=page.locator(".tool-toggle").filter({hasText:/shell · Failed.*SHELL_POLICY_SYSTEM/});
+  const blocked=page.locator(".tool-toggle").filter({hasText:/shell · 失败.*SHELL_POLICY_SYSTEM/});
   assert.equal(await blocked.count(),1);
-  assert.equal(await page.locator(".tool-toggle").filter({hasText:/Running|Queued/}).count(),0);
+  assert.equal(await page.locator(".tool-toggle").filter({hasText:/运行中|排队中/}).count(),0);
   checks.push("A system policy hit stopped the turn, preserved completed work, and prevented another provider call");
 }
 
 async function checkSettingsLayout(page) {
-  await page.getByRole("button",{name:"Settings",exact:true}).click();
+  await page.getByRole("button",{name:"设置",exact:true}).click();
   assert.equal(await page.getByRole("button",{name:"Provider",exact:true}).count(),0);
   await page.getByRole("button",{name:"模型与连接",exact:true}).click();
   await page.getByLabel("Model connection",{exact:true}).waitFor();
@@ -930,7 +946,7 @@ async function checkSettingsLayout(page) {
   const destination=(await backup.innerText()).slice("备份已保存到 ".length);
   assert.equal(path.relative(data,destination).startsWith(".."),false);
   assert(fs.existsSync(destination),"The isolated settings backup must really exist");
-  await page.locator(".settings-header").getByRole("button",{name:"Close",exact:true}).click();
+  await page.locator(".settings-header").getByRole("button",{name:"关闭",exact:true}).click();
   checks.push("Settings merged model connections, separated About controls, and wrote an actual isolated backup");
 }
 
@@ -947,14 +963,14 @@ async function checkLimits(page) {
   const target=path.join(project,"v2-tool.txt");
   assert.equal(fs.readFileSync(target,"utf8").trim(),"FILE_PRESERVED_AFTER_LIMIT");
   const original=fs.statSync(target).mtimeMs;
-  const card=page.locator(".tool-toggle").filter({hasText:/write.*Completed.*v2-tool\.txt/});
+  const card=page.locator(".tool-toggle").filter({hasText:/write.*已完成.*v2-tool\.txt/});
   assert.equal(await card.count(),1);
   assert.match(await card.innerText(),/\d+(?:\.\d+)? (?:ms|s)/);
   await card.click();
   const details=page.locator(".tool-disclosure").filter({has:card});
   await details.getByLabel("Tool arguments").filter({hasText:"v2-tool.txt"}).waitFor();
   await details.getByLabel("Tool output").waitFor();
-  assert.equal(await page.locator(".tool-toggle").filter({hasText:/Running|Queued/}).count(),0);
+  assert.equal(await page.locator(".tool-toggle").filter({hasText:/运行中|排队中/}).count(),0);
   assert([...usage.values()].some(metric=>metric.requests===2 && metric.retries===0 && metric.tools===1 && metric.tool_failures===0));
   await sendChat(page,"LIMIT_CONTINUE_FIXTURE: continue the unfinished work","LIMIT_CONTINUATION_READY");
   assert(resumeObserved && resumedFileRead);

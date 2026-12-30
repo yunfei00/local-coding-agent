@@ -1,5 +1,6 @@
-import {mkdir,writeFile,readFile,unlink,rmdir,realpath} from "node:fs/promises";
+import fs,{mkdir,writeFile,readFile,rmdir,realpath} from "node:fs/promises";
 import {randomUUID} from "node:crypto";
+import {setTimeout as delay} from "node:timers/promises";
 import path from "node:path";
 
 // Same on-disk protocol as agent/core/engine_lease.py.
@@ -36,9 +37,17 @@ export async function acquireEngineLease(dataDir:string):Promise<EngineLease>{
   let released=false,retained=false;
   const release=async()=>{
     if(released)return;
-    if(retained)throw new Error("Engine lease retained for recovery");
-    if(await readFile(owner,"ascii")!==token)throw new Error("Engine lease ownership changed");
-    await unlink(owner);
+    // On Windows the freshly written owner file may still be busy after a skill install.
+    // Retry only the unlink, never the protected operation or a different owner's lock.
+    for(let attempt=0;;attempt++){
+      if(retained)throw new Error("Engine lease retained for recovery");
+      if(await readFile(owner,"ascii")!==token)throw new Error("Engine lease ownership changed");
+      try{await fs.unlink(owner);break;}
+      catch(error){
+        if((error as NodeJS.ErrnoException).code!=="EBUSY"||attempt>=3)throw error;
+        await delay(50*2**attempt);
+      }
+    }
     await rmdir(lock);
     released=true;
   };

@@ -31,7 +31,7 @@ function stringValue(value: unknown, fallback = "—"): string {
 }
 
 function booleanLabel(value: unknown): string {
-  return value ? "Yes" : "No";
+  return value ? "是" : "否";
 }
 
 export function DiagnosticsPanel({ onClose,threadId }: Props) {
@@ -110,7 +110,7 @@ export function DiagnosticsPanel({ onClose,threadId }: Props) {
       <header className="diagnostics-header">
         <div>
           <div className="eyebrow">LOCAL CODING AGENT</div>
-          <h1>Diagnostics</h1>
+          <h1>运行诊断</h1>
         </div>
         <div className="diagnostics-actions">
           <button
@@ -118,17 +118,17 @@ export function DiagnosticsPanel({ onClose,threadId }: Props) {
             disabled={busy}
             onClick={() => void load()}
           >
-            {busy ? "Refreshing…" : "Refresh"}
+            {busy ? "刷新中…" : "刷新"}
           </button>
           <button
             type="button"
             disabled={!report}
             onClick={() => void copy()}
           >
-            {copied ? "Copied" : "Copy report"}
+            {copied ? "已复制" : "复制报告"}
           </button>
           <button type="button" onClick={onClose}>
-            Close
+            关闭
           </button>
         </div>
       </header>
@@ -138,54 +138,54 @@ export function DiagnosticsPanel({ onClose,threadId }: Props) {
 
         {!bundle ? (
           <div className="diagnostics-loading">
-            {busy ? "Collecting diagnostics…" : "Diagnostics unavailable."}
+            {busy ? "正在收集诊断信息…" : "无法获取诊断信息。"}
           </div>
         ) : (
           <>
             <div className="diagnostics-grid">
               <section className="diagnostics-card">
-                <h2>Agent & workspace health</h2>
+                <h2>智能体与工作区状态</h2>
                 <dl>
-                  <div><dt>Agent</dt><dd>{objectValue(bundle.agent.agent_state).running ? "Running" : "Idle"}</dd></div>
-                  <div><dt>Worktree</dt><dd>{stringValue(objectValue(bundle.agent.worktree).status)} · {stringValue(objectValue(bundle.agent.worktree).count, "0")}</dd></div>
-                  <div><dt>Repository map</dt><dd>{stringValue(objectValue(bundle.agent.repository_map).file_count, "0")} files · revision {stringValue(objectValue(bundle.agent.repository_map).revision, "0")}</dd></div>
+                  <div><dt>智能体</dt><dd>{objectValue(bundle.agent.agent_state).running ? "运行中" : "空闲"}</dd></div>
+                  <div><dt>工作树</dt><dd>{stringValue(objectValue(bundle.agent.worktree).status)} · {stringValue(objectValue(bundle.agent.worktree).count, "0")}</dd></div>
+                  <div><dt>工程索引</dt><dd>{stringValue(objectValue(bundle.agent.repository_map).file_count, "0")} 个文件 · 版本 {stringValue(objectValue(bundle.agent.repository_map).revision, "0")}</dd></div>
                 </dl>
               </section>
               {bundle.agent.last_turn_trace ? <ExecutionSummary trace={bundle.agent.last_turn_trace as TurnTrace} /> : null}
               <section className="diagnostics-card">
-                <h2>Application</h2>
+                <h2>应用</h2>
                 <dl>
                   <div>
-                    <dt>Version</dt>
+                    <dt>版本</dt>
                     <dd>{stringValue(application.version)}</dd>
                   </div>
                   <div>
-                    <dt>Protocol</dt>
+                    <dt>协议</dt>
                     <dd>{stringValue(application.protocol)}</dd>
                   </div>
                   <div>
-                    <dt>Desktop</dt>
+                    <dt>桌面端</dt>
                     <dd>{stringValue(bundle.desktop.app_version)}</dd>
                   </div>
                   <div>
-                    <dt>Packaged</dt>
+                    <dt>打包版本</dt>
                     <dd>{booleanLabel(bundle.desktop.packaged)}</dd>
                   </div>
                 </dl>
               </section>
 
               <section className="diagnostics-card">
-                <h2>Platform</h2>
+                <h2>平台</h2>
                 <dl>
                   <div>
-                    <dt>OS</dt>
+                    <dt>系统</dt>
                     <dd>
                       {stringValue(runtime.platform)}{" "}
                       {stringValue(runtime.platform_release, "")}
                     </dd>
                   </div>
                   <div>
-                    <dt>Architecture</dt>
+                    <dt>架构</dt>
                     <dd>{stringValue(runtime.architecture)}</dd>
                   </div>
                   <div>
@@ -200,18 +200,18 @@ export function DiagnosticsPanel({ onClose,threadId }: Props) {
               </section>
 
               <section className="diagnostics-card">
-                <h2>Provider</h2>
+                <h2>模型服务</h2>
                 <dl>
                   <div>
-                    <dt>Name</dt>
+                    <dt>名称</dt>
                     <dd>{stringValue(provider.provider)}</dd>
                   </div>
                   <div>
-                    <dt>Online</dt>
+                    <dt>在线</dt>
                     <dd>{booleanLabel(provider.online)}</dd>
                   </div>
                   <div>
-                    <dt>Model</dt>
+                    <dt>模型</dt>
                     <dd>
                       {stringValue(
                         provider.default_model ?? provider.preferred_model
@@ -219,7 +219,7 @@ export function DiagnosticsPanel({ onClose,threadId }: Props) {
                     </dd>
                   </div>
                   <div>
-                    <dt>Models</dt>
+                    <dt>模型数</dt>
                     <dd>{stringValue(provider.model_count, "0")}</dd>
                   </div>
                 </dl>
@@ -227,70 +227,70 @@ export function DiagnosticsPanel({ onClose,threadId }: Props) {
                   <div className="diagnostics-inline-error">
                     {stringValue(
                       objectValue(provider.error).message,
-                      "Provider error"
+                      "模型服务异常"
                     )}
                   </div>
                 ) : null}
               </section>
 
               <section className="diagnostics-card">
-                <h2>Context</h2>
+                <h2>上下文</h2>
                 <dl>
                   <div>
-                    <dt>Window</dt>
+                    <dt>容量</dt>
                     <dd>{stringValue(context.window_tokens)}</dd>
                   </div>
                   <div>
-                    <dt>Reserved output</dt>
+                    <dt>预留输出</dt>
                     <dd>{stringValue(context.reserved_output_tokens)}</dd>
                   </div>
                   <div>
-                    <dt>Permission</dt>
+                    <dt>权限</dt>
                     <dd>{stringValue(permission.mode)}</dd>
                   </div>
                   <div>
-                    <dt>Last usage</dt>
+                    <dt>最近用量</dt>
                     <dd>
                       {context.last_usage
                         ? stringValue(
                             objectValue(context.last_usage)
                               .estimated_input_tokens
                           )
-                        : "No completed context sample"}
+                        : "暂无完整用量记录"}
                     </dd>
                   </div>
                 </dl>
               </section>
 
               <section className="diagnostics-card diagnostics-wide">
-                <h2>Workspace</h2>
+                <h2>工作区</h2>
                 {bundle.agent.workspace ? (
                   <dl>
                     <div>
-                      <dt>Name</dt>
+                      <dt>名称</dt>
                       <dd>{stringValue(workspace.name)}</dd>
                     </div>
                     <div>
-                      <dt>Path</dt>
+                      <dt>路径</dt>
                       <dd className="diagnostics-mono">
                         {stringValue(workspace.path)}
                       </dd>
                     </div>
                     <div>
-                      <dt>Detected</dt>
+                      <dt>检测结果</dt>
                       <dd>
                         {Array.isArray(detection.detected)
-                          ? detection.detected.join(", ") || "None"
-                          : "None"}
+                          ? detection.detected.join(", ") || "无"
+                          : "无"}
                       </dd>
                     </div>
                     <div>
-                      <dt>Threads</dt>
+                      <dt>会话</dt>
                       <dd>{stringValue(workspace.thread_count, "0")}</dd>
                     </div>
                   </dl>
                 ) : (
-                  <p>No active workspace.</p>
+                  <p>未打开工作区。</p>
                 )}
               </section>
 
@@ -298,19 +298,19 @@ export function DiagnosticsPanel({ onClose,threadId }: Props) {
                 <h2>MCP</h2>
                 <dl>
                   <div>
-                    <dt>Servers</dt>
+                    <dt>服务</dt>
                     <dd>{stringValue(mcp.server_count, "0")}</dd>
                   </div>
                   <div>
-                    <dt>Enabled</dt>
+                    <dt>已启用</dt>
                     <dd>{stringValue(mcp.enabled_count, "0")}</dd>
                   </div>
                   <div>
-                    <dt>Connected</dt>
+                    <dt>已连接</dt>
                     <dd>{stringValue(mcp.connected_count, "0")}</dd>
                   </div>
                   <div>
-                    <dt>Tools</dt>
+                    <dt>工具</dt>
                     <dd>{stringValue(mcp.tool_count, "0")}</dd>
                   </div>
                 </dl>
@@ -330,7 +330,7 @@ export function DiagnosticsPanel({ onClose,threadId }: Props) {
                           <span>
                             {item.connected ? "connected" : "offline"}
                             {" · "}
-                            {stringValue(item.tool_count, "0")} tools
+                            {stringValue(item.tool_count, "0")} 个工具
                           </span>
                         </div>
                       );
@@ -340,29 +340,29 @@ export function DiagnosticsPanel({ onClose,threadId }: Props) {
               </section>
 
               <section className="diagnostics-card">
-                <h2>Database</h2>
+                <h2>数据库</h2>
                 <dl>
                   <div>
-                    <dt>Schema</dt>
+                    <dt>数据结构</dt>
                     <dd>{stringValue(database.schema_version)}</dd>
                   </div>
                   <div>
-                    <dt>Quick check</dt>
+                    <dt>快速检查</dt>
                     <dd>{stringValue(database.quick_check)}</dd>
                   </div>
                   <div>
-                    <dt>Messages</dt>
+                    <dt>消息</dt>
                     <dd>{stringValue(counts.messages, "0")}</dd>
                   </div>
                   <div>
-                    <dt>Tool calls</dt>
+                    <dt>工具调用</dt>
                     <dd>{stringValue(counts.tool_calls, "0")}</dd>
                   </div>
                 </dl>
               </section>
 
               <section className="diagnostics-card">
-                <h2>Prompt Rules</h2>
+                <h2>提示词规则</h2>
                 <dl>
                   {["global", "project", "thread"].map((scope) => {
                     const item = objectValue(promptRules[scope]);
@@ -374,7 +374,7 @@ export function DiagnosticsPanel({ onClose,threadId }: Props) {
                             ? item.enabled
                               ? "Configured · enabled"
                               : "Configured · disabled"
-                            : "Not configured"}
+                            : "未配置"}
                         </dd>
                       </div>
                     );
@@ -395,17 +395,16 @@ export function DiagnosticsPanel({ onClose,threadId }: Props) {
             <section className="diagnostics-errors">
               <div className="diagnostics-section-title">
                 <div>
-                  <h2>Recent sanitized errors</h2>
+                  <h2>近期错误（已脱敏）</h2>
                   <p>
-                    Only error metadata is retained here. Chat content and
-                    Prompt Rule text are excluded.
+                    这里只保留错误元数据，不含聊天和提示词正文。
                   </p>
                 </div>
                 <span>{recentErrors.length}</span>
               </div>
 
               {recentErrors.length === 0 ? (
-                <div className="diagnostics-empty">No recent errors.</div>
+                <div className="diagnostics-empty">近期无错误。</div>
               ) : (
                 <div className="diagnostics-error-list">
                   {recentErrors.map((raw, index) => {
@@ -432,18 +431,16 @@ export function DiagnosticsPanel({ onClose,threadId }: Props) {
             </section>
 
             <section className="diagnostics-redaction">
-              <strong>Redaction active</strong>
+              <strong>已脱敏</strong>
               <span>
-                API keys {booleanLabel(redaction.api_keys)} · MCP credentials{" "}
-                {booleanLabel(redaction.mcp_credentials)} · Prompt Rule
-                content {booleanLabel(redaction.prompt_rule_content)} · Chat
-                history {booleanLabel(redaction.chat_history)} · Home path{" "}
+                接口密钥 {booleanLabel(redaction.api_keys)} · MCP 凭据{" "}
+                {booleanLabel(redaction.mcp_credentials)} · 提示词正文 {booleanLabel(redaction.prompt_rule_content)} · 聊天历史 {booleanLabel(redaction.chat_history)} · 用户目录{" "}
                 {booleanLabel(redaction.home_path)}
               </span>
             </section>
 
             <details className="diagnostics-report-preview">
-              <summary>Preview copied report</summary>
+              <summary>预览要复制的报告</summary>
               <pre>{report}</pre>
             </details>
           </>

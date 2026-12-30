@@ -17,18 +17,19 @@
   color: var(--ink);
 }
 :root[data-theme="light"] {
-  --chrome: #ecf6f9;
-  --chrome-ink: #858d91;
+  --chrome: #f9f9f9;
+  --chrome-ink: #616161;
   --canvas: #ffffff;
-  --sidebar: #f8fcfd;
+  --sidebar: #f9f9f9;
   --surface: #ffffff;
-  --hover: #ebf0f1;
-  --field: #ecf0f1;
-  --border: #ededed;
-  --frame-border: #dde6e8;
-  --ink: #1a1c1e;
-  --muted: #737a7e;
-  --code: #f7fafb;
+  --hover: #eeeeee;
+  --field: #f3f3f3;
+  --border: #e5e5e5;
+  --frame-border: #e8e8e8;
+  --ink: #171717;
+  --muted: #676767;
+  --code: #f7f7f7;
+  --accent: #0669ce;
 }
 .workspace, .conversation, .conversation-shell { background: var(--canvas); color: var(--ink); }
 .app-shell { grid-template-rows: 44px minmax(0, 1fr); padding: 0 6px 6px; background: var(--chrome); color: var(--ink); }
@@ -94,6 +95,9 @@
 .sidebar-settings { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 8px; border: 0; border-radius: 8px; color: var(--ink); background: transparent; text-align: left; }
 .sidebar-settings:hover, .sidebar-settings.active { background: var(--hover); }
 .sidebar-settings svg { color: var(--muted); }
+.sidebar .scheduler-entry { display: flex; align-items: center; gap: 10px; padding: 9px 8px; margin: 0 0 2px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); }
+.sidebar .scheduler-entry:hover { background: var(--hover); }
+.scheduler-entry svg { color: var(--muted); }
 .action-menu {
   position: fixed; z-index: 1100; width: 240px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px);
   overflow-y: auto; padding: 5px; border: 1px solid var(--border); border-radius: 12px;
@@ -169,7 +173,45 @@
 .composer .send-button:hover:not(:disabled), .composer .followup-send-button:hover:not(:disabled) { color: var(--canvas) !important; background: var(--ink) !important; }
 .composer .context-chip { color: var(--muted); background: var(--field); border-color: transparent; }
 .code-block > .copy-button, .message-content > .copy-button { background: transparent; color: var(--muted); border-color: var(--border); }
-:root[data-theme="light"] .app-modal { box-shadow: 0 16px 60px #16333f26; }
+:root[data-theme="light"] .app-modal { box-shadow: 0 18px 65px #0002, 0 3px 12px #0000000a; }
+:root[data-theme="light"] .app-modal::backdrop { background: #0003; }
+/* Older status, transcript and review components have dark-mode fallback colors. */
+:root[data-theme="light"] {
+  --positive: #137348;
+  --negative: #b42318;
+  --caution: #88520a;
+  & .sidebar .brand-mark { background: transparent; }
+  & .thread-row .thread-item.active:not(:hover), & .settings-nav button.active { background: #e9e9e9; color: var(--ink); }
+  & .composer { border-color: #dedede; box-shadow: 0 2px 9px #00000009, 0 1px 2px #00000006; }
+  & .composer:focus-within { border-color: #c7c7c7; box-shadow: 0 3px 14px #0000000e; }
+  & .composer button, & .jump-to-bottom, & .welcome-actions button, & .provider-pill, & .approval-actions button {
+    color: var(--ink); background: var(--canvas); border-color: var(--border);
+  }
+  & .jump-to-bottom { box-shadow: 0 3px 14px #0001; }
+  & .composer button:hover:not(:disabled), & .jump-to-bottom:hover, & .approval-actions button:hover,
+  & .welcome-actions button:hover, & .tool-toggle:hover, & .diff-file-button:is(.active,:hover) { background: var(--hover); }
+  & .composer .stop-button { color: var(--negative) !important; border-color: #f3cbc6 !important; }
+  & .message-content a, & .diff-hunk-header { color: var(--accent); }
+  & .message-content :not(pre) > code, & .diff-hunk-header { background: var(--field); }
+  & :is(.tool-card-header,.diff-file > summary,.diff-file-list,.diff-review-toolbar,.diff-file-button,.approval-card pre) {
+    background: var(--code); border-color: var(--border); color: var(--ink);
+  }
+  & :is(.message.tool,.tool-card,.diff-hunks,.diff-review-layout,.diff-file,.diff-line-number,.terminal-output,
+        .mcp-server-list,.mcp-tool-preview > div,.diagnostics-mcp-list,.context-file-row,.context-file-list button) {
+    border-color: var(--border);
+  }
+  & :is(.message.tool,.tool-card,.diff-review-layout,.diff-hunks) { background: var(--canvas); color: var(--ink); }
+  & .tool-completed { box-shadow: none; }
+  & :is(.tool-card-header strong,.terminal-stdout,.generic-tool-card > pre,.approval-tool,.diff-file-path,.workspace-card strong,.status-title) { color: var(--ink); }
+  & :is(.tool-kind,.tool-summary,.terminal-cwd,.diff-line-number,.diff-file-status,.composer-row,.status-detail,.project-tree-count,.provider-model) { color: var(--muted); }
+  & :is(.diff-plus,.diff-line-add .diff-marker,.diff-complete,.git-clean-badge.clean,.context-file-status.status-ready,
+    .git-worktree-row.managed .git-worktree-copy span:last-child,.terminal-command > span,.provider-online) { color: var(--positive); }
+  & :is(.diff-minus,.diff-line-delete .diff-marker,.terminal-stderr,.provider-offline,.approval-actions .deny-button) { color: var(--negative); }
+  & :is(.diff-partial,.git-clean-badge.dirty,.approval-header strong,.approval-header span,.approval-card p) { color: var(--caution); }
+  & :is(.approval-card,.settings-warning,.terminal-truncated,.terminal-termination) { color: var(--caution); background: #fffaeb; border-color: #f5deb7; }
+  & :is(.settings-success,.settings-update-result.ok) { color: var(--positive); background: #f0faf4; border-color: #ccebd9; }
+  & :is(.provider-warning,.provider-warning strong,.provider-warning span,.settings-update-result.error) { color: var(--negative); background: #fff4f3; border-color: #f6d2cb; }
+}
 :root[data-theme="light"] .error-banner { background: #fff1f0; color: #a12c30; border-color: #f4d5d5; }
 :root[data-theme="light"] .with-panel :is(.git-summary-grid > div, .git-file-row, .git-safety-note, .context-repo-summary > div, .diagnostics-card) { background: var(--surface); border-color: var(--border); }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline-color: var(--accent); }

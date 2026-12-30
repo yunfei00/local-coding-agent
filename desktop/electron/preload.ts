@@ -4,6 +4,13 @@ import { contextBridge, ipcRenderer } from "electron";
 type AgentEventHandler = (event: unknown) => void;
 
 contextBridge.exposeInMainWorld("localAgent", {
+  openTerminal:(id:string,project:string,cols:number,rows:number)=>ipcRenderer.invoke("terminal:open",id,project,cols,rows),
+  terminalControl:(id:string,op:string,value?:string|number,rows?:number)=>ipcRenderer.invoke("terminal:control",id,op,value,rows),
+  onTerminalOutput:(callback:(id:string,data:string,exit?:number)=>void)=>{
+    const handler=(_event:unknown,id:string,data:string,exit?:number)=>callback(id,data,exit);
+    ipcRenderer.on("terminal:output",handler);
+    return ()=>{ipcRenderer.removeListener("terminal:output",handler);};
+  },
   computerAvailable:process.argv.includes("--lca-computer-use"),
   computerJobsAvailable:process.argv.includes("--lca-computer-jobs"),
   computerStart:(model:string,task:string)=>ipcRenderer.invoke("computer:start",model,task),

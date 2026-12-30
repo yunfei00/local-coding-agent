@@ -154,28 +154,57 @@ const provider = http.createServer((req, res) => {
 });
 
 async function toggleSettings(page) {
-  if (await page.locator(".settings-panel").isVisible()) await page.locator(".settings-header").getByRole("button",{name:"Close",exact:true}).click();
-  else await page.getByRole("button",{name:"Settings",exact:true}).click();
+  if (await page.locator(".settings-panel").isVisible()) await page.locator(".settings-header").getByRole("button",{name:"关闭",exact:true}).click();
+  else await page.getByRole("button",{name:"设置",exact:true}).click();
 }
 
 async function checkProductSettings(page, restart, screenshot) {
   // Exercise the actual Settings form, not only the IPC configuration endpoint.
   await toggleSettings(page);
+  const button=name=>page.getByRole("button",{name,exact:true});
+  await button("网络与代理").click();
+  const mode=page.getByLabel("连接模式");
+  await mode.selectOption("custom");
+  await page.getByRole("combobox",{name:"认证",exact:true}).selectOption("ntlm");
+  const password=page.getByLabel("代理密码",{exact:true});
+  await password.fill("fixture-only");
+  await mode.selectOption("direct");
+  assert.equal(await password.count(),0);
+  await mode.selectOption("custom");
+  assert.equal(await password.inputValue(),"");
+  await button("智能体").click();
+  await button("填入长任务预设").click();
+  assert(Number(await page.getByLabel("每个执行段的模型步数").inputValue())>=100);
+  assert.equal(await page.getByLabel("工具调用上限",{exact:true}).inputValue(),"512");
+  await button("MCP 工具").click();
+  const advanced=page.locator(".mcp-advanced");
+  assert.equal(await advanced.evaluate(el=>el.open),false);
+  await advanced.locator("summary").click();
+  await advanced.locator("textarea").first().waitFor();
+  assert.equal(await page.getByLabel("授权启动该服务",{exact:true}).isChecked(),false);
+  await button("提示词规则").click();
+  const rules=page.locator(".settings-rule-card textarea");
+  await rules.fill("global draft");
+  await button("当前工程").click();
+  assert.notEqual(await rules.inputValue(),"global draft");
+  await button("全局").click();
+  assert.equal(await rules.inputValue(),"global draft");
+  checks.push("Chinese proxy, agent preset, MCP authorization and independent rule drafts");
   await page.getByRole("button", {name:"模型与连接", exact:true}).click();
   await page.getByLabel("Model connection", {exact:true}).waitFor();
   const profileIds = {};
   for (const [kind, name, models] of [["ollama","Company Ollama",["task-planner","task-executor"]],["openai_compatible","Company API",["api-reviewer","api-escalation"]]]) {
-    await page.getByRole("button", {name:"Add connection", exact:true}).click();
+    await page.getByRole("button", {name:"添加连接", exact:true}).click();
     await page.getByLabel("Connection name", {exact:true}).fill(name);
     await page.getByLabel("Connection provider type", {exact:true}).selectOption(kind);
     await page.getByLabel("Connection base URL", {exact:true}).fill(`http://127.0.0.1:${provider.address().port}${kind === "ollama" ? "" : "/v1"}`);
     if (kind === "openai_compatible") {
       await page.getByLabel("Connection API key", {exact:true}).fill("mock-only-not-a-real-key");
-      await page.getByRole("button", {name:"Save / clear connection key", exact:true}).click();
-      await page.getByText(/Credential and connection reference saved:/).waitFor();
+      await page.getByRole("button", {name:"保存连接密钥", exact:true}).click();
+      await page.getByText(/连接密钥已更新/).waitFor();
     }
     for (const model of models) {
-      await page.getByRole("button", {name:"Manually add model", exact:true}).click();
+      await page.getByRole("button", {name:"手动添加模型", exact:true}).click();
       await page.getByLabel("Profile model ID", {exact:true}).fill(model);
       await page.getByLabel("Profile display name", {exact:true}).fill(model);
       await page.getByLabel("Profile context window", {exact:true}).fill("65536");
@@ -187,30 +216,33 @@ async function checkProductSettings(page, restart, screenshot) {
   }
   const roleChoices = {planner:"task-planner",executor:"task-executor",reviewer:"api-reviewer",escalation:"api-escalation"};
   await page.getByLabel('Profile output limit',{exact:true}).fill('1024');
-  await page.getByRole('button',{name:'Use coding output limit',exact:true}).click();
+  await page.getByRole('button',{name:'使用编程输出预设',exact:true}).click();
   assert.equal(await page.getByLabel('Profile output limit',{exact:true}).inputValue(),'8192');
   await page.getByLabel('Profile output limit',{exact:true}).fill('16384');
-  await page.getByRole('button',{name:'Use coding output limit',exact:true}).click();
+  await page.getByRole('button',{name:'使用编程输出预设',exact:true}).click();
   assert.equal(await page.getByLabel('Profile output limit',{exact:true}).inputValue(),'16384');
   const beforeInvalidLimit = modelRequests.length;
   await page.getByLabel('Profile output limit',{exact:true}).fill('0');
-  await page.getByRole('button',{name:'Save model configuration',exact:true}).click();
+  await page.getByRole('button',{name:'保存模型配置',exact:true}).click();
   await page.getByText(/单次输出上限必须是 64–131072 的整数/).waitFor();
   assert.equal(modelRequests.length, beforeInvalidLimit);
   await page.getByLabel('Profile output limit',{exact:true}).fill('8192');
+  await page.getByRole("button",{name:"默认用途",exact:true}).click();
   for (const [role,name] of Object.entries(roleChoices)) await page.getByLabel(role + " profile", {exact:true}).selectOption(profileIds[name]);
+  await page.getByRole("button",{name:"策略与预算",exact:true}).click();
   await page.getByLabel("Default api_calls",{exact:true}).fill("3");
   await page.getByLabel("Default api_tokens",{exact:true}).fill("30000");
   const beforeLongBudget = modelRequests.length;
-  await page.getByRole("button",{name:"Use long task budget",exact:true}).click();
+  await page.getByRole("button",{name:"填入长任务预算",exact:true}).click();
   assert.equal(await page.getByLabel("Default api_calls",{exact:true}).inputValue(),"200");
   assert.equal(await page.getByLabel("Default api_tokens",{exact:true}).inputValue(),"10000000");
   assert.equal(await page.getByLabel("Default global_api_tokens",{exact:true}).inputValue(),"100000000");
   assert.equal(modelRequests.length,beforeLongBudget,"Editing budget must not send model requests");
-  await page.getByRole("button", {name:"Save model configuration", exact:true}).click();
+  await page.getByRole("button", {name:"保存模型配置", exact:true}).click();
   await page.getByText(/^模型配置已保存，(?:API连接验证完成；运行任务快照不变。|运行任务快照不变；未自动探测本地服务。)$/).waitFor();
-  await page.getByRole("button", {name:"Fetch model list (does not verify capabilities)", exact:true}).click();
-  await page.getByRole("button", {name:"Add model: smoke-coder", exact:true}).waitFor();
+  await page.getByRole("button",{name:"连接与模型",exact:true}).click();
+  await page.getByRole("button", {name:"获取模型列表", exact:true}).click();
+  await page.getByRole("button", {name:"添加模型 · smoke-coder", exact:true}).waitFor();
   await screenshot("desktop-mixed-provider-settings.png");
   const persistedRouting = await page.evaluate(async () => (await window.localAgent.taskRequest("", "task.catalog.get")).payload);
   assert.equal(persistedRouting.catalog.profiles.find(p=>p.model_id==='api-escalation').max_output_tokens,8192);
@@ -220,13 +252,14 @@ async function checkProductSettings(page, restart, screenshot) {
   assert.equal(persistedRouting.config.budget.api_tokens,10000000);
   checks.push("Actual Settings long-task preset saves large budgets without changing role bindings or sending model requests");
   checks.push("Settings creates local/API connections, four model profiles, distinct role bindings and protected key");
+  await page.getByRole("button",{name:"连接诊断",exact:true}).click();
   const beforeDiagnosis = modelRequests.length;
-  await page.getByRole("button", {name:"Test Vision", exact:true}).click();
-  await page.getByText(/配置 PASS · 连接 NOT RUN/).waitFor();
+  await page.getByRole("button", {name:"测试视觉", exact:true}).click();
+  await page.getByText(/配置 通过 · 连接 未测试/).waitFor();
   assert.equal(modelRequests.length,beforeDiagnosis,"Offline diagnosis must not send model requests");
   await page.getByLabel("Enable Live Test", {exact:true}).check();
-  await page.getByRole("button", {name:"Test Vision", exact:true}).click();
-  await page.getByText(/配置 PASS · 连接 PASS · 文本 PASS · 视觉 FAIL · 工具 PASS/).waitFor();
+  await page.getByRole("button", {name:"测试视觉", exact:true}).click();
+  await page.getByText(/配置 通过 · 连接 通过 · 文本 通过 · 视觉 失败 · 工具 通过/).waitFor();
   assert.equal(modelRequests.length-beforeDiagnosis,3);
   assert((await page.locator('[aria-label="Model connection diagnostics"] pre').innerText()).includes("CAPABILITY_ASSERTION_FAILED"));
   await page.getByLabel("Enable Live Test", {exact:true}).uncheck();
@@ -235,14 +268,17 @@ async function checkProductSettings(page, restart, screenshot) {
   await toggleSettings(page);
   await page.getByRole("button", {name:"模型与连接", exact:true}).click();
   assert.equal(await page.getByLabel("Default api_tokens",{exact:true}).inputValue(),"10000000");
+  await page.getByRole("button",{name:"默认用途",exact:true}).click();
   for (const [role,name] of Object.entries(roleChoices)) {
     await page.getByLabel(role + " profile", {exact:true}).waitFor();
     assert.equal(await page.getByLabel(role + " profile", {exact:true}).inputValue(), profileIds[name]);
   }
-  await page.getByLabel("Model connection", {exact:true}).selectOption({label:"Company API · openai_compatible"});
+  await page.getByRole("button",{name:"连接与模型",exact:true}).click();
+  await page.getByLabel("Model connection", {exact:true}).selectOption({label:"Company API · 兼容 API"});
   protectedCredentialSeen = false;
-  await page.getByRole("button", {name:"Fetch model list (does not verify capabilities)", exact:true}).click();
-  await page.getByRole("button", {name:"Add model: smoke-coder", exact:true}).waitFor();
+  await page.getByRole("button",{name:"连接与模型",exact:true}).click();
+  await page.getByRole("button", {name:"获取模型列表", exact:true}).click();
+  await page.getByRole("button", {name:"添加模型 · smoke-coder", exact:true}).waitFor();
   const keyStorage = await page.evaluate(async () => (await window.localAgent.taskRequest("", "task.credential.status")).payload.mode);
   if (keyStorage === "os_protected") {
     assert(protectedCredentialSeen, "Restart lost the protected per-connection key");
@@ -308,6 +344,51 @@ async function main() {
     await page.locator(".composer textarea").waitFor({state: "visible"});
     await page.waitForFunction(() => !document.querySelector(".composer textarea").disabled);
     checks.push("Renderer connects to isolated Python Agent and opens project");
+    if(productUi){
+      assert.equal(await page.locator(".welcome-status-grid,.welcome-card .settings-update-card").count(),0);
+      assert.equal(await page.locator(".composer").getByText("电脑操作",{exact:true}).count(),0);
+      const button=name=>page.getByRole("button",{name,exact:true});
+      await button("终端").click();
+      const ready=()=>page.waitForFunction(()=>document.querySelector(".terminal-session:not([hidden]) .xterm-rows")?.textContent.trim());
+      await ready();
+      const checkTerminal=async file=>{
+        const marker=path.join(project,file);
+        await page.keyboard.type(process.platform==="win32"?"Set-Content -LiteralPath "+file+" -Value $PID":"echo $$ > "+file);
+        await page.keyboard.press("Enter");
+        await expectFile(marker);
+        const pid=Number(fs.readFileSync(marker,"utf8").trim());
+        assert(pid>0);
+        process.kill(pid,0);
+        fs.unlinkSync(marker);
+        return pid;
+      };
+      async function expectFile(filename){
+        for(let i=0;i<100;i++){
+          if(fs.existsSync(filename)&&fs.statSync(filename).size)return;
+          await new Promise(done=>setTimeout(done,100));
+        }
+        assert.fail("Terminal did not write the project marker");
+      }
+      const first=await checkTerminal("terminal-one.txt");
+      await button("新建终端").click();
+      await ready();
+      const second=await checkTerminal("terminal-two.txt");
+      assert.notEqual(first,second);
+      await button("终端 1").click();
+      await button("隐藏终端").click();
+      await button("终端").click();
+      assert.equal(await checkTerminal("terminal-restored.txt"),first);
+      await button("关闭终端 1").click();
+      await button("关闭终端 2").click();
+      for(const pid of [first,second]){
+        for(let i=0;i<100;i++){
+          try{process.kill(pid,0);}catch(error){if(error.code==="ESRCH")break;throw error;}
+          await new Promise(done=>setTimeout(done,100));
+        }
+        assert.throws(()=>process.kill(pid,0),{code:"ESRCH"});
+      }
+      checks.push("Interactive terminals in project: distinct shells, hidden tab persisted, both shell processes exited");
+    }
     let draftSession = await page.evaluate(() => window.localAgent.getProject());
     assert.equal(draftSession.payload.threads.length, 0);
     assert.equal(draftSession.payload.active_thread, null);
@@ -325,7 +406,7 @@ async function main() {
 
     assert.equal(await page.locator(".composer textarea").evaluate(e => getComputedStyle(e).fontSize), "16px");
     assert.equal(await page.locator(".project-tree-name").first().evaluate(e => getComputedStyle(e).fontSize), "14px");
-    assert.equal(await page.getByRole("button",{name:"Settings",exact:true}).evaluate(e => getComputedStyle(e).fontSize), "14px");
+    assert.equal(await page.getByRole("button",{name:"设置",exact:true}).evaluate(e => getComputedStyle(e).fontSize), "14px");
     checks.push("Readable shared typography: 16px composer, 14px sidebar and controls");
     assert.equal(await page.locator(".sidebar-actions").count(), 0);
     assert.equal(await page.locator(".sidebar-footer .status-dot").count(), 0);
@@ -334,15 +415,15 @@ async function main() {
     assert.equal(await page.locator(".workspace").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(24, 24, 24)");
     assert.equal(await page.locator(".sidebar").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(25, 28, 29)");
     if (process.platform === "win32") assert.equal(await application.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].isMenuBarVisible()), false);
-    await page.locator(".projects-heading").getByRole("button",{name:"Add project",exact:true}).click();
-    await page.getByRole("menuitem",{name:"Add existing folder",exact:true}).waitFor();
+    await page.locator(".projects-heading").getByRole("button",{name:"添加工程",exact:true}).click();
+    await page.getByRole("menuitem",{name:"打开已有目录",exact:true}).waitFor();
     await screenshot("desktop-project-menu.png");
     await page.keyboard.press("ArrowDown");
-    assert.equal(await page.evaluate(() => document.activeElement.textContent), "Create new project");
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), "新建工程");
     await page.keyboard.press("Escape");
     assert.equal(await page.getByRole("menu").count(), 0);
-    assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Add project");
-    await page.locator(".projects-heading").getByRole("button",{name:"Add project",exact:true}).click();
+    assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "添加工程");
+    await page.locator(".projects-heading").getByRole("button",{name:"添加工程",exact:true}).click();
     await page.locator(".composer textarea").click();
     assert.equal(await page.getByRole("menu").count(), 0);
     checks.push("Unified dark palette, single 44px native header, project menu keyboard/outside dismissal, no connection/provider badges");
@@ -353,7 +434,7 @@ async function main() {
     assert.equal(await page.locator(".topbar .chat-header-actions, .topbar .chat-header-title").count(), 0);
     assert.equal(await page.locator(".workspace > .chat-header").count(), 1);
     assert(await page.locator(".chat-header").evaluate(e => Math.abs(e.getBoundingClientRect().top - document.querySelector(".topbar").getBoundingClientRect().bottom) <= 1));
-    assert.equal(await page.locator(".chat-header-actions").getByRole("button",{name:"Open",exact:true}).count(), 1);
+    assert.equal(await page.locator(".chat-header-actions").getByRole("button",{name:"打开",exact:true}).count(), 1);
     const beforeNavigation = modelRequests.length;
     await page.getByRole("button",{name:"项目操作：calculator-project",exact:true}).click();
     await page.getByRole("menuitem",{name:"新建会话",exact:true}).click();
@@ -391,13 +472,13 @@ async function main() {
     await appMenus.getByRole("menuitem",{name:"视图",exact:true}).click();
     await page.getByRole("menuitem",{name:"浅色模式",exact:true}).click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
-    assert.equal(await page.locator(".topbar").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(236, 246, 249)");
-    assert.equal(await page.locator(".sidebar").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(248, 252, 253)");
+    assert.equal(await page.locator(".topbar").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(249, 249, 249)");
+    assert.equal(await page.locator(".sidebar").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(249, 249, 249)");
     assert.equal(await page.locator(".composer").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(255, 255, 255)");
-    assert.equal(await page.locator(".composer textarea").evaluate(e => getComputedStyle(e).color), "rgb(26, 28, 30)");
+    assert.equal(await page.locator(".composer textarea").evaluate(e => getComputedStyle(e).color), "rgb(23, 23, 23)");
     await page.locator(".thread-item").first().hover();
-    await page.waitForFunction(() => getComputedStyle(document.querySelector(".thread-item")).backgroundColor === "rgb(235, 240, 241)");
-    assert.equal(await page.locator(".welcome-card h1, .message.agent h3").first().evaluate(e => getComputedStyle(e).color), "rgb(26, 28, 30)");
+    await page.waitForFunction(() => getComputedStyle(document.querySelector(".thread-item")).backgroundColor === "rgb(238, 238, 238)");
+    assert.equal(await page.locator(".welcome-card h1, .message.agent h3").first().evaluate(e => getComputedStyle(e).color), "rgb(23, 23, 23)");
     assert(await page.locator(".composer").evaluate(e => e.getBoundingClientRect().bottom <= innerHeight), "Composer must fit the frame after moving the title bar");
     await screenshot("desktop-reference-light.png");
     await appMenus.getByRole("menuitem",{name:"视图",exact:true}).click();
@@ -406,7 +487,7 @@ async function main() {
     await page.locator(".thread-item").first().hover();
     await page.waitForFunction(() => getComputedStyle(document.querySelector(".thread-item")).backgroundColor === "rgb(44, 46, 46)");
     await screenshot("desktop-reference-dark.png");
-    checks.push("Reference-derived cool chrome/near-white sidebar, #181818 dark canvas, one File/Edit/View/Help row, native Select All restores editor focus");
+    checks.push("Reference-derived neutral chrome/near-white sidebar, #181818 dark canvas, one File/Edit/View/Help row, native Select All restores editor focus");
     await toggleSettings(page);
     await page.getByRole("button",{name:"常规",exact:true}).click();
     await screenshot("desktop-settings-reference-dark.png");
@@ -415,13 +496,28 @@ async function main() {
     await page.getByRole("menuitem",{name:"浅色模式",exact:true}).click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
     await screenshot("desktop-settings-reference-light.png");
-    assert.equal(await page.locator(".settings-content").evaluate(e => getComputedStyle(e).color), "rgb(26, 28, 30)");
-    assert.equal(await page.locator(".settings-nav").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(248, 252, 253)");
-    await page.getByRole('button',{name:'关于',exact:true}).click();
-    await page.getByRole('button',{name:'下载更新',exact:true}).waitFor();
-    assert.equal(await page.getByRole('button',{name:'打开安装包',exact:true}).isDisabled(),true);
-    assert.equal(await page.locator(".settings-update-card").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(255, 255, 255)");
+    assert.equal(await page.locator(".settings-content").evaluate(e => getComputedStyle(e).color), "rgb(23, 23, 23)");
+    assert.equal(await page.locator(".settings-nav").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(249, 249, 249)");
+    await page.getByRole('button',{name:'智能体',exact:true}).click();
     assert.equal(await page.locator(".settings-footer").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(255, 255, 255)");
+    await page.getByRole('button',{name:'关于',exact:true}).click();
+    await page.locator(".about-update-status strong").filter({hasText:"尚未检查"}).waitFor();
+    await page.getByRole("button",{name:"检查更新",exact:true}).waitFor();
+    const updateState=state=>application.evaluate(({BrowserWindow},state)=>{
+      BrowserWindow.getAllWindows()[0].webContents.send("update:state",{state,version:"99.0.0",current_version:"2.6.0"});
+    },state);
+    await updateState("AVAILABLE");
+    await page.getByRole('button',{name:'下载更新',exact:true}).waitFor();
+    const installer=page.getByRole("button",{name:"打开安装包",exact:true});
+    assert.equal(await installer.count(),0);
+    await updateState("VERIFYING");
+    await page.getByText("正在校验 SHA256",{exact:true}).waitFor();
+    assert.equal(await installer.count(),0);
+    await updateState("READY_TO_INSTALL");
+    await installer.waitFor();
+    assert.equal(await installer.isEnabled(),true);
+    assert.equal(await page.locator(".about-update").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(255, 255, 255)");
+    await page.getByRole("button",{name:"常规",exact:true}).click();
     assert.equal(await page.locator(".settings-secondary").first().evaluate(e => getComputedStyle(e).backgroundColor), "rgb(255, 255, 255)");
     await toggleSettings(page);
     await appMenus.getByRole("menuitem",{name:"视图",exact:true}).click();
@@ -435,8 +531,8 @@ async function main() {
       return true;
     });
     try {
-      await page.getByRole("button",{name:"Open",exact:true}).click();
-      await page.getByRole("menuitem",{name:process.platform === "win32" ? "Open in File Explorer" : "Open in file manager",exact:true}).click();
+      await page.getByRole("button",{name:"打开",exact:true}).click();
+      await page.getByRole("menuitem",{name:process.platform === "win32" ? "在文件资源管理器中打开" : "在文件管理器中打开",exact:true}).click();
       await page.waitForFunction(() => !document.querySelector('[role="menu"]'));
       const opened = await application.evaluate(() => globalThis.smokeOpenWait);
       assert.equal(fs.realpathSync.native(opened), fs.realpathSync.native(project));
@@ -467,22 +563,22 @@ async function main() {
       await application.evaluate(({BrowserWindow},{bounds,min})=>{const w=BrowserWindow.getAllWindows()[0];w.setAlwaysOnTop(false);w.setBounds(bounds);w.setMinimumSize(...min);},beforeCaptureBounds);
       checks.push("Real Electron HWND/UIA screenshot through product Windows capture with valid dimensions, privacy masking and method diagnostics");
     }
-    await page.locator(".projects-heading").getByRole("button", {name:"Add project",exact:true}).click();
-    await page.getByRole("menuitem", {name:"Create new project",exact:true}).click();
-    let projectDialog = page.getByRole("dialog",{name:"New project",exact:true});
+    await page.locator(".projects-heading").getByRole("button", {name:"添加工程",exact:true}).click();
+    await page.getByRole("menuitem", {name:"新建工程",exact:true}).click();
+    let projectDialog = page.getByRole("dialog",{name:"新建工程",exact:true});
     await projectDialog.waitFor();
     await page.getByLabel("Project name",{exact:true}).fill("do-not-create");
     await page.getByLabel("Project name",{exact:true}).press("Escape");
     await projectDialog.waitFor({state:"hidden"});
     assert(!fs.existsSync(path.join(data,"do-not-create")));
-    await page.locator(".projects-heading").getByRole("button", {name:"Add project",exact:true}).click();
-    await page.getByRole("menuitem", {name:"Create new project",exact:true}).click();
-    projectDialog = page.getByRole("dialog",{name:"New project",exact:true});
+    await page.locator(".projects-heading").getByRole("button", {name:"添加工程",exact:true}).click();
+    await page.getByRole("menuitem", {name:"新建工程",exact:true}).click();
+    projectDialog = page.getByRole("dialog",{name:"新建工程",exact:true});
     await page.getByLabel("Project name",{exact:true}).fill("calculator-project");
-    await projectDialog.getByRole("button",{name:"Choose…",exact:true}).click();
+    await projectDialog.getByRole("button",{name:"选择…",exact:true}).click();
     await page.getByLabel("Project location",{exact:true}).waitFor();
     await page.waitForFunction(parent => document.querySelector('[aria-label="Project location"]').value === parent, data);
-    await projectDialog.getByRole("button",{name:"Create project",exact:true}).click();
+    await projectDialog.getByRole("button",{name:"创建工程",exact:true}).click();
     await projectDialog.getByRole("alert").waitFor();
     assert((await projectDialog.getByRole("alert").innerText()).includes("already exists"));
     assert(fs.readFileSync(path.join(project,"calculator.py"),"utf8").includes("a - b"));
@@ -492,7 +588,7 @@ async function main() {
     assert(Math.abs(projectBounds.x + projectBounds.width/2 - viewport.width/2) < 3);
     assert(Math.abs(projectBounds.y + projectBounds.height/2 - viewport.height/2) < 3);
     await screenshot("desktop-v041-new-project.png");
-    await projectDialog.getByRole("button",{name:"Create project",exact:true}).click();
+    await projectDialog.getByRole("button",{name:"创建工程",exact:true}).click();
     await projectDialog.waitFor({state:"hidden"});
     await page.locator(".project-tree-name").filter({hasText:"ui-created-project"}).waitFor();
     await page.waitForFunction(() => document.querySelector(".project-tree-name")?.textContent === "ui-created-project");
@@ -500,8 +596,8 @@ async function main() {
     assert(fs.existsSync(path.join(data,"ui-created-project",".git")));
     const newSession = await page.evaluate(() => window.localAgent.getProject());
     assert.equal(fs.realpathSync.native(newSession.payload.project.path), fs.realpathSync.native(path.join(data,"ui-created-project")));
-    await page.locator(".projects-heading").getByRole("button", {name:"Add project",exact:true}).click();
-    await page.getByRole("menuitem", {name:"Add existing folder",exact:true}).click();
+    await page.locator(".projects-heading").getByRole("button", {name:"添加工程",exact:true}).click();
+    await page.getByRole("menuitem", {name:"打开已有目录",exact:true}).click();
     checks.push("Centered New project dialog: cancellation, location picker, collision protection, Git init and registry open");
     if (productUi) {
       ({page} = await checkProductSettings(page, restart, screenshot));
@@ -548,7 +644,7 @@ async function main() {
     },localChatProfile);
     await application.close();page=await launch();
     await page.waitForFunction(value => document.querySelector('.model-select')?.value === value,localChatProfile);
-    assert((await page.getByLabel("Chat model",{exact:true}).locator("option:checked").innerText()).includes("unavailable"));
+    assert((await page.getByLabel("Chat model",{exact:true}).locator("option:checked").innerText()).includes("不可用"));
     assert(await page.locator(".send-button").isDisabled());
     await page.getByLabel("Chat model",{exact:true}).selectOption({label:"smoke-coder"});
     await page.waitForFunction(() => !document.querySelector('.composer textarea').disabled);
@@ -590,6 +686,7 @@ async function main() {
     page = settingsResult.page;
     const {profileIds} = settingsResult;
     const initialChatProfile=await page.getByLabel("Chat model",{exact:true}).inputValue();
+    await page.getByRole("button",{name:"搜索模型",exact:true}).click();
     await page.getByLabel("Search chat models",{exact:true}).fill("api-escalation");
     await page.getByLabel("Chat model",{exact:true}).selectOption("profile:"+profileIds["api-escalation"]);
     const priorProfileCalls=modelRequests.length;
@@ -617,11 +714,11 @@ async function main() {
     await page.getByLabel("任务策略", {exact:true}).selectOption("local-first");
     await page.getByLabel("Autonomous task goal").fill("Fix calculator in an isolated task worktree");
     await page.getByRole("button", {name:"启动自主任务", exact:true}).click();
-    await page.getByRole("button", {name:"Allow once", exact:true}).click();
+    await page.getByRole("button", {name:"允许一次", exact:true}).click();
     await page.locator('[data-task-status="awaiting_approval"]').waitFor({timeout:60000});
     const timeline=page.locator('summary').filter({hasText:/^Task timeline/}).first();
     await timeline.click();
-    await page.getByText('Independent verification #1: PASS',{exact:false}).waitFor();
+    await page.getByText('独立验证 #1: PASS',{exact:false}).waitFor();
     assert.equal(await page.locator('.composer textarea').isEnabled(),true);
     checks.push("Task timeline shows persisted independent verification and state transitions while Composer remains usable");
     await page.locator(".send-button").waitFor();
@@ -641,7 +738,7 @@ async function main() {
     blockPlanning = true;
     await page.getByLabel("Autonomous task goal").fill("Cancel a blocked Planning request");
     await page.getByRole("button",{name:"启动自主任务",exact:true}).click();
-    await page.getByRole("button",{name:"Allow once",exact:true}).click();
+    await page.getByRole("button",{name:"允许一次",exact:true}).click();
     await page.waitForFunction(() => !!document.querySelector('.task-live-controls'));
     const cancel = page.getByRole("button",{name:"取消当前任务",exact:true});
     await cancel.waitFor();
@@ -680,7 +777,7 @@ async function main() {
       for (const role of ["planner","executor","reviewer"]) await page.getByLabel(role + " profile",{exact:true}).selectOption(profileIds["api-reviewer"]);
       await page.getByLabel("Default api_calls",{exact:true}).fill(String(calls));
       await page.getByLabel("Default api_tokens",{exact:true}).fill("30000");
-      await page.getByRole("button",{name:"Save model configuration",exact:true}).click();
+      await page.getByRole("button",{name:"保存模型配置",exact:true}).click();
       await page.getByText(/^模型配置已保存，(?:API连接验证完成；运行任务快照不变。|运行任务快照不变；未自动探测本地服务。)$/).waitFor();
       await toggleSettings(page);
     };
@@ -689,7 +786,7 @@ async function main() {
     const requestsBeforeBlock = modelRequests.length;
     await page.getByLabel("Autonomous task goal").fill("Show exact zero-budget preflight rejection");
     await page.getByRole("button",{name:"启动自主任务",exact:true}).click();
-    await page.getByRole("button",{name:"Allow once",exact:true}).click();
+    await page.getByRole("button",{name:"允许一次",exact:true}).click();
     const budgetDetail = page.getByLabel("Budget rejection details",{exact:true});
     await budgetDetail.waitFor();
     assert((await budgetDetail.innerText()).includes("task / api_calls"));
@@ -702,7 +799,7 @@ async function main() {
     });
     await page.getByLabel("Autonomous task goal").fill("Use fresh Settings for API Planner and fix calculator");
     await page.getByRole("button",{name:"启动自主任务",exact:true}).click();
-    await page.getByRole("button",{name:"Allow once",exact:true}).click();
+    await page.getByRole("button",{name:"允许一次",exact:true}).click();
     await page.locator('[data-task-status="awaiting_approval"]').waitFor({timeout:60000});
     const latestBudgetTask = await page.evaluate(async () => {
       const session = await window.localAgent.getProject();
@@ -737,7 +834,7 @@ async function main() {
     const m1Start = modelRequests.length;
     await page.getByLabel("Autonomous task goal").fill("M1 Single Agent: inspect calculator, run failing tests, fix, retest and inspect diff");
     await page.getByRole("button",{name:"启动自主任务",exact:true}).click();
-    await page.getByRole("button",{name:"Allow once",exact:true}).click();
+    await page.getByRole("button",{name:"允许一次",exact:true}).click();
     let m1Task;
     const m1Deadline = Date.now() + 60000;
     while (Date.now() < m1Deadline) {
@@ -795,8 +892,8 @@ async function main() {
     assert(retainedMemory.changed_paths.includes("calculator.py"));
     assert.equal(retainedMemory.last_command.exit_code,0);
     const beforeInspectingMemory = modelRequests.length;
-    await page.getByRole("button", {name:"More",exact:true}).click();
-    await page.getByRole("menuitem", {name:"Plan",exact:true}).click();
+    await page.getByRole("button", {name:"更多",exact:true}).click();
+    await page.getByRole("menuitem", {name:"任务计划",exact:true}).click();
     const memorySection = page.locator('.context-section').filter({has:page.getByRole("heading",{name:m1Task.goal,exact:true})});
     const memoryDetail = memorySection.locator('details.agent-context-evidence');
     await memoryDetail.waitFor();
@@ -809,8 +906,8 @@ async function main() {
     assert.equal(await page.locator('.composer textarea').isEnabled(),true);
     await page.locator('.composer textarea').fill('');
     assert.equal(modelRequests.length,beforeInspectingMemory);
-    await page.getByRole("button", {name:"More",exact:true}).click();
-    await page.getByRole("menuitem", {name:"Plan",exact:true}).click();
+    await page.getByRole("button", {name:"更多",exact:true}).click();
+    await page.getByRole("menuitem", {name:"任务计划",exact:true}).click();
     checks.push("Actual Plan UI exposes collapsed durable tool facts and historical test results without covering composer or requesting models");
 
     // Zero-budget snapshots above remain unchanged. The following UI tests
@@ -819,9 +916,9 @@ async function main() {
       const {config}=(await window.localAgent.taskRequest('','task.settings.get')).payload;
       await window.localAgent.taskRequest('','task.settings.update',{config:{...config,budget:{...config.budget,api_calls:100,api_tokens:2000000,global_api_calls:1000,global_api_tokens:20000000}}});
     });
-    for (const panel of ["Task", "Context", "Git", "Plan", "Diagnostics"]) {
-      if (["Plan", "Diagnostics"].includes(panel)) {
-        await page.getByRole("button", {name:"More",exact:true}).click();
+    for (const panel of ["Task", "Context", "Git", "任务计划", "运行诊断"]) {
+      if (["任务计划", "运行诊断"].includes(panel)) {
+        await page.getByRole("button", {name:"更多",exact:true}).click();
         await page.getByRole("menuitem", {name:panel,exact:true}).click();
       } else await page.getByRole("button", {name: panel, exact: true}).click();
       const composer = await page.locator(".composer").boundingBox();
@@ -834,19 +931,19 @@ async function main() {
       await page.locator(".send-button").waitFor({state: "visible"});
       checks.push(`Send works with ${panel} open and composer remains unobstructed`);
     }
-    await page.getByRole("button", {name:"More",exact:true}).click();
+    await page.getByRole("button", {name:"更多",exact:true}).click();
     await page.locator('.conversation').dispatchEvent('scroll');
-    await page.getByRole('menu',{name:'More',exact:true}).waitFor({state:'visible'});
+    await page.getByRole('menu',{name:'更多',exact:true}).waitFor({state:'visible'});
     await page.evaluate(()=>document.dispatchEvent(new Event('scroll')));
-    await page.getByRole('menu',{name:'More',exact:true}).waitFor({state:'hidden'});
-    await page.getByRole("button", {name:"More",exact:true}).click();
-    await page.getByRole("menuitem", {name:"Diagnostics",exact:true}).click();
+    await page.getByRole('menu',{name:'更多',exact:true}).waitFor({state:'hidden'});
+    await page.getByRole("button", {name:"更多",exact:true}).click();
+    await page.getByRole("menuitem", {name:"运行诊断",exact:true}).click();
     checks.push('Streaming conversation scroll preserves the real action menu; document scroll still dismisses it and Diagnostics remains clickable');
     assert(await page.locator(".message.agent h3").count() > 0);
     assert(await page.locator(".message.agent table").count() > 0);
     const codeBlock = page.locator(".message.agent .code-block").filter({hasText:"print('local agent')"}).first();
-    await codeBlock.getByRole("button", {name:"Copy code", exact:true}).click();
-    await codeBlock.getByRole("button", {name:"Copied", exact:true}).waitFor();
+    await codeBlock.getByRole("button", {name:"复制代码", exact:true}).click();
+    await codeBlock.getByRole("button", {name:"已复制", exact:true}).waitFor();
     let copied = "";
     for (let retry = 0; retry < 10; retry++) {
       copied = await application.evaluate(({clipboard}) => clipboard.readText());
@@ -900,8 +997,8 @@ async function main() {
     await page.locator(".message.agent h3").waitFor();
     await page.locator(".send-button").waitFor({state: "visible"});
     await page.locator(".thread-item.active").click({button: "right"});
-    await page.getByRole("menuitem",{name:"Rename",exact:true}).click();
-    const renameDialog = page.getByRole("dialog",{name:"Rename thread",exact:true});
+    await page.getByRole("menuitem",{name:"重命名",exact:true}).click();
+    const renameDialog = page.getByRole("dialog",{name:"重命名会话",exact:true});
     await renameDialog.waitFor();
     const renameBounds = await renameDialog.boundingBox();
     const renameViewport = await page.evaluate(() => ({width:innerWidth,height:innerHeight}));
@@ -913,19 +1010,19 @@ async function main() {
     await page.locator("#thread-rename-input").press("Enter");
     await page.getByRole("button", {name: "验收会话", exact: true}).waitFor();
     await page.locator(".thread-row").filter({has:page.locator(".thread-item.active")}).getByRole("button",{name:"More actions for 验收会话",exact:true}).click();
-    await page.getByRole("menuitem",{name:"Rename",exact:true}).click();
+    await page.getByRole("menuitem",{name:"重命名",exact:true}).click();
     await page.locator("#thread-rename-input").fill("Cancel this rename");
     await page.locator("#thread-rename-input").press("Escape");
-    await page.getByRole("dialog",{name:"Rename thread",exact:true}).waitFor({state:"hidden"});
+    await page.getByRole("dialog",{name:"重命名会话",exact:true}).waitFor({state:"hidden"});
     await page.getByRole("button", {name: "验收会话", exact: true}).waitFor();
     checks.push("New thread sends; context/ellipsis menu opens centered rename, Enter saves and Escape cancels");
 
     await screenshot("desktop-dark.png");
-    await page.getByRole("button", {name:"More",exact:true}).click();
-    await page.getByRole("menuitem", {name:"Toggle color theme",exact:true}).click();
+    await page.getByRole("button", {name:"更多",exact:true}).click();
+    await page.getByRole("menuitem", {name:"切换明暗主题",exact:true}).click();
     await screenshot("desktop-light.png");
     assert.equal(await page.locator(".workspace").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(255, 255, 255)");
-    assert.equal(await page.locator(".sidebar").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(248, 252, 253)");
+    assert.equal(await page.locator(".sidebar").evaluate(e => getComputedStyle(e).backgroundColor), "rgb(249, 249, 249)");
     checks.push("Light palette and native header follow the same theme");
     for (const width of [1180, 900]) {
       await application.evaluate(({BrowserWindow}, width) => BrowserWindow.getAllWindows()[0].setSize(width, 780), width);
@@ -1008,7 +1105,7 @@ async function main() {
       return window.localAgent.taskRequest(thread,"task.start",{goal:"Persist a paused task for conversation deletion regression",config});
     },{thread:newId,profile:profileIds["api-reviewer"]});
     const pausedDeleteTaskId = pauseReply.payload.task.id;
-    await page.getByRole("button",{name:"Allow once",exact:true}).click();
+    await page.getByRole("button",{name:"允许一次",exact:true}).click();
     let pausedDeleteTask;
     for (let attempt=0;attempt<100;attempt++) {
       pausedDeleteTask = (await page.evaluate(thread => window.localAgent.taskRequest(thread,"task.list"),newId)).payload.tasks.find(t=>t.id===pausedDeleteTaskId);
@@ -1024,13 +1121,13 @@ async function main() {
     await page.waitForFunction(() => document.querySelector(".project-tree-name")?.textContent === "ui-created-project");
     assert.equal(await page.locator(".thread-item.active").count(), 1);
     await page.locator(".thread-item.active").click({button:"right"});
-    await page.getByRole("menuitem",{name:"Delete",exact:true}).click();
-    const deleteDialog = page.getByRole("dialog",{name:"Delete conversation?",exact:true});
-    await deleteDialog.getByRole("button",{name:"Cancel",exact:true}).click();
+    await page.getByRole("menuitem",{name:"删除",exact:true}).click();
+    const deleteDialog = page.getByRole("dialog",{name:"删除会话？",exact:true});
+    await deleteDialog.getByRole("button",{name:"取消",exact:true}).click();
     assert.equal((await page.evaluate(() => window.localAgent.getProject())).payload.active_thread.id, newId);
     await page.locator(".thread-item.active").click({button:"right"});
-    await page.getByRole("menuitem",{name:"Delete",exact:true}).click();
-    await deleteDialog.getByRole("button",{name:"Delete conversation",exact:true}).click();
+    await page.getByRole("menuitem",{name:"删除",exact:true}).click();
+    await deleteDialog.getByRole("button",{name:"删除会话",exact:true}).click();
     await deleteDialog.waitFor({state:"hidden"});
     assert.equal((await page.evaluate(() => window.localAgent.getProject())).payload.threads.length, 0);
     const cancelledDeleteStatus = execFileSync("uv",["run","--no-project","python","-c",
@@ -1122,8 +1219,8 @@ async function main() {
     await application.close(); page=await launch();
     assert.equal(await page.getByRole("button",{name:"项目操作：calculator-project",exact:true}).count(),0);
     await application.evaluate(({dialog},folder)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[folder]});},project);
-    await page.locator(".projects-heading").getByRole("button",{name:"Add project",exact:true}).click();
-    await page.getByRole("menuitem",{name:"Add existing folder",exact:true}).click();
+    await page.locator(".projects-heading").getByRole("button",{name:"添加工程",exact:true}).click();
+    await page.getByRole("menuitem",{name:"打开已有目录",exact:true}).click();
     await page.waitForFunction(()=>document.querySelector(".project-tree-header.active")?.textContent.includes("calculator-project"));
     const reopened = (await page.evaluate(()=>window.localAgent.getProject())).payload;
     assert.equal(reopened.project.id,calculatorBefore.id);
@@ -1161,7 +1258,7 @@ async function main() {
       const thread=(await window.localAgent.createThread('profile:'+id)).payload.thread;
       return window.localAgent.taskRequest(thread.id,'task.start',{goal:'Conversation acceptance: fix calculator and independently test',entrypoint:'conversation',config_overrides:{strategy:'single-agent',roles:{executor:{model_profile_id:id}}}});
     },profileIds['api-reviewer']);
-    await page.getByRole('button',{name:'Allow once',exact:true}).click();
+    await page.getByRole('button',{name:'允许一次',exact:true}).click();
     const waitConversation=async(minCalls=0)=>{
       const deadline=Date.now()+60000;
       while(Date.now()<deadline) {
@@ -1213,7 +1310,7 @@ async function main() {
           const run=(await page.evaluate(t=>window.localAgent.taskRequest(t,'task.runtime.list'),session.active_thread.id)).payload.runtimes[0];
           if(run && run.id!==previous && ['completed','paused','failed'].includes(run.phase))return {...run,thread_id:session.active_thread.id};
         }
-        const approval=page.getByRole('button',{name:'Allow once',exact:true});
+        const approval=page.getByRole('button',{name:'允许一次',exact:true});
         if(await approval.count())await approval.click();
         await new Promise(resolve=>setTimeout(resolve,100));
       }

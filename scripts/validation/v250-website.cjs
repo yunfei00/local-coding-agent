@@ -172,7 +172,7 @@ async function verifyWorkflow(page,credential,liveProfile,env){
     zone:"UTC",rule:{type:"once",at:Date.now()+(tray?90000:86400000)},enabled:true,timeout:unbounded?0:live?420:85,retries:0,missed:"skip",options:{report_dir:"reports",
       workflow:{skill,scope:"project",credential_id:credential.id,parameters:inputs,policy:{mode:live&&!liveFallback?"fixed":"priority",profiles,requests:live?(liveFallback?3:2):4,tokens:50000,seconds:live?360:60,
         allowOnline:false,allowCharges:false}}}};
-  await page.getByRole("button",{name:"Close",exact:true}).click();
+  await page.getByRole("button",{name:"关闭",exact:true}).click();
   await page.getByRole("button",{name:"任务中心",exact:true}).click();
   const center=page.getByRole("dialog",{name:"任务中心"});
   await center.getByRole("button",{name:"添加 Skill 任务",exact:true}).click();
@@ -366,7 +366,7 @@ async function verifyLiveSkillDraft(page,profile,env){
   fs.mkdirSync(project);
   fs.writeFileSync(path.join(project,"receipt.txt"),"VALID_FIXTURE_RECEIPT\n");
   await app.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},project);
-  await page.getByRole("button",{name:"Close",exact:true}).click();
+  await page.getByRole("button",{name:"关闭",exact:true}).click();
   assert.equal((await page.evaluate(()=>window.localAgent.openProject())).canceled,false);
   await page.getByLabel("Chat model",{exact:true}).selectOption("profile:"+profile);
   await page.locator(".composer textarea").fill("请把下面的流程保存为 Skill 草稿。步骤是读取当前工程 receipt.txt，检查文件是否包含 VALID_FIXTURE_RECEIPT 并报告结果。使用技能名称 receipt-review，保持简短。");
@@ -396,7 +396,7 @@ async function verifyLiveSkillDraft(page,profile,env){
     await editor.getByLabel("显示名称",{exact:true}).fill("审阅标记");
     await editor.getByLabel("默认值",{exact:true}).fill("NATIVE_PARAMETER_VERIFIED");
   }
-  await editor.getByRole("button",{name:"保存技能",exact:true}).click();
+  await page.getByRole("dialog",{name:"创建技能",exact:true}).getByRole("button",{name:"保存技能",exact:true}).click();
   await editor.waitFor({state:"hidden"});
   const skill=await page.evaluate(name=>window.localAgent.readSkill(name,"global"),name);
   assert.equal(skill.enabled,false);
@@ -505,14 +505,15 @@ async function run(){
     LCA_PROVIDER:"ollama",LCA_OLLAMA_URL:"http://127.0.0.1:1",LCA_TEST_LOOPBACK_SITE:"1"});
   const liveProfile=live||skillOnly?seedLiveProfile(env):skillMock?await seedMockSkill(env):undefined;
   const page=await launch(env);
-  await page.getByRole("button",{name:"Settings",exact:true}).click();
+  await page.getByRole("button",{name:"设置",exact:true}).click();
   if(skillOnly||skillMock){await verifyLiveSkillDraft(page,liveProfile,env);report.status="PASS";return;}
   await page.getByRole("button",{name:"凭据管理",exact:true}).click().catch(async error=>{
     report.settingsPanel=await page.locator(".settings-panel").innerText({timeout:1000}).catch(()=>"panel not mounted");
     throw error;
   });
+  await page.getByRole("button",{name:"添加凭据",exact:true}).click();
   await page.getByLabel("凭据名称",{exact:true}).fill("发布站点验收");
-  await page.getByLabel("站点 Origin",{exact:true}).fill(site.origin);
+  await page.getByLabel("站点地址",{exact:true}).fill(site.origin);
   await page.getByLabel("网站用户名",{exact:true}).fill(site.username);
   await page.getByLabel("网站密码",{exact:true}).fill(site.password);
   if(sessionReuse)await page.getByLabel("复用受保护登录会话",{exact:true}).check();

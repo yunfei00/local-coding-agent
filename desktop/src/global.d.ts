@@ -13,6 +13,9 @@ declare global {
 
   interface Window {
     localAgent: {
+      openTerminal:(id:string,project:string,cols:number,rows:number)=>Promise<void>;
+      terminalControl:(id:string,op:"close"|"resize"|"input"|"ack",value?:number|string,rows?:number)=>Promise<void>;
+      onTerminalOutput:(callback:(id:string,data:string,exit?:number)=>void)=>()=>void;
       computerAvailable:boolean;
       computerJobsAvailable:boolean;
       computerStart:(model:string,task:string)=>Promise<string>;

@@ -6,6 +6,8 @@ import "./styles.css";
 import "./workspace.css";
 import "./typography.css";
 import "./shell.css";
+import "./components/Management.css";
+import "./studio.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

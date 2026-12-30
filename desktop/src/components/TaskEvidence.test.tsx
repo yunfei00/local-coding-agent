@@ -9,6 +9,6 @@ it('retains failed rounds and local artifacts when a later verification passes',
     verification_history:[{at:2,attempt:1,passed:false,results:[result]},{at:3,attempt:2,passed:true,results:[]}]} as TaskSnapshot;
   const html=renderToStaticMarkup(<TaskEvidence task={task} />);
   expect(html).toContain('#1: FAIL');expect(html).toContain('#2: PASS');
-  expect(html).toContain('1 repairs');expect(html).toContain('Screenshot artifacts · 1');
-  expect(html).toContain('View local screenshot');expect(html).not.toContain('data:image');
+  expect(html).toContain('1 次修复');expect(html).toContain('截图产物 · 1');
+  expect(html).toContain('查看本地截图');expect(html).not.toContain('data:image');
 });

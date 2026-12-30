@@ -33,7 +33,7 @@ export function ConversationTask({task,onAction,onDetails}:{task:TaskSnapshot;on
     <p>API {task.usage.api_calls} · Token {task.usage.reserved_tokens} · 工作区 {task.workspace || '等待授权'}</p>
     <TaskEvidence task={task}/>
     <details><summary>计划与验证</summary><ol>{task.plan.steps.map(step=><li key={step.id}>{step.description} — {step.state}</li>)}</ol>
-      {task.verification.map((v,i)=><p key={i}>{v.ok?'通过':'失败'} · {v.command} · exit {v.exit_code ?? '未知'} · {v.summary}</p>)}</details>
+      {task.verification.map((v,i)=><p key={i}>{v.ok?'通过':'失败'} · {v.command} · 退出码 {v.exit_code ?? '未知'} · {v.summary}</p>)}</details>
     {task.report.review ? <details><summary>交付报告与变更</summary><p>{task.report.review}</p><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{task.report.diff}</pre></details>:null}
     {taskIsActive(task) ? <><button type="button" onClick={()=>onAction('task.pause')}>暂停开发</button><button type="button" onClick={()=>onAction('task.cancel')}>停止开发</button></>:
       <button type="button" onClick={()=>onAction('task.resume')}>继续当前开发</button>}

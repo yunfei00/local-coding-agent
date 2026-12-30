@@ -1,4 +1,5 @@
 import {computerRequest,launchComputer} from "./computerUse";
+import {registerProjectTerminal} from "./projectTerminal";
 import {TurnFollowups} from "./turnFollowups";
 import {diagnoseHistorySession} from "./recoveryDiagnostic";
 import {InteractiveTurnQueue} from "./interactiveTurnQueue";
@@ -1125,6 +1126,11 @@ async function stopAgent(): Promise<void> {
   }
 }
 
+const closeTerminals=registerProjectTerminal(()=>mainWindow,async()=>{
+  const result=await sendRequest("project.get","project.loaded");
+  return result.payload?.project as {id?:unknown;path?:unknown}|undefined;
+});
+
 function createWindow(): void {
   rendererReady = false;
   const workArea = screen.getPrimaryDisplay().workArea;
@@ -1151,6 +1157,9 @@ function createWindow(): void {
   });
   // The renderer's header and native window buttons share one row.
   mainWindow.setMenu(null);
+  mainWindow.webContents.on("did-start-loading",closeTerminals);
+  mainWindow.webContents.on("render-process-gone",closeTerminals);
+  mainWindow.webContents.once("destroyed",closeTerminals);
   mainWindow.once("closed", () => { mainWindow=null; });
 
   mainWindow.webContents.on("did-finish-load", () => {
@@ -2852,10 +2861,10 @@ ipcMain.handle("agent:project-get", async () => {
 });
 ipcMain.handle("window:theme", (_event, theme:unknown) => {
   if (theme !== "light" && theme !== "dark") throw new Error("Invalid window theme");
-  const color = theme === "light" ? "#ecf6f9" : "#1a2225";
+  const color = theme === "light" ? "#f9f9f9" : "#1a2225";
   mainWindow?.setBackgroundColor(color);
   if (process.platform === "win32" || process.platform === "linux") {
-    mainWindow?.setTitleBarOverlay({color, symbolColor:theme === "light" ? "#1a1c1e" : "#ffffff", height:44});
+    mainWindow?.setTitleBarOverlay({color, symbolColor:theme === "light" ? "#171717" : "#ffffff", height:44});
   }
 });
 ipcMain.handle("window:menu-action", async (_event, action:unknown) => {

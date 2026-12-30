@@ -15,7 +15,7 @@ export function ExecutionSummary({ trace }: { trace: TurnTrace }) {
   const metrics = trace.execution_summary;
   if (!metrics) return null;
   return <details className="execution-summary">
-    <summary>{trace.model} · {metrics.model_steps ?? 0} steps · {metrics.tool_calls ?? 0} tools · {((metrics.elapsed_ms ?? 0) / 1000).toFixed(1)}s</summary>
+    <summary>{trace.model} · {metrics.model_steps ?? 0} 步 · {metrics.tool_calls ?? 0} 次工具调用 · {((metrics.elapsed_ms ?? 0) / 1000).toFixed(1)}s</summary>
     <div className="execution-summary-body">
       <span>{trace.provider} · 工具耗时 {metrics.tool_duration_ms ?? 0} ms · 工具失败 {metrics.tool_failures ?? 0} · 工具重试 {metrics.tool_retries ?? 0} · 模型请求 {metrics.provider_requests ?? 0} · 模型请求重试 {metrics.provider_retries ?? 0}</span>
       <span>{metrics.context_token_estimate===undefined?"上下文用量未报告":`OpenCode 上下文用量约 ${metrics.context_token_estimate} Token`}</span>
@@ -29,7 +29,7 @@ export function ExecutionSummary({ trace }: { trace: TurnTrace }) {
       <div>{Object.entries(metrics.context_sources ?? {}).map(([source, count]) => <span className="context-source" key={source}>{source.replaceAll("_", " ")}: {count}</span>)}</div>
       <button type="button" onClick={() => {
         void window.localAgent.copyDiagnostics(formatTurnTrace(trace)).then(() => setCopied(true)).catch(cause => setError(String(cause)));
-      }}>{copied ? "Copied" : "Copy sanitized trace"}</button>
+      }}>{copied ? "已复制" : "复制脱敏记录"}</button>
       {error && <span role="alert">{error}</span>}
     </div>
   </details>;

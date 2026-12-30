@@ -14,7 +14,10 @@
     "package:win": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ../scripts/dev/prepare-opencode.ps1 && npm run build && electron-builder --win nsis portable --x64 --publish never"
   },
   "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "katex": "0.16.47",
+    "node-pty": "1.1.0",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
     "react-markdown": "^10.1.0",
@@ -44,6 +47,7 @@
     "appId": "com.yunfei.localcodingagent",
     "productName": "Local Coding Agent",
     "asar": true,
+    "asarUnpack": ["node_modules/node-pty/**"],
     "compression": "normal",
     "directories": {
       "output": "release"
@@ -53,6 +57,7 @@
       "dist-electron/**/*",
       "package.json",
       "node_modules/ws/**/*",
+      "node_modules/node-pty/**/*",
       "node_modules/undici/**/*"
     ],
     "extraResources": [
