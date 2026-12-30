@@ -1,5 +1,7 @@
 import {computerRequest,launchComputer} from "./computerUse";
 import {registerProjectTerminal} from "./projectTerminal";
+import {registerPersonalWorkspace} from "./personalWorkspace";
+import {PluginLibrary} from "./pluginLibrary";
 import {TurnFollowups} from "./turnFollowups";
 import {diagnoseHistorySession} from "./recoveryDiagnostic";
 import {InteractiveTurnQueue} from "./interactiveTurnQueue";
@@ -1126,6 +1128,18 @@ async function stopAgent(): Promise<void> {
   }
 }
 
+const pluginLibrary=new PluginLibrary(path.join(process.env.LCA_DATA_DIR||app.getPath("userData"),"plugins"));
+const stopPersonal=registerPersonalWorkspace(()=>mainWindow,pluginLibrary,mutateSkills,async(temp,model,prompt,signal,onText)=>{
+  if(activeOpenCodeTurns.size||preparingOpenCodeTask||quitInProgress)throw new Error("请先结束正在运行的任务");
+  const data=(await sendRequest("task.catalog.get","task.loaded")).payload;
+  const catalog=data?.catalog as ModelCatalog;
+  const config=data?.config as Parameters<typeof startOpenCodeModel>[1];
+  const profile=selectOpenCodeProfile(catalog,model,data?.chat_default,config);
+  signal.throwIfAborted();
+  const result=await runToolFreeChat(catalog,config,profile,"","",temp,prompt,signal,onText,
+    data?.global_usage as Parameters<typeof startOpenCodeModel>[4],true);
+  if(result.outcome!=="succeeded"||result.usage.incompleteOutput)throw new Error(result.usage.failure||"模型未返回完整的回复，请检查连接与额度。");
+});
 const closeTerminals=registerProjectTerminal(()=>mainWindow,async()=>{
   const result=await sendRequest("project.get","project.loaded");
   return result.payload?.project as {id?:unknown;path?:unknown}|undefined;
@@ -1158,6 +1172,10 @@ function createWindow(): void {
   // The renderer's header and native window buttons share one row.
   mainWindow.setMenu(null);
   mainWindow.webContents.on("did-start-loading",closeTerminals);
+  const cancelPersonal=()=>void stopPersonal();
+  mainWindow.webContents.on("did-start-loading",cancelPersonal);
+  mainWindow.webContents.on("render-process-gone",cancelPersonal);
+  mainWindow.webContents.once("destroyed",cancelPersonal);
   mainWindow.webContents.on("render-process-gone",closeTerminals);
   mainWindow.webContents.once("destroyed",closeTerminals);
   mainWindow.once("closed", () => { mainWindow=null; });
@@ -1867,43 +1885,52 @@ async function executeScheduledWebsite(run:ScheduledRun,signal:AbortSignal):Prom
   }
 }
 
-async function runOnlineScheduleDraft(
+async function runToolFreeChat(
   catalog:Parameters<typeof startOpenCodeModel>[0],config:Parameters<typeof startOpenCodeModel>[1],
   profileId:string,project:string,thread:string,temp:string,prompt:string,signal:AbortSignal,onText:(text:string)=>void,
   usage:Parameters<typeof startOpenCodeModel>[4],
+  personal=false,
 ){
-  if(!project||!thread)throw new Error("在线草稿需要关联聊天会话");
+  if(!personal&&(!project||!thread))throw new Error("在线草稿需要关联聊天会话");
   const selected=installedRuntimeUpdater().current();
   const profile=catalog.profiles.find(item=>item.model_profile_id===profileId);
-  if(!profile)throw new Error("草稿模型不可用");
+  if(!profile)throw new Error("所选模型不可用");
   const connection=catalog.connections.find(item=>item.connection_id===profile.connection_id);
-  if(!connection)throw new Error("草稿连接不可用");
-  const approval=await permitsUnmeteredOnline(project,"draft",profile,connection);
+  if(!connection)throw new Error("所选连接不可用");
+  const approval=personal?undefined:await permitsUnmeteredOnline(project,"draft",profile,connection);
   const unmetered=Boolean(approval);
   const execution=await executionSettings();
-  signal=unmetered?signal:AbortSignal.any([signal,AbortSignal.timeout(240000)]);
+  signal=personal||unmetered?signal:AbortSignal.any([signal,AbortSignal.timeout(240000)]);
   const turnId="turn_"+randomUUID().replace(/-/g,"");
   const release=await acquireEngineLease(process.env.LCA_DATA_DIR||app.getPath("userData"));
   const supervisor=new OpenCodeSupervisor();
   let gateway:Awaited<ReturnType<typeof startOpenCodeModel>>|undefined;
   try {
     const choices={...catalog,profiles:catalog.profiles.map(item=>item===profile?
-      {...item,max_output_tokens:unmetered?item.max_output_tokens:Math.min(item.max_output_tokens??1024,1024),tool_mode:"none"}:item)};
-    const limits={...config,budget:{...config.budget,api_calls:Math.min(config.budget?.api_calls??0,1),
+      {...item,max_output_tokens:personal||unmetered?item.max_output_tokens:Math.min(item.max_output_tokens??1024,1024),tool_mode:"none"}:item)};
+    const limits=personal?config:{...config,budget:{...config.budget,api_calls:Math.min(config.budget?.api_calls??0,1),
       task_seconds:Math.min(config.budget?.task_seconds??240,240)}};
     const credentials={...readModelCredentials(),"legacy-openai":currentOpenAIKey()??""};
     gateway=await startOpenCodeModel(choices,limits,credentials,profileId,usage,
       async(input_bytes,max_output)=>{
         signal.throwIfAborted();
+        if(personal){
+          try{await sendRequest("task.personal.reserve","task.loaded",{turn_id:turnId,profile_id:profileId,input_bytes,max_output});}
+          catch(error){
+            if(error instanceof AgentRequestRejected && error.code==="OPENCODE_BUDGET_EXHAUSTED")throw new ModelReservationDenied(error.message);
+            throw error;
+          }
+          return;
+        }
         if(unmetered&&await permitsUnmeteredOnline(project,"draft",profile,connection)!==approval)throw new Error("在线不限额授权已撤销");
         await sendRequest("task.external.reserve","task.loaded",{project_id:project,turn_id:turnId,
           profile_id:profileId,input_bytes,max_output,approval},{threadId:thread});
-      },[],undefined,undefined,network().fetchFor("models"),undefined,{unlimitedOnline:unmetered,
+      },[],undefined,undefined,network().fetchFor("models",connection.provider_type==="ollama"),undefined,{unlimitedOnline:unmetered,foreground:personal,customBudget:personal&&execution.mode==="custom",
         firstActivityMs:execution.firstResponseSeconds*1000,idleActivityMs:execution.idleSeconds*1000});
     await supervisor.start(selected.binary,temp,{configContent:gateway.configContent,allowPrompt:true,cwd:temp,
       binarySha256:selected.sha256,expectedVersion:[selected.version,selected.version.replace(/^v/,""),"opencode "+selected.version]});
     const adapter=new OpenCodeAdapter((route,method,body)=>supervisor.request(route,method,body));
-    const id=await adapter.create(temp,"Schedule draft");
+    const id=await adapter.create(temp,personal?"临时聊天":"Schedule draft");
     await supervisor.request("/api/session/"+encodeURIComponent(id)+"/model","POST",{model:gateway.model});
     const result=await new OpenCodeChat(supervisor).run(id,prompt,onText,signal);
     return {...result,usage:gateway.usage()};
@@ -1967,7 +1994,7 @@ async function buildScheduledDraft(payload:Record<string,unknown>) {
       if(!outcome.text)throw new Error("草稿模型未完成");
       answer=outcome.text;
     }else{
-      const outcome=await runOnlineScheduleDraft(catalog,config,profileId,project??"",source??"",temp,prompt,
+      const outcome=await runToolFreeChat(catalog,config,profileId,project??"",source??"",temp,prompt,
         controller.signal,onText,
         catalogResult?.global_usage as Parameters<typeof startOpenCodeModel>[4]);
       if(outcome.outcome!=="succeeded")throw new Error("草稿模型未完成");
@@ -3404,7 +3431,8 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       const globalSkills=skillLibrary(), localSkills=projectSkills(String(projectId));
       const skillsAllowed=scheduled?.run.options?.skills??[];
       const installedSkills=!scheduled||skillsAllowed.length ? managedSkillIds(await globalSkills.list(),await localSkills.list()) : new Set<string>();
-      const allowedSkillIds=scheduled ? new Set(skillsAllowed.filter(name=>installedSkills.has(name))) : installedSkills;
+      const plugins=scheduled?{directories:[],ids:installedSkills}:await pluginLibrary.native(installedSkills);
+      const allowedSkillIds=scheduled ? new Set(skillsAllowed.filter(name=>installedSkills.has(name))) : plugins.ids;
       const mcpInventory=scheduled&&!scheduledMcp.length ? {payload:{servers:[]}} : await sendRequest("mcp.list","mcp.listed");
       if(!Array.isArray(mcpInventory.payload?.servers))throw new Error("MCP 配置列表不可用");
       // Only global servers plus servers bound to this project may run for this turn.
@@ -3452,7 +3480,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
               throw new ModelReservationDenied(error.message);
             throw error;
           }
-        }, scheduled && !allowedSkillIds.size ? [] : [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory()],undefined,
+        }, scheduled && !allowedSkillIds.size ? [] : [await globalSkills.nativeDirectory(),await localSkills.nativeDirectory(),...plugins.directories],undefined,
         !scheduled&&ability==="supported"?{minImages:requiredImages.length,authorize:authorizeToolImages,
           recovery:visual?{prompt:()=>relayPrompt,current:images.length>0,originalPrompt:history.at(-1)?.content,required:requiredImages}:undefined}:undefined,network().fetchFor("models",connection.provider_type==="ollama"),undefined,
         {customBudget:execution.mode==="custom",unlimitedOnline:Boolean(approval),foreground:!scheduled,
@@ -4274,7 +4302,7 @@ app.on("before-quit", (event) => {
     await schedulerRunner.stop();
     schedulerTray?.destroy();
     let timer:ReturnType<typeof setTimeout>|undefined;
-    const drained = Promise.allSettled([...activeOpenCodeTurns.values()].map(turn=>stopOpenCodeTurn(turn,true)));
+    const drained = Promise.allSettled([stopPersonal(),...[...activeOpenCodeTurns.values()].map(turn=>stopOpenCodeTurn(turn,true))]);
     try {
       await Promise.race([drained,new Promise<void>(resolve=>{timer=setTimeout(resolve,15000);})]);
     } finally {

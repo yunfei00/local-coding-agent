@@ -23,9 +23,10 @@ const markdownComponents: Components = {
       pre: CodeBlock,
 };
 
-export function MessageContent({ text, markdown }: { text: string; markdown: boolean }) {
+const privateComponents: Components = {...markdownComponents, img: ({alt}) => <span>{alt || "已阻止加载外部图片"}</span>};
+export function MessageContent({ text, markdown, privateChat }: { text: string; markdown: boolean; privateChat?: boolean }) {
   return <div className="message-content">
-    {markdown ? <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={markdownComponents}>{text}</Markdown> : <div className="plain-message">{text}</div>}
+    {markdown ? <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={privateChat?privateComponents:markdownComponents}>{text}</Markdown> : <div className="plain-message">{text}</div>}
     {text && <CopyButton text={text} label="复制消息" />}
   </div>;
 }

@@ -4,6 +4,15 @@ import { contextBridge, ipcRenderer } from "electron";
 type AgentEventHandler = (event: unknown) => void;
 
 contextBridge.exposeInMainWorld("localAgent", {
+  personalData:(area:string,revision?:string,content?:string)=>ipcRenderer.invoke("personal:data",area,revision,content),
+  plugins:(action:string,name?:string)=>ipcRenderer.invoke("personal:plugins",action,name),
+  personalChat:(id:string,profile:string,prompt:string)=>ipcRenderer.invoke("personal:chat",id,profile,prompt),
+  cancelPersonal:(id:string)=>ipcRenderer.invoke("personal:cancel",id),
+  onPersonalText:(callback:(id:string,text:string)=>void)=>{
+    const listener=(_e:unknown,id:string,text:string)=>callback(id,text);
+    ipcRenderer.on("personal:text",listener);
+    return ()=>{ipcRenderer.removeListener("personal:text",listener);};
+  },
   openTerminal:(id:string,project:string,cols:number,rows:number)=>ipcRenderer.invoke("terminal:open",id,project,cols,rows),
   terminalControl:(id:string,op:string,value?:string|number,rows?:number)=>ipcRenderer.invoke("terminal:control",id,op,value,rows),
   onTerminalOutput:(callback:(id:string,data:string,exit?:number)=>void)=>{

@@ -1,5 +1,10 @@
 import {lazy,Suspense} from "react";
 import {ConversationRail} from "./components/ConversationRail";
+import {PersonalChat,usePersonalChat} from "./components/PersonalChat";
+import {PersonalNav} from "./components/PersonalNav";
+import {Finance} from "./components/Finance";
+import {PersonalSpace,Plugins} from "./components/PersonalSpace";
+import {saveReply} from "./lib/personal";
 const ProjectTerminal=lazy(()=>import("./components/ProjectTerminal"));
 import {ComputerPanel,type PanelEvent} from "./components/ComputerPanel";
 import {ChatImageTile, IMAGE_PROMPT, type DraftImage, type HistoryImage, type VisionStatus} from "./components/ChatImages";
@@ -363,6 +368,17 @@ function App() {
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
   const [contextCompaction,setContextCompaction]=useState<string|null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsStart,startSettings]=useState<"models"|"mcp"|"credentials">();
+  const personal=usePersonalChat();
+  const inProject=personal.area==="project";
+  function personalSettings(tab:"models"|"mcp"|"credentials"){
+    startSettings(tab);setSettingsOpen(true);
+  }
+  useEffect(()=>{if(!settingsOpen)startSettings(undefined);},[settingsOpen]);
+  function openChat(draft=""){
+    if(runningTurnId||personal.sending)return;
+    personal.create(selectedModel==="auto"?"":selectedModel,draft);
+  }
   const refreshVision=(force=false)=>{
     const seq=++visionSequence.current;
     setVisionState("unknown");
@@ -1242,6 +1258,7 @@ function App() {
   },[selectedModel,provider,activeThread?.id]);
 
   const openProject = async () => {
+    if(personal.sending)return;
     if (runningTurnId) {
       return;
     }
@@ -1255,6 +1272,7 @@ function App() {
       }
       applyProjectSession(result.event);
       const openedId = readProjectSession(result.event)?.project.id;
+      if(openedId)personal.show("project");
       if (openedId) setExpandedProjectIds(ids => ids.includes(openedId) ? ids : [...ids, openedId]);
 
       const listEvent = await window.localAgent.listProjects();
@@ -1265,6 +1283,11 @@ function App() {
   };
 
   const toggleProject = (project: ProjectInfo) => {
+    if(personal.sending)return;
+    if(!inProject){
+      personal.show("project");void selectProject(project);
+      setExpandedProjectIds(ids=>ids.includes(project.id)?ids:[...ids,project.id]);return;
+    }
     const isExpanded = expandedProjectIds.includes(project.id);
     setExpandedProjectIds((ids) => isExpanded
       ? ids.filter((id) => id !== project.id)
@@ -1316,6 +1339,8 @@ function App() {
   };
 
   const createThread = async (project: ProjectInfo) => {
+    if(personal.sending)return;
+    personal.show("project");
     if (runningTurnId || status.state !== "ready") return;
     setUiError(null);
     chatHistory.current.target = {projectId:project.id, threadId:null};
@@ -1426,6 +1451,8 @@ function App() {
   };
 
   const openProjectThread = async (project: ProjectInfo, thread: ThreadRecord) => {
+    if(personal.sending)return;
+    personal.show("project");
     if (runningTurnId) return;
     chatHistory.current.target = {projectId:project.id, threadId:thread.id};
     try {
@@ -1446,6 +1473,7 @@ function App() {
   const navigateChat = async (direction:-1 | 1) => {
     if (historyBusy || runningTurnId || status.state !== "ready") return;
     if (settingsOpen && direction === -1) {setSettingsOpen(false); void refreshModels(); return;}
+    if(!inProject){if(!personal.sending)personal.show("project");return;}
     const history = chatHistory.current;
     const index = history.index + direction;
     const target = history.entries[index];
@@ -1723,7 +1751,7 @@ function App() {
     setTerminalProject("");setTerminalOpen(false);
   },[workspace?.id]);
   const toggleTerminal=()=>{
-    if(!workspace||settingsOpen)return;
+    if(!workspace||settingsOpen||!inProject)return;
     setGitOpen(false);setTaskOpen(false);setPlanOpen(false);setContextOpen(false);setDiagnosticsOpen(false);
     setTerminalProject(workspace.id);setTerminalOpen(value=>!value);
   };
@@ -1735,7 +1763,7 @@ function App() {
     }
     window.addEventListener("keydown",shortcut);
     return ()=>window.removeEventListener("keydown",shortcut);
-  },[workspace?.id,settingsOpen]);
+  },[workspace?.id,settingsOpen,inProject]);
 
   const togglePanel = (panel: "git" | "task" | "plan" | "context" | "diagnostics" | "settings") => {
     setTerminalOpen(false);
@@ -1764,6 +1792,8 @@ function App() {
         }} />}
       {taskCenterOpen && <TaskCenter initialTask={scheduleEdit}
         onNavigate={async(projectId,threadId)=>{
+          if(personal.sending)return;
+          personal.show("project");
           if(runningTurnId)throw new Error("请先结束当前聊天回合");
           const project=projects.find(item=>item.id===projectId);
           if(!project)throw new Error("关联工程已不可用");
@@ -1775,20 +1805,21 @@ function App() {
         onClose={()=>{setTaskCenterOpen(false);setScheduleEdit(undefined);}} />}
         <header className="topbar" aria-label="Window title bar">
           <div className="window-navigation">
-            <button type="button" aria-label="Go back" title="后退" disabled={historyBusy || Boolean(runningTurnId) || status.state !== "ready" || (!settingsOpen && chatHistory.current.index <= 0)} onClick={() => void navigateChat(-1)}><Icon name="back" /></button>
+            <button type="button" aria-label="Go back" title="后退" disabled={historyBusy || Boolean(runningTurnId||personal.sending) || status.state !== "ready" || (!settingsOpen && inProject && chatHistory.current.index <= 0)} onClick={() => void navigateChat(-1)}><Icon name="back" /></button>
             <button type="button" aria-label="Go forward" title="前进" disabled={historyBusy || Boolean(runningTurnId) || status.state !== "ready" || chatHistory.current.index >= chatHistory.current.entries.length - 1} onClick={() => void navigateChat(1)}><Icon name="forward" /></button>
             <button type="button" aria-label="Toggle sidebar" title="切换侧栏" aria-controls="project-sidebar" aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}><Icon name="sidebar" /></button>
           </div>
           <nav className="app-menubar" role="menubar" aria-label="Application menu">
             <ActionMenu label="引擎" className="app-menu-button" menuBarItem actions={[
-              {label:"工程 Git 差异",disabled:!window.localAgent.readProjectDiff||Boolean(runningTurnId),onSelect:()=>setProjectDiffOpen(true)},
-              {label:"工程搜索",disabled:!window.localAgent.searchProject||Boolean(runningTurnId),onSelect:()=>setProjectSearchOpen(true)},
+              {label:"工程 Git 差异",disabled:!inProject||!window.localAgent.readProjectDiff||Boolean(runningTurnId),onSelect:()=>setProjectDiffOpen(true)},
+              {label:"工程搜索",disabled:!inProject||!window.localAgent.searchProject||Boolean(runningTurnId),onSelect:()=>setProjectSearchOpen(true)},
               {label:"OpenCode " + (engineStatus?.engines.find(engine=>engine.id==="opencode")?.version ?? "v2.2.6") + (engineStatus ? "（当前）" : "（状态未确认）"), disabled:true, onSelect:()=>{}}
             ]}>引擎</ActionMenu>
             <ActionMenu label="文件" className="app-menu-button" menuBarItem actions={[
-              {label:"添加现有文件夹…", disabled:status.state !== "ready" || Boolean(runningTurnId), onSelect:() => void openProject()},
-              {label:"新建项目…", disabled:status.state !== "ready" || Boolean(runningTurnId), onSelect:() => setNewProjectOpen(true)},
-              {label:"新建会话", disabled:!workspace || Boolean(runningTurnId) || status.state !== "ready", onSelect:() => {if (workspace) void createThread(workspace);}},
+              {label:"新聊天",disabled:Boolean(runningTurnId||personal.sending)||settingsOpen,onSelect:()=>openChat()},
+              {label:"添加现有文件夹…", disabled:status.state !== "ready" || Boolean(runningTurnId||personal.sending), onSelect:() => void openProject()},
+              {label:"新建项目…", disabled:status.state !== "ready" || Boolean(runningTurnId||personal.sending), onSelect:() => setNewProjectOpen(true)},
+              {label:"新建会话", disabled:!workspace || Boolean(runningTurnId||personal.sending) || status.state !== "ready", onSelect:() => {if (workspace) void createThread(workspace);}},
               {label:"退出", onSelect:() => void window.localAgent.menuAction("quit").catch(cause => setUiError(String(cause)))}
             ]}>文件</ActionMenu>
             <ActionMenu label="编辑" className="app-menu-button" menuBarItem actions={[
@@ -1800,7 +1831,7 @@ function App() {
               {label:"全选", onSelect:() => editAction("selectAll")}
             ]}>编辑</ActionMenu>
             <ActionMenu label="视图" className="app-menu-button" menuBarItem actions={[
-              {label:"切换终端",disabled:!workspace||settingsOpen,onSelect:toggleTerminal},
+              {label:"切换终端",disabled:!workspace||settingsOpen||!inProject,onSelect:toggleTerminal},
               {label:"浅色模式", onSelect:() => setTheme("light")},
               {label:"深色模式", onSelect:() => setTheme("dark")},
               {label:"放大", onSelect:() => void window.localAgent.menuAction("zoomIn")},
@@ -1822,8 +1853,13 @@ function App() {
         </div>
 
         <div className="sidebar-scroll">
-          <button className="scheduler-entry" onClick={()=>setTaskCenterOpen(true)}><Icon name="task"/>任务中心</button>
-          <button className="scheduler-entry" onClick={()=>setSkillsCenterOpen(true)}><Icon name="layers"/>技能中心</button>
+          <PersonalNav state={personal} blocked={Boolean(runningTurnId||historyBusy||computerBusy||skillDraftBusy||scheduleDraftBusy)}
+            newChat={()=>openChat()} tasks={()=>setTaskCenterOpen(true)} skills={()=>setSkillsCenterOpen(true)}
+            settings={personalSettings} threads={projects.flatMap(project=>
+              (workspace?.id===project.id?threads:projectThreadCache[project.id]??project.threads??[]).map(thread=>({
+                title:thread.title,detail:project.name,select:()=>void openProjectThread(project,thread)
+              })))}/>
+          <div className="project-section" inert={!!personal.sending}>
           <div className="projects-heading">
             <span>工程</span>
             <ActionMenu label="添加工程" className="icon-button" disabled={status.state !== "ready" || Boolean(runningTurnId)}
@@ -1838,7 +1874,7 @@ function App() {
             ) : projects.map((project) => (
               <div className="project-group" key={project.id}>
                 <div className="project-row">
-                <button className={"project-tree-header " + (workspace?.id === project.id ? "active" : "")}
+                <button className={"project-tree-header " + (inProject&&workspace?.id === project.id ? "active" : "")}
                   disabled={Boolean(runningTurnId)} title={project.path}
                   aria-expanded={expandedProjectIds.includes(project.id)}
                   onClick={() => toggleProject(project)}>
@@ -1861,7 +1897,7 @@ function App() {
                     {(workspace?.id === project.id ? threads : (projectThreadCache[project.id] ?? [])).length === 0 ? (
                       <div className="empty-list">暂无会话</div>
                     ) : (workspace?.id === project.id ? threads : (projectThreadCache[project.id] ?? [])).map((thread) => (
-                      <ThreadItem key={thread.id} title={thread.title} active={workspace?.id === project.id && activeThread?.id === thread.id}
+                      <ThreadItem key={thread.id} title={thread.title} active={inProject&&workspace?.id === project.id && activeThread?.id === thread.id}
                         disabled={Boolean(runningTurnId)} onOpen={() => void openProjectThread(project, thread)}
                         onRename={trigger => setRenamingThread({projectId:project.id, thread, trigger})}
                         onDelete={() => {setDeleteError(""); setDeletingThread({projectId:project.id, thread});}} />
@@ -1871,15 +1907,23 @@ function App() {
               </div>
             ))}
           </div>
+          </div>
         </div>
 
         <div className="sidebar-footer">
-          <button type="button" className={"sidebar-settings" + (settingsOpen ? " active" : "")}
+          <button type="button" className={"sidebar-settings" + (settingsOpen ? " active" : "")} disabled={!!personal.sending}
             onClick={() => togglePanel("settings")}><Icon name="settings" />设置</button>
         </div>
       </aside>
 
-      <main className="workspace">
+      <main className={"workspace"+(!inProject?" personal-active":"")}>
+        {!inProject&&!settingsOpen&&(personal.area==="chat"&&personal.chat?
+          <PersonalChat state={personal} models={provider?.models??[]} defaultModel={selectedModel||""} ready={status.state==="ready"}
+            settings={()=>personalSettings("models")} saveNote={saveReply}/>:
+          <div className="personal-page personal-scroll">
+            {personal.area==="finance"?<Finance ask={openChat}/>:personal.area==="space"?<PersonalSpace ask={openChat}/>:
+              <Plugins mcp={()=>personalSettings("mcp")}/>}
+          </div>)}
         <header className="chat-header" aria-label="Conversation toolbar">
           <div className="chat-header-title">
             <Icon name="folder" />
@@ -2093,7 +2137,7 @@ function App() {
         </div>
 
         {workspace&&workspace.id===terminalProject&&<Suspense fallback={null}>
-          <ProjectTerminal key={workspace.id} projectId={workspace.id} light={theme==="light"} visible={terminalOpen&&!settingsOpen}
+          <ProjectTerminal key={workspace.id} projectId={workspace.id} light={theme==="light"} visible={terminalOpen&&!settingsOpen&&inProject}
             hide={()=>setTerminalOpen(false)} close={()=>{setTerminalOpen(false);setTerminalProject("");}}/>
         </Suspense>}
         <form className="composer" onSubmit={submit}
@@ -2256,12 +2300,13 @@ function App() {
 
         {settingsOpen ? (
           <SettingsPanel
+            initialTab={settingsStart}
             theme={theme} onTheme={setTheme}
             agentReady={status.state === "ready"}
             projectId={workspace?.id}
             threadId={activeThread?.id}
             permissionMode={permissionMode}
-            running={runningTurnId !== null}
+            running={runningTurnId !== null||!!personal.sending}
             onClose={() => {setSettingsOpen(false); void refreshModels();}}
             onPermissionChanged={(mode) => setPermissionMode(mode)}
             onProviderChanged={(event) => {
@@ -2305,6 +2350,7 @@ function App() {
         </div>
       </Modal> : null}
       {newProjectOpen ? <NewProjectDialog model={selectedModel || undefined} onClose={() => setNewProjectOpen(false)} onCreated={async event => {
+        personal.show("project");
         applyProjectSession(event);
         const id = readProjectSession(event)?.project.id;
         if (id) setExpandedProjectIds(ids => ids.includes(id) ? ids : [...ids, id]);

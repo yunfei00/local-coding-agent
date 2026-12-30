@@ -63,6 +63,7 @@ type Tab =
   | "safety";
 
 type Props = {
+  initialTab?:Tab;
   theme:string;onTheme:(theme:string)=>void;
   projectId?: string;
   threadId?: string;
@@ -133,6 +134,7 @@ function secretLabel(secret: SecretStatus | null): string {
 }
 
 export function SettingsPanel({
+  initialTab,
   theme,onTheme,
   projectId,
   threadId,
@@ -144,7 +146,7 @@ export function SettingsPanel({
   onPermissionChanged
 }: Props) {
   const [ruleScope,setRuleScope]=useState<"global"|"project"|"thread">("global");
-  const [tab, setTab] = useState<Tab>("general");
+  const [tab, setTab] = useState<Tab>(initialTab??"general");
   const [settings, setSettings] = useState<RuntimeSettings | null>(null);
   const [secret, setSecret] = useState<SecretStatus | null>(null);
   const [apiKeyInput, setApiKeyInput] = useState("");

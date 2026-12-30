@@ -137,6 +137,14 @@ class TaskService:
                     raise ValueError("Pause active execution before changing credentials")
                 self.credentials = dict(values)
                 result = {"configured": list(values)}
+            elif kind == "task.personal.reserve":
+                # A text-only chat has no project or thread. Store the charge only.
+                if (not self.server.data_service or thread_id or
+                        set(payload) != {"turn_id", "profile_id", "input_bytes", "max_output"}):
+                    raise ValueError("Invalid personal chat reservation")
+                from agent.core.opencode_tasks import reserve_online_request
+                reserve_online_request(self, "personal", {**payload, "foreground": True})
+                result = {"reserved": True}
             elif kind == "task.catalog.get":
                 result = {"catalog": self.catalog().load(), "config": self.settings(), "global_usage":self.runtime.usage(),
                           "chat_default":self.server.store.get_setting('chat.default_profile_id') or '',
@@ -493,7 +501,7 @@ class TaskService:
         except (ValueError, TypeError, KeyError, OSError, TimeoutError, ProviderError) as exc:
             message = str(exc)
             code = "TASK_INVALID"
-            if kind == "task.external.reserve" and isinstance(exc, BudgetExceeded):
+            if kind in {"task.external.reserve", "task.personal.reserve"} and isinstance(exc, BudgetExceeded):
                 code = "OPENCODE_BUDGET_EXHAUSTED"
                 field = (exc.details or {}).get("field", "")
                 label = {"api_calls": "本轮 API 请求次数已达上限",

@@ -13,6 +13,11 @@ declare global {
 
   interface Window {
     localAgent: {
+      personalData:(area:"finance"|"space",revision?:string,content?:string)=>Promise<{revision:string;content:string}>;
+      plugins:(action:"list"|"import"|"install"|"remove"|"enable"|"disable",name?:string)=>Promise<import("../electron/pluginLibrary").PluginInfo[]>;
+      personalChat:(id:string,profile:string,prompt:string)=>Promise<"complete"|"cancelled">;
+      cancelPersonal:(id:string)=>Promise<void>;
+      onPersonalText:(callback:(id:string,text:string)=>void)=>()=>void;
       openTerminal:(id:string,project:string,cols:number,rows:number)=>Promise<void>;
       terminalControl:(id:string,op:"close"|"resize"|"input"|"ack",value?:number|string,rows?:number)=>Promise<void>;
       onTerminalOutput:(callback:(id:string,data:string,exit?:number)=>void)=>()=>void;
