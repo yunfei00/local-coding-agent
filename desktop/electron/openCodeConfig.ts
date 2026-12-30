@@ -190,7 +190,8 @@ export async function startOpenCodeModel(catalog: ModelCatalog, config: TaskConf
   const providerQuotaOnly = !analysis && online && profile.model_id === "qwen4-max" && process.env.LCA_QWEN4_MAX_PROVIDER_QUOTA_ONLY === "1";
   const metered=online&&!providerQuotaOnly&&!execution?.unlimitedOnline;
   const customLocal=!online&&execution?.customBudget;
-  const requests=metered?Math.min(budget.api_calls??0,(budget.global_api_calls??0)-(globalUsage.api_calls??0),32):
+  const requests=metered?Math.min(budget.api_calls??0,(budget.global_api_calls??0)-(globalUsage.api_calls??0),
+    execution?.foreground ? Infinity : 32):
     customLocal?budget.api_calls??null:null;
   const taskTokenCap=budget.api_tokens??0;
   const globalTokenCap=budget.global_api_tokens??0;

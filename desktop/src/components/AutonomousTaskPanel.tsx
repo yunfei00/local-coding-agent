@@ -105,7 +105,15 @@ export function AutonomousTaskPanel({threadId, ensureThread, running, onClose, o
         <p>新任务使用最新保存的设置及此处修改的参数；已有任务保持原配置。切换策略不会自动修改设为零的额度。</p>
         <p>任务获得授权后在隔离的 Git 工作区修改代码，不会自动提交、推送或合并。</p>
         <textarea aria-label="Autonomous task goal" placeholder="请描述需要完成的开发任务…" value={goal} onChange={e => setGoal(e.target.value)} />
-        <label>验收命令（每行一条；留空则自动识别项目）<textarea aria-label="Verification commands" value={commands} onChange={e => setCommands(e.target.value)} /></label>
+        <label>任务验证级别<select aria-label="任务验证级别" disabled={running} value={config.verification_level??"auto"}
+          onChange={e=>setConfig({...config,verification_level:e.target.value})}>
+          <option value="auto">自动选择</option><option value="basic">语法与文件结构</option>
+          <option value="targeted">相关测试</option><option value="full">完整回归</option>
+          <option value="manual">人工验收</option><option value="none">关闭自动验证</option>
+        </select></label>
+        {["none","manual","basic"].includes(config.verification_level??"auto") ?
+          <p>本次不会执行项目验收命令或 GUI 验收。{config.verification_level==="basic"?"仅核对 Python、JSON 和 PPTX 结构。":"结果将标记为未验证。"}</p> :
+          <label>验收命令（每行一条；留空则自动识别项目）<textarea aria-label="Verification commands" value={commands} onChange={e => setCommands(e.target.value)} /></label>}
         <button disabled={busy || running || !goal.trim()} onClick={() => void start()}>启动自主任务</button>
         <details><summary>模型与预算</summary>
           <details><summary>图形界面验收配置</summary><p>在任务开始前固定启动命令、精确窗口标题和 desktop_* 控件断言。每轮独立启动、截图和清理；默认 UI Automation。可选 vision_profile_id 只提供视觉观察，每次上传仍需授权。</p>

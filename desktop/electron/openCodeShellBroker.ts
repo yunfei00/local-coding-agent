@@ -9,7 +9,7 @@ const TOOL_PLUGIN = String.raw`
 export default {
   id: "lca-production-shell",
   async setup(ctx) {
-    const {origin, token} = ctx.options;
+    const {origin, token, maxSeconds} = ctx.options;
     if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^[a-f0-9]{64}$/.test(token)) throw Error("Invalid Shell broker");
     const send = (route, body, signal) => fetch(origin + route, {
       method:"POST", headers:{authorization:"Bearer " + token,"content-type":"application/json"},
@@ -20,7 +20,7 @@ export default {
       editor.remove("bash");
       editor.add({
         name:"shell",
-        description:"Run a foreground PowerShell command in the current project after the desktop approves its exact command and working directory. Timeout is in milliseconds.",
+        description:"Run a foreground PowerShell command in the current project after the desktop approves its exact command and working directory. Timeout is in milliseconds, up to "+(maxSeconds*1000)+".",
         input:{type:"object",properties:{command:{type:"string"},workdir:{type:"string"},
           description:{type:"string"},timeout:{type:"integer"}},required:["command"],additionalProperties:false},
         options:{codemode:false,permission:"lca_broker_shell"},
@@ -28,7 +28,7 @@ export default {
           const reply = await send("/run", {
             session:context.sessionID,message:context.messageID,call:context.id,
             command:input.command,cwd:input.workdir ?? ".",
-            seconds:input.timeout === undefined ? 120 : Math.max(1, Math.ceil(input.timeout / 1000)),
+            seconds:input.timeout === undefined ? maxSeconds : Math.max(1, Math.ceil(input.timeout / 1000)),
           },context.signal);
           if (!reply.ok) throw Error("Shell broker rejected or could not confirm the operation");
           const result = await reply.json();
@@ -70,11 +70,12 @@ function invocation(input: unknown): ShellInvocation {
       || [value.session,value.message,value.call].some(field=>typeof field!=="string"||!/^[a-zA-Z0-9_-]{1,160}$/.test(field))
       || typeof value.command!=="string" || !value.command.trim() || value.command.length>8000 || value.command.includes("\0")
       || typeof value.cwd!=="string" || !value.cwd || value.cwd.length>2048 || value.cwd.includes("\0")
-      || !Number.isInteger(value.seconds) || value.seconds<1 || value.seconds>120) throw new Error("Invalid Shell operation");
+      || !Number.isInteger(value.seconds) || value.seconds<1 || value.seconds>86400) throw new Error("Invalid Shell operation");
   return value;
 }
 
-export async function startOpenCodeShellBroker(run:(input:ShellInvocation,signal:AbortSignal)=>Promise<ShellResult>) {
+export async function startOpenCodeShellBroker(run:(input:ShellInvocation,signal:AbortSignal)=>Promise<ShellResult>,maxSeconds=120) {
+  if(!Number.isInteger(maxSeconds)||maxSeconds<1||maxSeconds>86400)throw new Error("Invalid Shell budget");
   const directory = await mkdtemp(path.join(tmpdir(),"lca-shell-plugin-"));
   const token = randomBytes(32).toString("hex");
   const authorization = Buffer.from("Bearer "+token);
@@ -104,7 +105,8 @@ export async function startOpenCodeShellBroker(run:(input:ShellInvocation,signal
         return;
       }
       if(!ready)throw new Error("Shell plugin is not ready");
-      const result=await run(invocation(payload),signal);
+      const input=invocation(payload);
+      const result=await run({...input,seconds:Math.min(input.seconds,maxSeconds)},signal);
       if(!signal.aborted)res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(result));
     })().catch(()=>{
       if(!res.destroyed)res.writeHead(403,{connection:"close"}).end();
@@ -131,7 +133,7 @@ export async function startOpenCodeShellBroker(run:(input:ShellInvocation,signal
       server.listen(0,"127.0.0.1",()=>{server.removeListener("error",reject);resolve();});
     });
     const origin="http://127.0.0.1:"+(server.address() as {port:number}).port;
-    return {plugins:["-opencode.tool.shell",{package:directory,options:{origin,token}}],isReady:()=>ready,close};
+    return {plugins:["-opencode.tool.shell",{package:directory,options:{origin,token,maxSeconds}}],isReady:()=>ready,close};
   } catch(error) {
     await close();
     throw error;

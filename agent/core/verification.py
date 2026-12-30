@@ -28,7 +28,7 @@ def acceptance_snapshot(root: Path) -> dict:
         if name == 'package.json':
             if path.stat().st_size > 262144 or not path.resolve().is_relative_to(root.resolve()):
                 raise ValueError('Acceptance manifest outside workspace or too large')
-            scripts = json.loads(path.read_text(encoding='utf-8')).get('scripts',{})
+            scripts = json.loads(path.read_text(encoding='utf-8-sig')).get('scripts',{})
             # Missing hooks are frozen too: adding prestart/pretest must not
             # silently replace the trusted execution path. Old snapshots keep
             # their original subset comparison for compatibility.
@@ -264,7 +264,7 @@ def failure_fingerprint(results: list[dict], diff: str) -> str:
 
 class VerificationEngine:
     def __init__(self, log_root: Path, execute, timeout: int):
-        self.log_root, self.execute, self.timeout = log_root, execute, min(timeout, 600)
+        self.log_root, self.execute, self.timeout = log_root, execute, min(timeout, 86400)
 
     async def run(self, commands: list[str]) -> list[dict]:
         if not commands:

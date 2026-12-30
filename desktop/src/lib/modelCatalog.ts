@@ -42,6 +42,7 @@ export function longTaskBudget(config: TaskConfig): TaskConfig {
 export function taskConfigOverrides(saved: TaskConfig, edited: TaskConfig): Record<string, unknown> {
   const changes: Record<string, unknown> = {};
   if (saved.strategy !== edited.strategy) changes.strategy = edited.strategy;
+  if (saved.verification_level !== edited.verification_level) changes.verification_level = edited.verification_level;
   if (saved.vision_profile_id !== edited.vision_profile_id) changes.vision_profile_id = edited.vision_profile_id;
   if (JSON.stringify(saved.gui_verification) !== JSON.stringify(edited.gui_verification)) changes.gui_verification = edited.gui_verification;
   if (JSON.stringify(saved.verification_commands) !== JSON.stringify(edited.verification_commands)) changes.verification_commands = edited.verification_commands;

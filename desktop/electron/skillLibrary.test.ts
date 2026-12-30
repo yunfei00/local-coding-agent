@@ -3,8 +3,21 @@ import {mkdtemp,mkdir,writeFile,rm,readdir,readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {SkillLibrary,validateSkillName} from "./skillLibrary";
+import {installBuiltinSkill} from "./builtinSkills";
 
 describe("managed native skills",()=>{
+  it("installs the presentation skill only on demand and exposes it to OpenCode after enabling",async()=>{
+    const root=await mkdtemp(path.join(tmpdir(),"lca-slide-skill-"));
+    try{
+      const lib=new SkillLibrary(root);
+      await installBuiltinSkill(lib,"presentation-design");
+      expect(await lib.list()).toEqual([{name:"presentation-design",enabled:false}]);
+      await lib.setEnabled("presentation-design",true);
+      const manifest=await readFile(path.join(await lib.nativeDirectory(),"presentation-design","SKILL.md"),"utf8");
+      expect(manifest).toContain("逐页 PNG");
+      expect(manifest).toContain("独立打开");
+    }finally{await rm(root,{recursive:true,force:true});}
+  });
   it("duplicates a native package disabled and exports dependencies without replacing existing files",async()=>{
     const root=await mkdtemp(path.join(tmpdir(),"lca-skills-"));
     try{

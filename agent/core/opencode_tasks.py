@@ -8,11 +8,12 @@ import re
 import time
 
 from agent.core.diagnostics import redact_text
-from agent.core.gui_verification import discover_gui, run_gui
+from agent.core.gui_verification import discover_gui, run_gui, observe_pixels
 from agent.core.verification import VerificationEngine, acceptance_changes, acceptance_snapshot, discover_commands
-from agent.llm.base import ToolCall
+from agent.llm.base import ToolCall, ProviderError
 from agent.server.protocol import envelope, new_id
-from agent.core.budget import BudgetExceeded, check_api_scope
+from agent.core.budget import BudgetExceeded, BudgetGuard, check_api_scope
+from agent.core.presentation_check import check_decks, deck_snapshot, fingerprints, requests_deck
 
 
 async def capture_workspace_changes(service, ws, project, thread_id, payload, *, before):
@@ -40,7 +41,7 @@ async def capture_workspace_changes(service, ws, project, thread_id, payload, *,
     if not root.is_dir():
         return {"available": False}
     try:
-        current = await asyncio.wait_for(asyncio.to_thread(workspace_snapshot, root), timeout=3)
+        current = await asyncio.wait_for(asyncio.to_thread(workspace_snapshot, root, include_deliverables=True), timeout=3)
     except (OSError, TimeoutError, ValueError):
         return {"available": False}
     if before:
@@ -57,8 +58,23 @@ async def capture_workspace_changes(service, ws, project, thread_id, payload, *,
             continue
         kind = "added" if name not in baseline else "deleted" if name not in current else "modified"
         files.append({"path": name, "kind": kind})
-    return {"available": True, "files": files[:60], "total": len(files),
-            "limited": marker in baseline or marker in current or len(files) > 60}
+    result = {"available": True, "files": files[:60], "total": len(files),
+              "limited": marker in baseline or marker in current or len(files) > 60}
+    # A chat turn may produce a deck via Shell, without any native edit event.
+    if not task_id:
+        names = [f["path"] for f in files if f["kind"] != "deleted" and f["path"].lower().endswith(".pptx")
+                 and not Path(f["path"]).name.startswith("~$")]
+        if not names and requests_deck(str(payload.get("goal",""))):
+            result["presentation"] = {"ok":False,"summary":"未能确认工作区中生成了 PPTX，请核对交付路径"}
+        if names:
+            try:
+                decks = await asyncio.to_thread(deck_snapshot, root)
+                if not all(name in decks for name in names):
+                    raise ValueError("Missing output")
+                result["presentation"] = (await asyncio.to_thread(check_decks, root, {}, {n:decks[n] for n in names}))[0]
+            except (ValueError, OSError):
+                result["presentation"] = {"ok":False,"summary":"无法核实 PPTX 交付文件"}
+    return result
 
 
 async def prepare_task(service, ws, project, thread_id, payload):
@@ -104,8 +120,14 @@ async def prepare_task(service, ws, project, thread_id, payload):
             task.update(workspace=result["data"]["path"], branch=result["data"]["branch"])
             runtime.save(task)
         view = await managed_workspace(service, task, project)
-        if "resolved_verification_commands" not in task:
+        level = task["config"].get("verification_level", "auto")
+        if level in {"none", "manual", "basic"}:
+            task["resolved_verification_commands"] = []
+            task["resolved_gui_verification"] = None
+        elif "resolved_verification_commands" not in task:
             task["resolved_verification_commands"] = discover_commands(view.workspace.root, task["config"]["verification_commands"])
+        if "deck_baseline" not in task:
+            task["deck_baseline"] = fingerprints(await asyncio.to_thread(deck_snapshot, view.workspace.root))
         if "acceptance_baseline" not in task:
             task["acceptance_baseline"] = acceptance_snapshot(view.workspace.root)
         if "resolved_gui_verification" not in task:
@@ -117,7 +139,7 @@ async def prepare_task(service, ws, project, thread_id, payload):
         runtime.save(task)
         if task["status"] not in {"pending", "paused"}:
             runtime.transition(task_id, "paused", "用户已确认恢复工作区")
-        return runtime.transition(task_id, "executing", "由 OpenCode 执行隔离工作区任务")
+        return runtime.transition(task_id, "executing", "由 OpenCode 执行隔离工作区任务", report={})
     except (ValueError, OSError, TimeoutError):
         if runtime.get(task_id)["status"] == "pending":
             runtime.transition(task_id, "paused", "工作区准备未完成")
@@ -229,6 +251,33 @@ def reserve_online_request(service, thread_id, payload, *, background_owner=None
         raise
 
 
+def observer_profile(service, task):
+    gui = task.get("resolved_gui_verification")
+    if not gui:
+        return None
+    config = {**task["config"], "gui_verification": gui}
+    if task.get("opencode_local_only"):
+        config["strategy"] = "local-only"
+    return service.vision_binding(config)
+
+
+async def observe_task_image(service, task, profile, message, notify):
+    """One bound, tool-free observation. The OpenCode session remains the only executor."""
+    from agent.llm.router import ModelRouter, RoutedProvider
+    from agent.core.model_routing import require_allowed
+    if not message or not profile or profile != observer_profile(service, task):
+        raise ProviderError("VISION_IMAGE_MISSING", "截图或视觉模型绑定不可用")
+    require_allowed(profile["model"])
+    raw = service.make_provider({}, profile["route"], profile)
+    budget = BudgetGuard(service.runtime, task["id"], task.get("global_budget") or service.settings()["budget"])
+    router = ModelRouter(task["config"], lambda route, selected: service.make_provider({}, route, selected),
+                         budget, notify, retry_attempts=1)
+    observer = RoutedProvider(raw, profile["model"], "vision-observer", profile["route"], profile, router)
+    observation = await observe_pixels(observer, message, notify, repair=False)
+    return {field:[redact_text(value, exact_secrets=service.server._exact_secrets(), max_chars=1000)
+                   for value in values] for field,values in observation.items()}
+
+
 async def finish_task(service, ws, project, thread_id, payload):
     runtime = service.runtime
     task = runtime.get(payload["task_id"])
@@ -244,6 +293,11 @@ async def finish_task(service, ws, project, thread_id, payload):
         if status == "paused" and isinstance(reason, str) and reason.strip():
             return runtime.transition(task_id, status, redact_text(reason, exact_secrets=service.server._exact_secrets(), max_chars=500))
         return runtime.transition(task_id, status, "OpenCode 执行未完成，保留工作区")
+    level = task["config"].get("verification_level", "auto")
+    if level in {"none", "manual"}:
+        reason = "等待人工验收，未执行自动验证" if level == "manual" else "已按设置关闭自动验证，结果未验证"
+        return runtime.transition(task_id, "paused", reason, verification=[], report={
+            "passed":False, "verified":False, "level":level, "tests":[], "gui_verification":"NOT RUN", "review":reason})
     runtime.transition(task_id, "verifying", "执行独立验收命令")
     running = asyncio.current_task()
     assert running is not None
@@ -257,7 +311,12 @@ async def finish_task(service, ws, project, thread_id, payload):
         if changed:
             raise _AcceptanceChanged
 
+        vision = observer_profile(service, task)
         async def execute(name, arguments, **options):
+            if name == "desktop_screenshot" and arguments.get("share_with_model") and vision:
+                connection = vision["_connection"]
+                options.update(supports_vision=True, desktop_destination={
+                    "model_id":vision["model"], "connection":connection["display_name"], "url":connection["base_url"]})
             return await service.server._authorize_tool(
                 ws, project=view, call=ToolCall(name, arguments), call_id=new_id("verification"),
                 thread_id=thread_id, turn_id=owner, user_prompt=task["goal"], autonomous=True, **options,
@@ -266,18 +325,28 @@ async def finish_task(service, ws, project, thread_id, payload):
         verifier = VerificationEngine(service.server.store.data_dir / "verification" / task_id, execute,
                                       task["config"]["budget"]["verification_seconds"])
         before = await service.workspace_fingerprint(view)
-        results = await verifier.run(task["resolved_verification_commands"])
+        commands = task["resolved_verification_commands"]
+        # Keep approval waits and the actual commands inside the desktop's
+        # independent verification envelope, with headroom for final cleanup.
+        async with asyncio.timeout(max(1,len(commands)) * (verifier.timeout + 300)):
+            results = await verifier.run(commands) if commands else []
+        if level == "basic":
+            results.extend(await basic_checks(view.workspace))
+        decks = await asyncio.to_thread(deck_snapshot, view.workspace.root)
+        results.extend(await asyncio.to_thread(check_decks, view.workspace.root, task.get("deck_baseline", {}), decks, task["goal"]))
         gui_result = None
         gui = task.get("resolved_gui_verification")
+        if not results and not gui:
+            results = await verifier.run([])
         if gui and all(row["ok"] for row in results):
             async def notify(kind, data):
                 await ws.send_json(envelope(kind, data, thread_id=thread_id, turn_id=owner))
 
-            gui_result = await run_gui(gui, execute, view.tools, owner, notify=notify)
+            async def observe(message):
+                return await observe_task_image(service, task, vision, message, notify)
+
+            gui_result = await run_gui(gui, execute, view.tools, owner, observe=observe if vision else None, notify=notify)
             results.append(gui_result)
-            if gui_result["ok"] and (gui.get("vision_profile_id") or task["config"].get("vision_profile_id")):
-                results.append({"command": "vision observation", "ok": False, "category": "configuration",
-                                "summary": "截图保留于本机，OpenCode 任务尚未接通所配置的视觉观察模型"})
             for evidence in gui_result.get("evidence", []):
                 for field in ("stdout", "stderr", "summary"):
                     if field in evidence:
@@ -288,10 +357,14 @@ async def finish_task(service, ws, project, thread_id, payload):
                     row[field] = redact_text(row[field], exact_secrets=service.server._exact_secrets(), max_chars=5000)
         snapshot = await service.workspace_fingerprint(view)
         diff = await view.tools.execute("git_diff", {})
+        if decks != await asyncio.to_thread(deck_snapshot, view.workspace.root):
+            results.append({"command":"PPTX structure","ok":False,"category":"assertion","summary":"验收期间演示文稿已更改"})
         passed = bool(results) and all(row["ok"] for row in results) and diff.ok and before == snapshot
-        report = {"passed": passed, "tests": results, "diff": redact_text(diff.stdout, exact_secrets=service.server._exact_secrets()),
+        reason = next((row.get("summary") for row in results if not row["ok"] and row.get("command")=="PPTX structure"), None)
+        report = {"passed": passed, "level":level, "deck_fingerprints":fingerprints(decks),
+                  "tests": results, "diff": redact_text(diff.stdout, exact_secrets=service.server._exact_secrets()),
                   "workspace_fingerprint": snapshot, "gui_verification": ("PASS" if gui_result["ok"] else "FAIL") if gui_result else "NOT RUN",
-                  "review": "独立验收通过，等待审阅 Diff" if passed else "独立验收未通过"}
+                  "review": "独立验收通过，等待审阅 Diff" if passed else reason or "独立验收未通过"}
         completion = ("awaiting_approval" if passed else "paused", report["review"],
                       {"verification":results, "report":report})
     except _AcceptanceChanged:
@@ -299,7 +372,9 @@ async def finish_task(service, ws, project, thread_id, payload):
     except asyncio.CancelledError:
         _, status = service.external_verifications[task_id]
         completion = (status or "paused", "独立验收已停止，工作区保留", {})
-    except (ValueError, OSError, TimeoutError):
+    except TimeoutError:
+        completion = ("paused", "独立验收命令或审批等待超时，工作区已保留", {})
+    except (ValueError, OSError):
         completion = ("paused", "独立验收无法完成", {})
     finally:
         failures = []
@@ -327,6 +402,32 @@ async def finish_task(service, ws, project, thread_id, payload):
 
 class _AcceptanceChanged(Exception):
     pass
+
+
+async def basic_checks(workspace):
+    """Parse changed Python/JSON without importing the project or running scripts."""
+    import ast
+    from agent.tools.git import _git
+    paths = set()
+    for args in (("diff","--name-only","--diff-filter=ACMR","-z","HEAD"),
+                 ("ls-files","--others","--exclude-standard","-z")):
+        code, names, _ = await _git(workspace, *args)
+        if code:
+            raise ValueError("Cannot enumerate changes")
+        paths.update(n for n in names.split("\0") if n.lower().endswith((".py", ".json")))
+    if not paths:
+        return []
+    result = {"command":"Python / JSON syntax", "duration_ms":0}
+    try:
+        for name in sorted(paths):
+            path = workspace.resolve(name, must_exist=True)
+            if path.stat().st_size > 2*1024*1024:
+                raise ValueError("File too large")
+            text = path.read_text(encoding="utf-8-sig")
+            (ast.parse if name.lower().endswith(".py") else json.loads)(text)
+    except (ValueError, SyntaxError, RecursionError, OSError):
+        return [{**result, "ok":False, "category":"configuration","summary":"Python / JSON 语法检查未通过或文件过大"}]
+    return [{**result, "ok":True, "category":"passed","summary":f"{len(paths)} 个文件通过语法检查，未运行项目测试"}]
 
 
 def _cleanup_failed(runtime, task_id, stage):

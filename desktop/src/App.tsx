@@ -162,6 +162,7 @@ type StoredMessage = {
   role: "user" | "assistant";
   content: string;
   attachments?:HistoryImage[];
+  receipt?:{tools:Pick<ToolView,"name"|"status"|"durationMs"|"exitCode">[];file_changes?:TurnFileChanges;outcome?:string};
 };
 
 type ProjectSessionPayload = {
@@ -237,12 +238,23 @@ function historyItems(
   threadId: string,
   messages: StoredMessage[]
 ): ChatItem[] {
-  return messages.map((message, index) => ({
-    id: "history:" + projectId + ":" + threadId + ":" + index,
-    role: message.role === "assistant" ? "agent" : "user",
-    text: message.content,
-    images: message.attachments
-  }));
+  return messages.flatMap((message, index) => {
+    const id="history:"+projectId+":"+threadId+":"+index;
+    const receipt=message.receipt;
+    const rows:ChatItem[]=[];
+    receipt?.tools.forEach((tool,i)=>{
+      const key=id+":tool:"+i;
+      rows.push({id:key,role:"tool",text:"",tool:{...tool,id:key,arguments:{},chunks:[]}});
+    });
+    if(message.content || !receipt)rows.push({id,role:message.role==="assistant"?"agent":"user",
+      text:message.content,images:message.attachments});
+    const fileChanges=readTurnFileChanges(receipt?.file_changes);
+    if(fileChanges || receipt?.outcome==="turn.failed" || receipt?.outcome==="turn.cancelled" || receipt?.outcome==="unverified"){
+      rows.push({id:id+":end",role:"system",fileChanges,text:receipt?.outcome==="turn.failed"?"本轮执行未通过。":
+        receipt?.outcome==="turn.cancelled"?"本轮已取消。":receipt?.outcome==="unverified"?"本轮结果未验证。":"本轮执行已结束。"});
+    }
+    return rows;
+  });
 }
 
 function stringifyArguments(value: unknown): string {
@@ -1092,13 +1104,13 @@ function App() {
               role: "system",
               fileChanges,
               text:
-                "Verification incomplete: " +
+                "未验证 · " +
                 (missing.length ? missing.join(", ") : "unknown checks")
             }
           ]);
         } else {
           setItems(current => fileChanges || current.some(item => item.turnId === turnId && item.role === "tool")
-            ? [...current, {id:"terminal:"+turnId, role:"system", text:"本轮执行已结束。",fileChanges}] : current);
+            ? [...current, {id:"terminal:"+turnId, role:"system", text:String(event.payload?.presentation??"本轮执行已结束。"),fileChanges}] : current);
         }
         return;
       }

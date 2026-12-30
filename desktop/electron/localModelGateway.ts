@@ -370,6 +370,8 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
         let pending="";
         let pendingBytes=0;
         let responseTruncated=false;
+        // Only buffer non-streaming responses, bounded by MAX_JSON_RESPONSE_BYTES.
+        const jsonChunks:Buffer[]=[];
         let requestUsage:ReturnType<typeof readUsage>;
         const bounded=new Transform({transform(chunk:Buffer,_encoding,callback){
           const rejectOutput = (message:string) => {
@@ -379,6 +381,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
           };
           outputBytes+=chunk.length;
           if(outputBytes>responseLimit)return rejectOutput("Gateway response exceeds byte limit");
+          if(!isSse)jsonChunks.push(chunk);
           if(isSse){
             for(let start=0; start<chunk.length;){
               const newline=chunk.indexOf(10,start);
@@ -411,6 +414,13 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
           await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),bounded,res,{signal:controller.signal});
         } finally {
           if(responseTruncated){truncatedRequests++;previousExchange=undefined;}
+        }
+        if(!isSse || pendingBytes){
+          const tail=modelEvent(isSse ? pending+decoder.end() : "data: "+Buffer.concat(jsonChunks).toString("utf8"));
+          requestUsage=tail.usage??requestUsage;
+          lastFinishReason=tail.finishReason??lastFinishReason;
+          if(tail.incomplete&&!responseTruncated){incompleteOutput=true;truncatedRequests++;}
+          if(tail.activity){observed=true;evidence.update(tail.evidence);lastActivityAt=Date.now();}
         }
         if(requestUsage){
           publishContext({...requestUsage,source:"provider"});
@@ -452,11 +462,11 @@ function modelEvent(line:string){
   const none={activity:false,incomplete:false,evidence:"",finishReason:undefined as string|undefined,usage:undefined as ReturnType<typeof readUsage>};
   if(!line.startsWith("data:"))return none;
   try{
-    const value=JSON.parse(line.slice(5)) as {choices?:Array<{delta?:Record<string,unknown>;finish_reason?:string}>;usage?:unknown};
+    const value=JSON.parse(line.slice(5)) as {choices?:Array<{delta?:Record<string,unknown>;message?:Record<string,unknown>;finish_reason?:string}>;usage?:unknown};
     const usage=readUsage(value?.usage);
     if(!Array.isArray(value?.choices))return {...none,usage};
     const evidence=value.choices.flatMap(choice=>{
-      const delta=choice?.delta;
+      const delta=choice?.delta??choice?.message;
       if(!delta)return [];
       const text=[delta.content,delta.reasoning_content,delta.reasoning,delta.thinking].filter(item=>typeof item==="string"&&item.trim().length>0);
       return [...text,...(Array.isArray(delta.tool_calls)?delta.tool_calls.flatMap(tool=>[tool?.function?.name,tool?.function?.arguments]

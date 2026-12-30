@@ -185,12 +185,13 @@ class InMemoryState:
 
         self.touch_thread(thread_id)
 
-    def append_message(self, thread_id: str, *, role: str, content: str, attachments=None, vision_binding=None) -> None:
+    def append_message(self, thread_id: str, *, role: str, content: str, attachments=None, vision_binding=None, receipt=None) -> None:
         if role not in {'user','assistant'} or not self.get_thread(thread_id):
             raise ValueError('Invalid conversation message target')
         if self.store:
             self.store.append_message(thread_id=thread_id,role=role,content=content,created_at=now_iso(),
-                                      attachments=attachments,vision_binding=vision_binding)
+                                      attachments=attachments,vision_binding=vision_binding,receipt=receipt)
         self._messages.setdefault(thread_id, []).append({'role':role,'content':content,
+            **({'receipt':receipt} if receipt else {}),
             **({'attachments':attachments,'vision_binding':vision_binding} if attachments else {})})
         self.touch_thread(thread_id)

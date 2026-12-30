@@ -16,6 +16,29 @@ const send=(gateway:{port:number;token:string},content="fixture")=>fetch(`http:/
 });
 const chunk=(delta:unknown)=>"data: "+JSON.stringify({choices:[{delta}]})+"\n\n";
 
+it.each([false,true])("honors configured foreground calls beyond 32, including JSON usage (custom=%s)",async customBudget=>{
+  const catalog:ModelCatalog={
+    connections:[{connection_id:"fixture",display_name:"Fixture",provider_type:"openai_compatible",
+      base_url:"http://127.0.0.1:1/v1",credential_reference:null,enabled:true}],
+    profiles:[{model_profile_id:"fixture",connection_id:"fixture",model_id:model,display_name:model,max_output_tokens:128}],
+  };
+  const reserve=vi.fn(async()=>{});
+  const reply=JSON.stringify({choices:[{message:{content:"ok"},finish_reason:"stop"}],
+    usage:{prompt_tokens:10,completion_tokens:2,total_tokens:12}});
+  const gateway=await startOpenCodeModel(catalog,{budget:{api_calls:34,global_api_calls:40,api_tokens:50000,
+    global_api_tokens:50000}},{},"fixture",{api_calls:7},reserve,[],undefined,undefined,
+    async()=>new Response(reply,{headers:{"content-type":"application/json"}}),undefined,{foreground:true,customBudget});
+  try{
+    const config=JSON.parse(gateway.configContent).providers.fixture.settings;
+    const endpoint={port:Number(new URL(config.baseURL).port),token:config.apiKey};
+    for(let i=1;i<=33;i++)expect(await (await send(endpoint,"turn "+i)).text()).toBe(reply);
+    expect((await send(endpoint,"exhausted")).status).toBe(403);
+    expect(gateway.usage().interruption?.status).toBe(429);
+    expect(gateway.usage().actualUsage).toEqual({requests:33,input:330,output:66,total:396});
+    expect(reserve).toHaveBeenCalledTimes(33);
+  }finally{await gateway.close();}
+});
+
 it("keeps provider-default thinking unless a compatible profile explicitly configures it",async()=>{
   const observed:unknown[]=[];
   for(const setting of [undefined,"auto","on","off"] as const){

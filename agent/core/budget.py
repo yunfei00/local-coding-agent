@@ -125,6 +125,15 @@ class BudgetGuard:
         # API accounting stays byte-conservative. Local context fitting reuses the
         # v0.3 character estimator; its accuracy is explicitly approximate.
         context_estimate = request_context_estimate(messages,tools,output_limit) if route == "api" else (input_estimate + 3) // 4 + output_limit
+        if role == "vision-observer":
+            # A JPEG is tokenized as an image, not as its base64 transport.
+            # Preserve the full conservative reservation for billing above.
+            images = [part["image_url"]["url"] for msg in messages if isinstance(msg.get("content"), list)
+                      for part in msg["content"] if isinstance(part, dict) and part.get("type") == "image_url"
+                      and isinstance(part.get("image_url"), dict)
+                      and str(part["image_url"].get("url", "")).startswith("data:image/jpeg;base64,")]
+            divisor = 2 if route == "api" else 4
+            context_estimate += sum(4096 - len(url)//divisor for url in images)
         if context_estimate > context_window:
             raise ProviderError("MODEL_CONTEXT_LIMIT", "Conservative request estimate exceeds model context. Reduce context or choose a larger configured window.")
         cost = (input_estimate * (input_price or 0) + output_limit * (output_price or 0)) / 1_000_000

@@ -73,6 +73,13 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
                                   turn="turn_fixture", session="session_fixture", message="message_fixture",
                                   call=call, command=command, cwd=workdir, seconds=15, goal="Check fixture")
 
+    async def test_shell_timeout_follows_saved_task_budget(self):
+        for seconds in (300, 86400):
+            result = await self.request("task.external.shell.prepare", project_id=self.project.id,
+                turn="turn_fixture", session="session_fixture", message="message_fixture", call=f"call_{seconds}",
+                command="Write-Output ok", cwd=".", seconds=seconds, goal="Check fixture")
+            self.assertEqual(result["payload"]["seconds"], min(seconds, self.server.tasks.settings()["budget"]["task_seconds"]))
+
     async def test_open_code_reports_only_changes_from_the_bound_turn(self):
         (self.repo / "existing.md").write_text("already here\n", encoding="utf-8")
         scope = {"project_id": self.project.id, "turn": "turn_changes_fixture"}
@@ -91,6 +98,66 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
                       {"path": "value.py", "kind": "modified"}, {"path": "新增.txt", "kind": "added"}]})
         used = await self.request("task.external.changes.after", **scope)
         self.assertFalse(used["payload"]["available"])
+
+    async def test_receipts_round_trip_without_arguments_or_private_files(self):
+        receipt = {"tools":[{"name":"shell","status":"completed","durationMs":1201,"exitCode":0,
+                             "arguments":{"command":"do-not-store"},"stdout":"do-not-store"}],
+                   "file_changes":{"files":[{"path":"dist/report.pptx","kind":"added"},
+                                            {"path":".env","kind":"added"}]}}
+        await self.request("turn.record_external",project_id=self.project.id,role="assistant",content="done",receipt=receipt)
+        self.project.state.refresh_messages(self.thread.id)
+        saved = self.project.state.get_messages(self.thread.id)[-1]["receipt"]
+        self.assertEqual(saved["tools"],[{"name":"shell","status":"completed","durationMs":1201,"exitCode":0}])
+        self.assertEqual(saved["file_changes"]["files"],[{"path":"dist/report.pptx","kind":"added"}])
+
+    async def test_chat_includes_office_deliverables_and_rejects_invalid_pptx(self):
+        scope = {"project_id": self.project.id,"turn":"turn_deck"}
+        await self.request("task.external.changes.before", **scope)
+        for name in ("dist","build","release"):
+            (self.repo/name).mkdir()
+            (self.repo/name/"report.pptx").write_bytes(b"broken")
+            (self.repo/name/"junk.js").write_text("generated")
+        result = (await self.request("task.external.changes.after",**scope))["payload"]
+        self.assertEqual(result["total"],3)
+        self.assertFalse(result["presentation"]["ok"])
+
+    async def test_unrelated_tests_cannot_pass_broken_or_missing_deck(self):
+        response = await self.request("task.external.prepare",goal="Create report.pptx")
+        task = response["payload"]["task"]
+        folder = Path(task["workspace"])
+        (folder/"value.py").write_text("value = 2\n")
+        for attempt in range(2):
+            if attempt:
+                await self.request("task.external.prepare",task_id=task["id"],confirm_workspace=True)
+                (folder/"report.pptx").write_bytes(b"not a presentation")
+            result = (await self.request("task.external.finish",task_id=task["id"],outcome="succeeded"))["payload"]["task"]
+            self.assertEqual(result["status"],"paused")
+            self.assertTrue(result["verification"][0]["ok"])
+            self.assertFalse(result["report"]["passed"])
+            self.assertEqual(result["verification"][-1]["command"],"PPTX structure")
+
+    async def test_verification_preferences_do_not_run_project_tests(self):
+        for level in ("none","manual","basic"):
+            response = await self.request("task.external.prepare",goal="edit",config={"verification_level":level})
+            task = response["payload"]["task"]
+            (Path(task["workspace"])/"value.py").write_text("value = 3\n")
+            result = (await self.request("task.external.finish",task_id=task["id"],outcome="succeeded"))["payload"]["task"]
+            if level=="basic":
+                self.assertEqual(result["verification"][0]["command"],"Python / JSON syntax")
+                self.assertTrue(result["report"]["passed"])
+            else:
+                self.assertEqual(result["status"],"paused")
+                self.assertFalse(result["report"]["verified"])
+                self.assertEqual(result["verification"],[])
+
+    async def test_bom_manifest_is_discovered_and_frozen(self):
+        from agent.core.verification import acceptance_snapshot, acceptance_changes, discover_commands
+        manifest = self.repo/"package.json"
+        manifest.write_text('{"scripts":{"test":"node test.js"}}',encoding="utf-8-sig")
+        self.assertIn("npm run test",discover_commands(self.repo,[]))
+        baseline = acceptance_snapshot(self.repo)
+        manifest.write_text('{"scripts":{"test":"echo changed"}}',encoding="utf-8-sig")
+        self.assertIn("package.json",acceptance_changes(self.repo,baseline))
 
     async def test_opencode_shell_executes_bound_command_in_approved_directory_once(self):
         nested = self.repo / "work space"
@@ -408,6 +475,57 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
                                       confirm_workspace=True))["payload"]["task"]
         self.assertEqual(resumed["workspace"], str(workspace))
         self.assertEqual(artifact.stat().st_mtime_ns, before)
+
+    @unittest.skipUnless(sys.platform == "win32", "Requires real Windows desktop APIs")
+    async def test_open_code_observer_upload_requires_consent_and_receives_jpeg(self):
+        import base64
+        from io import BytesIO
+        from PIL import Image
+        from agent.llm.base import ProviderChunk
+        from windows_desktop_support import require_test_desktop
+        require_test_desktop()
+        self.server.permissions.set_mode("full_access")
+        profile = {**PROFILE, "supports_vision":True}
+        await self.request("task.catalog.update",catalog={"connections":[CONNECTION],"profiles":[profile]})
+        received = []
+        class Observer:
+            provider_name = "observer-fixture"
+            supports_vision = True
+            async def stream_chat(self, *, model, messages, tools=None):
+                image = messages[-1]["content"][-1]["image_url"]["url"]
+                with Image.open(BytesIO(base64.b64decode(image.split(",")[1]))) as decoded:
+                    decoded.load()
+                    received.append((model, tools, decoded.format))
+                yield ProviderChunk(content='{"observations":["Settings"],"errors":[]}',done=True)
+
+        self.server.tasks.provider_factory_override = lambda route, selected: Observer()
+        consent = []
+        async def approve(*args, **kwargs):
+            if kwargs["arguments"].get("share_with_model"):
+                consent.append(kwargs["arguments"]["upload_destination"]["model_id"])
+                if len(consent) == 1:
+                    return "deny"
+            return "allow_once"
+        self.server.approvals.request = approve
+        title = "Vision " + self.repo.parent.name
+        gui = {"command":'powershell.exe -NoProfile -STA -File app.ps1 -StatePath "' + str(self.repo.parent/"state.json") +
+               '" -Title "' + title + '"', "window_title":title,"timeout_seconds":90,
+               "steps":[{"tool":"desktop_click","arguments":{"selector":{"automation_id":"SettingsButton"}}},
+                        {"tool":"desktop_wait","arguments":{"selector":{"automation_id":"StatusLabel"},
+                         "state":"name","expected":"Settings ready","seconds":3}}]}
+        response = await self.request("task.external.prepare", goal="Verify settings", config={
+            "vision_profile_id":profile["model_profile_id"],"gui_verification":gui,"verification_commands":["git diff --check"]})
+        task = response["payload"]["task"]
+        (Path(task["workspace"])/"app.ps1").write_bytes((ROOT/"manual-fixtures/m3-windows-gui/app.ps1").read_bytes())
+        denied = (await self.request("task.external.finish",task_id=task["id"],outcome="succeeded"))["payload"]["task"]
+        self.assertEqual(denied["verification"][-1]["error_code"], "APPROVAL_DENIED",denied["verification"])
+        self.assertFalse(received)
+        await self.request("task.external.prepare",task_id=task["id"],confirm_workspace=True)
+        done = (await self.request("task.external.finish",task_id=task["id"],outcome="succeeded"))["payload"]["task"]
+        self.assertTrue(done["report"]["passed"], done["verification"])
+        self.assertEqual(received, [(profile["model_id"],None,"JPEG")])
+        self.assertEqual(consent,[profile["model_id"]]*2)
+        self.assertEqual(done["usage"]["api_calls"],1)
 
     @unittest.skipUnless(sys.platform == "win32", "Requires real Windows desktop APIs")
     async def test_open_code_task_verifies_owned_real_gui_after_repair(self):

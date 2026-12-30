@@ -270,8 +270,13 @@ async function main() {
       if (modelLimits && requestText.includes("TIMEOUT_NO_FIRST_OUTPUT_FIXTURE")) {
         return; // Hold upstream headers until the gateway cancels the request.
       }
-      if (modelLimits && requestText.includes("LIMIT_FILE_FIXTURE")) {
+      const brokenDeck=modelLimits && requestText.includes("BROKEN_DECK_FIXTURE");
+      if (modelLimits && (brokenDeck || requestText.includes("LIMIT_FILE_FIXTURE"))) {
         if (thisTurn.some(message=>message.role==="tool")) {
+          if(brokenDeck){
+            res.writeHead(200,{"Content-Type":"text/event-stream"});
+            return res.end(delta({role:"assistant",content:"DECK_WRITTEN"},null)+delta({},"stop")+"data: [DONE]\n\n");
+          }
           res.writeHead(429,{"Content-Type":"application/json","Retry-After":"0"});
           return res.end(JSON.stringify({error:{code:"insufficient_quota",message:"Token-plan quota has been exhausted"}}));
         }
@@ -280,7 +285,8 @@ async function main() {
         assert(key,"The native write tool must advertise its path field");
         res.writeHead(200,{"Content-Type":"text/event-stream"});
         return res.end(delta({role:"assistant",tool_calls:[{index:0,id:"limit-file-write",type:"function",function:{
-          name:"write",arguments:JSON.stringify({[key]:path.join(project,"v2-tool.txt"),content:"FILE_PRESERVED_AFTER_LIMIT\n"}),
+          name:"write",arguments:JSON.stringify({[key]:path.join(project,brokenDeck?"broken.pptx":"v2-tool.txt"),
+            content:brokenDeck?"broken file":"FILE_PRESERVED_AFTER_LIMIT\n"}),
         }}]},null)+delta({},"tool_calls")+"data: [DONE]\n\n");
       }
       if (modelLimits && requestText.includes("LIMIT_CONTINUE_FIXTURE")) {
@@ -478,7 +484,8 @@ async function main() {
             window.openc.push({type:"approval.error",message:String(error)}));
           return;
         }
-        const allowedEdit = e.payload?.tool === "edit" && /v2-tool\.txt|calculator\.py/.test(JSON.stringify(e.payload?.arguments));
+        const allowedEdit = e.payload?.tool === "edit" && (/v2-tool\.txt|calculator\.py/.test(JSON.stringify(e.payload?.arguments)) ||
+          (!online && /broken\.pptx/.test(JSON.stringify(e.payload?.arguments))));
         const ownedWorktree = e.payload?.tool === "git_worktree_create" && /^task-/.test(e.payload?.arguments?.task_name ?? "");
         const fixtureShell = ["shell","bash"].includes(e.payload?.tool) &&
           e.payload?.arguments?.resources?.length === 1 &&
@@ -610,8 +617,19 @@ async function main() {
   if (modelLimits) {
     await page.locator(".model-select").selectOption("profile:model-limits-fixture");
     await checkLimits(page);
+    const invalid=await sendChat(page,"BROKEN_DECK_FIXTURE create broken.pptx",undefined,"turn.failed",30000);
+    assert.equal(invalid.partial,true);
+    assert.equal(invalid.verified,false);
+    assert.match(invalid.message,/PPTX 文件结构/);
+    assert.equal(fs.readFileSync(path.join(project,"broken.pptx"),"utf8").trim(),"broken file");
+    checks.push("Rejected and preserved a corrupt presentation written by OpenCode despite a successful model response");
     await checkTimeouts(page);
     await checkForegroundTokenAccounting(page);
+    await page.reload();
+    await page.locator(".turn-file-list").filter({hasText:"v2-tool.txt"}).first().waitFor({timeout:15_000});
+    await page.locator(".tool-toggle").filter({hasText:/write.*Completed/}).first().waitFor({timeout:15_000});
+    assert.equal(await page.locator(".tool-toggle").filter({hasText:/Running|Queued/}).count(),0);
+    checks.push("Restored terminal tool cards and file changes from SQLite after renderer reload");
     return;
   }
   if (liveTask && !online) {

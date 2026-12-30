@@ -190,6 +190,10 @@ class SQLiteStore:
             message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
             binding TEXT NOT NULL, attachments TEXT NOT NULL
         )""")
+        self.connection.execute("""CREATE TABLE IF NOT EXISTS message_receipts (
+            message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+            receipt TEXT NOT NULL
+        )""")
         self.connection.execute("PRAGMA user_version = " + str(SCHEMA_VERSION))
         self.connection.commit()
 
@@ -465,6 +469,7 @@ class SQLiteStore:
         commit: bool = True,
         attachments=None,
         vision_binding=None,
+        receipt=None,
     ) -> None:
         result = self.connection.execute(
             """
@@ -476,13 +481,17 @@ class SQLiteStore:
         if attachments:
             self.connection.execute("INSERT INTO message_images VALUES (?, ?, ?)",
                                     (result.lastrowid, vision_binding, json.dumps(attachments, ensure_ascii=False)))
+        if receipt:
+            self.connection.execute("INSERT INTO message_receipts VALUES (?, ?)",
+                                    (result.lastrowid, json.dumps(receipt, ensure_ascii=False)))
         if commit:self.connection.commit()
 
     def list_messages(self, thread_id: str) -> list[dict]:
         rows = self.connection.execute(
             """
-            SELECT role, content, attachments, binding
-            FROM messages LEFT JOIN message_images ON message_id=messages.id
+            SELECT role, content, attachments, binding, receipt
+            FROM messages LEFT JOIN message_images ON message_images.message_id=messages.id
+            LEFT JOIN message_receipts ON message_receipts.message_id=messages.id
             WHERE thread_id = ?
             ORDER BY id ASC
             """,
@@ -492,6 +501,7 @@ class SQLiteStore:
             {
                 "role": str(row["role"]),
                 "content": str(row["content"]),
+                **({"receipt":json.loads(row["receipt"])} if row["receipt"] else {}),
                 **({"attachments":json.loads(row["attachments"]), "vision_binding":row["binding"]} if row["attachments"] else {}),
             }
             for row in rows

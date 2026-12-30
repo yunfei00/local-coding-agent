@@ -87,7 +87,7 @@ class OpenCodeShell:
         command, workdir, timeout = (payload.get(key) for key in ("command", "cwd", "seconds"))
         if (not isinstance(command, str) or not command.strip() or len(command) > 8000 or "\0" in command
                 or not isinstance(workdir, str) or not workdir or len(workdir) > 2048 or "\0" in workdir
-                or type(timeout) is not int or not 1 <= timeout <= 120):
+                or type(timeout) is not int or not 1 <= timeout <= 86400):
             raise ValueError("Invalid Shell command, working directory or timeout")
         task_id = payload.get("task_id")
         if task_id:
@@ -97,6 +97,8 @@ class OpenCodeShell:
             project_view = await managed_workspace(self.service, task, project)
         else:
             project_view = project
+        budget = task["config"]["budget"] if task_id else self.service.settings()["budget"]
+        timeout = min(timeout, budget["task_seconds"])
         root = project_view.workspace.root
         workspace = Workspace(root)
         cwd = workspace.resolve(workdir, must_exist=True)

@@ -121,17 +121,22 @@ def infer_intent(previous, tool, *, changed_paths=(), read_only=False, operation
     return "analysis" if read_only or tool else previous or "question"
 
 
-def workspace_snapshot(root):
+def workspace_snapshot(root, *, include_deliverables=False):
     """Bounded metadata plus safe-source digests; never persist file contents."""
     from agent.core.project_files import ProjectFiles,EXTENSIONS,MAX_BYTES
     root=Path(root).resolve()
     policy=ProjectFiles(root);result={};hashed_bytes=0
     excluded = {'.git','.runtime','node_modules','.venv','venv','__pycache__','.pytest_cache','.mypy_cache','.ruff_cache','dist','build','release','coverage','validation-reports'}
+    outputs = {'build', 'dist', 'release'} if include_deliverables else set()
+    excluded -= outputs
     for directory, dirs, files in os.walk(root,followlinks=False):
         dirs[:] = [d for d in dirs if d not in excluded and not d.lower().endswith(('.egg-info','.dist-info'))
                    and not (Path(directory)/d).is_symlink() and not getattr(Path(directory)/d, "is_junction", lambda: False)()]
+        outputs_only = outputs.intersection(Path(directory).relative_to(root).parts)
         for name in files:
             path = Path(directory)/name
+            if outputs_only and path.suffix.lower() not in {'.pptx','.xlsx','.docx','.pdf'}:
+                continue
             if path.is_symlink():
                 continue
             try:

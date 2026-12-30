@@ -478,6 +478,10 @@ class TaskService:
                             raise ValueError("Only independently verified tasks can be accepted")
                         # Revalidation after manual editing is required, never accept a stale Diff.
                         view = self.task_project(task, project)
+                        if "deck_fingerprints" in task["report"]:
+                            from agent.core.presentation_check import deck_snapshot, fingerprints
+                            if fingerprints(await asyncio.to_thread(deck_snapshot, view.workspace.root)) != task["report"]["deck_fingerprints"]:
+                                raise ValueError("PPTX changed since verification. Reopen and verify again.")
                         current = await view.tools.execute("git_diff", {})
                         if current.to_dict().get("stdout", "") != task["report"].get("diff", "") or await self.workspace_fingerprint(view) != task["report"].get("workspace_fingerprint"):
                             raise ValueError("Diff changed since verification. Reopen and verify again.")

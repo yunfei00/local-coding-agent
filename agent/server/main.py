@@ -1936,7 +1936,10 @@ class AgentServer:
                 if role != "user" or not valid_image_references(attachments, binding):
                     await self.send_error(ws, "INVALID_IMAGE_REFERENCE", "Invalid image references.", request_id=request_id, thread_id=thread_id)
                     return
-            project.state.append_message(thread_id, role=role, content=content, attachments=attachments, vision_binding=binding)
+            from agent.persistence.turn_receipt import clean_receipt
+            receipt = clean_receipt(payload.get("receipt"), self._exact_secrets()) if role == "assistant" else None
+            project.state.append_message(thread_id, role=role, content=content, attachments=attachments, vision_binding=binding,
+                                         receipt=receipt)
             await ws.send_json(envelope("turn.recorded", {"role": role}, request_id=request_id, thread_id=thread_id))
             return
 
@@ -4808,6 +4811,13 @@ class AgentServer:
                 tool_name=call.name,arguments=review_arguments,reason='上次操作在重启前未确认结果；检查现状后明确批准本次重试。',risk='uncertain_operation')
             if decision == APPROVAL_DENY:
                 return {'ok':False,'error':{'code':'APPROVAL_DENIED'},'summary':'未确认操作未获重试授权。','changed_paths':[]}
+        if (autonomous and call.name == 'desktop_screenshot' and call.arguments.get('share_with_model')
+                and desktop_destination and not verdict.requires_approval):
+            decision = await self.approvals.request(ws, turn_id=turn_id, thread_id=thread_id, approval_key=call_id,
+                tool_name=call.name, arguments=review_arguments, risk='desktop_share',
+                reason='本次独立验收将向指定模型发送遮盖后的窗口截图，可能产生费用。请确认发送目标和窗口内容。')
+            if decision == APPROVAL_DENY:
+                return {'ok':False, 'summary':'未授权发送截图', 'error':{'code':'APPROVAL_DENIED'}}
         if verdict.requires_approval:
             decision = await self.approvals.request(ws, turn_id=turn_id, thread_id=thread_id,
                 approval_key=(call_id if verdict.risk in {'desktop_fresh','high_risk','desktop_share'} else verdict.approval_key or call_id), tool_name=call.name,

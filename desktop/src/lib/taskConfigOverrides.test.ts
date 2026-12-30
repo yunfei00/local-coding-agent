@@ -4,6 +4,9 @@ import {taskConfigOverrides, TaskConfig, longTaskBudget, defaultModelOutput, cod
 const saved: TaskConfig = {strategy:"local-only", budget:{api_calls:0,api_tokens:0,global_api_calls:30}, verification_commands:[], roles:{planner:{route:"local",model:"old",model_profile_id:"local-old",context_window:32768,output_limit:1024,tool_mode:"auto",input_price:null,output_price:null}}};
 
 describe("Task edits over latest Settings", () => {
+  it("forwards an explicit verification choice without sending cached defaults",()=>{
+    expect(taskConfigOverrides(saved,{...saved,verification_level:"none"})).toEqual({verification_level:"none"});
+  });
   it('uses a coding output default for new API profiles while keeping the local default', () => {
     expect(defaultModelOutput('openai_compatible')).toBe(8192);
     expect(defaultModelOutput('ollama')).toBeNull();
