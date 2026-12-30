@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {mkdtemp,mkdir,readFile,writeFile,rm} from "node:fs/promises";
+import {mkdtemp,mkdir,readFile,writeFile,rm,symlink} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {PluginLibrary} from "./pluginLibrary";
@@ -30,6 +30,20 @@ describe("personal plugin library",()=>{
       await lib.remove("qa");
       expect((await lib.native(new Set())).ids.size).toBe(0);
       expect(await readFile(path.join(source,"SKILL.md"),"utf8")).toBe("edited after installation");
+    }finally{await rm(root,{recursive:true,force:true});}
+  });
+  it("rejects junctions in both the chosen directory and its ancestors before normalization",async()=>{
+    const root=await mkdtemp(path.join(tmpdir(),"lca-plugin-"));
+    try{
+      const lib=new PluginLibrary(path.join(root,"managed"));
+      const source=path.join(root,"original");
+      const link=path.join(root,"alias");
+      await mkdir(path.join(source,"nested"),{recursive:true});
+      await symlink(source,link,process.platform==="win32"?"junction":"dir");
+      for(const directory of [link,path.join(link,"nested")]){
+        await expect(lib.install({directory})).rejects.toThrow(/链接/);
+      }
+      expect((await lib.list()).every(item=>!item.installed)).toBe(true);
     }finally{await rm(root,{recursive:true,force:true});}
   });
   it("rejects invalid identities and external skill paths",async()=>{

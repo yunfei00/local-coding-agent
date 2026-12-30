@@ -12,6 +12,18 @@ const bundled=[
     ["meeting-actions","从会议记录提炼待办，按负责人、任务、截止时间制表。未分配的任务单列，不发送任何消息。"]]}
 ];
 
+// Windows may hand us a short (8.3) path for a user-selected directory.
+// Inspect the original chain before resolving it, then validate children strictly.
+async function importRoot(folder:string){
+  if(!path.isAbsolute(folder))throw new Error("请选择完整的插件目录路径");
+  const selected=path.resolve(folder);
+  for(let parent=selected;;parent=path.dirname(parent)){
+    const info=await lstat(parent);
+    if(info.isSymbolicLink()||!info.isDirectory())throw new Error("插件目录不能包含链接或非目录项");
+    if(path.dirname(parent)===parent)break;
+  }
+  return checked(await realpath(selected));
+}
 async function checked(target:string,folder=true){
   const info=await lstat(target);
   if(info.isSymbolicLink()||path.relative(target,await realpath(target))||
@@ -81,7 +93,7 @@ export class PluginLibrary {
           await rm(dir,{recursive:true});
         }
       }else{
-        const root=await checked(input.directory);
+        const root=await importRoot(input.directory);
         const file=await optional(path.join(root,".plugin","plugin.json"))||
           await optional(path.join(root,".codex-plugin","plugin.json"))||path.join(root,"plugin.json");
         const source=await manifest(file);
