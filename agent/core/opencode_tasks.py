@@ -15,6 +15,52 @@ from agent.server.protocol import envelope, new_id
 from agent.core.budget import BudgetExceeded, check_api_scope
 
 
+async def capture_workspace_changes(service, ws, project, thread_id, payload, *, before):
+    from agent.core.project_files import private_name
+    from agent.core.unified_runtime import changed_since_snapshot, workspace_snapshot
+
+    turn, task_id = payload.get("turn"), payload.get("task_id")
+    if not isinstance(turn, str) or not re.fullmatch(r"turn_[a-zA-Z0-9_-]{1,100}", turn):
+        raise ValueError("Invalid OpenCode turn for file changes")
+    scope = (project.id, thread_id, turn, task_id)
+    if before:
+        service.external_change_baselines.pop(ws, None)
+        view = project
+        if task_id:
+            task = service.runtime.get(task_id)
+            if task["thread_id"] != thread_id or task.get("status") != "executing":
+                raise ValueError("Task workspace does not belong to the current execution")
+            view = await managed_workspace(service, task, project)
+        root = view.workspace.root
+    else:
+        saved = service.external_change_baselines.get(ws)
+        if not saved or saved[0] != scope:
+            return {"available": False}
+        _, root, baseline = service.external_change_baselines.pop(ws)
+    if not root.is_dir():
+        return {"available": False}
+    try:
+        current = await asyncio.wait_for(asyncio.to_thread(workspace_snapshot, root), timeout=3)
+    except (OSError, TimeoutError, ValueError):
+        return {"available": False}
+    if before:
+        service.external_change_baselines[ws] = (scope, root, current)
+        return {"available": True}
+
+    marker = ".lca-snapshot-incomplete"
+    secrets = tuple(s for s in service.server._exact_secrets() if len(s) >= 8)
+    files = []
+    for name in sorted(changed_since_snapshot(baseline, current)):
+        if name == marker or len(name) > 512 or any(private_name(part) for part in Path(name).parts):
+            continue
+        if any(secret in name for secret in secrets):
+            continue
+        kind = "added" if name not in baseline else "deleted" if name not in current else "modified"
+        files.append({"path": name, "kind": kind})
+    return {"available": True, "files": files[:60], "total": len(files),
+            "limited": marker in baseline or marker in current or len(files) > 60}
+
+
 async def prepare_task(service, ws, project, thread_id, payload):
     runtime = service.runtime
     task_id = payload.get("task_id")

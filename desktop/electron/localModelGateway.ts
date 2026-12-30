@@ -120,6 +120,7 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   let interruption: ModelInterruption | undefined;
   let lastStatus:number|undefined;
   let failure:string|undefined;
+  let closing:Promise<void>|undefined;
   const active=new Set<AbortController>();
   const server=createServer(async(req,res)=>{
     const reject=(status:number,reason?:string,metadata?:{code?:unknown;param?:unknown})=>{
@@ -431,10 +432,10 @@ export async function startCompatibleGateway(model:string,endpoint:CompatibleEnd
   const address=server.address();
   if(!address||typeof address==="string")throw new Error("Gateway address unavailable");
   return {port:address.port,token,deadline,usage:()=>({requests,upstreamRequests,providerRetries,imageRequests,restoredImages,lastImageCount,lastSource,bytes,reserved,lastStatus,
-    failure,interruption,incompleteOutput,truncatedRequests,lastRequestedOutput,lastFinishReason,lastActivityAt,actualUsage:{...actualUsage}}),close:async()=>{
+    failure,interruption,incompleteOutput,truncatedRequests,lastRequestedOutput,lastFinishReason,lastActivityAt,actualUsage:{...actualUsage}}),close:()=>closing??=(async()=>{
     closed=true;for(const c of active)c.abort();
     await new Promise<void>((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();});
-  }};
+  })()};
 }
 
 function readUsage(value:unknown){

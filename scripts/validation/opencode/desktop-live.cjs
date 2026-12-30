@@ -75,6 +75,9 @@ let modelRequests = 0;
 let toolRequests = 0;
 let nativeShellResult = false;
 const deniedShellCommand = "Set-Content -LiteralPath denied-shell.txt -Value unexpected";
+const timelineShellCommand = process.platform==="win32"
+  ? "Get-Item -LiteralPath timeline.ps1 | Format-Table Name; Set-Content -LiteralPath shell-receipt.txt -Value fixture"
+  : "ls timeline.ps1; printf fixture > shell-receipt.txt";
 const autoCommitSubject = "OpenCode full access fixture";
 const autoCommitCommand = 'git commit -m "' + autoCommitSubject + '"';
 let cancelledProviderStream = false;
@@ -330,6 +333,27 @@ async function main() {
           function:{name:"shell",arguments:JSON.stringify({command:autoCommitCommand})}}]},null)
           +delta({},"tool_calls")+"data: [DONE]\n\n");
       }
+      if (requestText.includes("OPENCODE_TIMELINE_FIXTURE") || requestText.includes("OPENCODE_SYSTEM_STOP_FIXTURE")) {
+        const systemStop=requestText.includes("OPENCODE_SYSTEM_STOP_FIXTURE");
+        const steps=thisTurn.filter(message=>message.role==="tool").length;
+        const call=(name,arguments_)=>delta({tool_calls:[{index:0,id:"desktop_timeline_tool_"+steps,type:"function",
+          function:{name,arguments:JSON.stringify(arguments_)}}]},null)+delta({},"tool_calls")+"data: [DONE]\n\n";
+        if(steps===0){
+          const write=request.tools?.find(tool=>tool.function?.name==="write")?.function;
+          const pathField=Object.keys(write?.parameters?.properties??{}).find(key=>/^(filePath|path|file_path)$/.test(key));
+          assert(pathField);
+          res.write(delta({role:"assistant",reasoning_content:"TIMELINE_TEST_REASONING"},null));
+          res.write(delta({content:"TIMELINE_BEFORE_WRITE"},null));
+          return res.end(call("write",{[pathField]:path.join(project,systemStop?"system-progress.txt":"timeline.ps1"),
+            content:"Write-Output TIMELINE_SCRIPT\n"}));
+        }
+        if(steps===1){
+          res.write(delta({role:"assistant",content:"TIMELINE_BEFORE_SHELL"},null));
+          return res.end(call("shell",{command:systemStop?"echo shutdown > system-blocked.txt":timelineShellCommand}));
+        }
+        return res.end(delta({role:"assistant",content:systemStop?"SYSTEM_STOP_UNEXPECTED_CONTINUATION":"TIMELINE_FINAL"},null)
+          +delta({},"stop")+"data: [DONE]\n\n");
+      }
       if (requestText.includes("RESUME_CHECKPOINT_FIXTURE")) {
         resumedPlan = requestText.includes("Verify saved fixture") && requestText.includes("Already wrote fixture") && requestText.includes("checkpoint_id");
         return res.end(delta({role:"assistant",content:"OPEN_CODE_RESUMED_CHECKPOINT"},null)+delta({},"stop")+"data: [DONE]\n\n");
@@ -480,7 +504,7 @@ async function main() {
     });
     const openModels = async window => {
       await window.getByRole("button",{name:"Settings",exact:true}).click();
-      await window.getByRole("button",{name:"Models & Routing",exact:true}).click();
+      await window.getByRole("button",{name:"模型与连接",exact:true}).click();
       return window.getByLabel("Edit model profile",{exact:true});
     };
     const profile = await openModels(page);
@@ -514,7 +538,7 @@ async function main() {
       }});
     },{fixture,profile});
     await page.getByRole("button",{name:"Settings",exact:true}).click();
-    await page.getByRole("button",{name:"Models & Routing",exact:true}).click();
+    await page.getByRole("button",{name:"模型与连接",exact:true}).click();
     const section=page.locator(".settings-section").filter({has:page.getByRole("heading",{name:"Agent 执行策略",exact:true})});
     await section.getByLabel("累计执行预算").selectOption("unlimited-online");
     await section.getByRole("button",{name:"保存执行策略"}).click();
@@ -697,9 +721,12 @@ async function main() {
         assert.equal(execFileSync("git",["log","-1","--format=%s"],{cwd:project,env:testEnv,encoding:"utf8"}).trim(),autoCommitSubject);
         assert.equal(await page.evaluate(()=>window.openc.filter(e=>e.type==="approval.requested").length),0);
         checks.push("A requested local Git commit in confirmed Full Access changed HEAD without a second approval");
+        await checkToolTimeline(page);
+        await checkSystemStop(page);
       } finally {
         await page.evaluate(()=>window.localAgent.setPermission("workspace"));
       }
+      await checkSettingsLayout(page);
       await checkCancellation(page, "OPENCODE_CANCEL_STREAM_FIXTURE");
       await sendChat(page,"OPENCODE_AFTER_CANCEL_FIXTURE","OPEN_CODE_REPLY_AFTER_CANCEL");
       assert(cancelledProviderStream,"Stop must close the upstream model stream");
@@ -810,6 +837,78 @@ async function sendChat(page,prompt,answer,expected="turn.completed",timeout=ana
   if (answer) await page.locator(".message.agent").last().filter({hasText:answer}).waitFor();
   await page.locator(".send-button").waitFor();
   return terminal.payload;
+}
+
+async function checkToolTimeline(page) {
+  const terminal=await sendChat(page,"OPENCODE_TIMELINE_FIXTURE","TIMELINE_FINAL","turn.completed",30_000);
+  assert.equal(fs.readFileSync(path.join(project,"timeline.ps1"),"utf8"),"Write-Output TIMELINE_SCRIPT\n");
+  assert.equal(fs.readFileSync(path.join(project,"shell-receipt.txt"),"utf8").trim(),"fixture");
+  assert.deepEqual(terminal.file_changes?.files,[
+    {path:"shell-receipt.txt",kind:"added"},{path:"timeline.ps1",kind:"added"},
+  ]);
+  const list=page.locator(".message-list");
+  const order=await list.evaluate(el=>[...el.children].map(item=>item.textContent));
+  const indices=[
+    order.findLastIndex(text=>text.includes("TIMELINE_BEFORE_WRITE")),
+    order.findLastIndex(text=>/write · Completed.*timeline\.ps1/.test(text)),
+    order.findLastIndex(text=>text.includes("TIMELINE_BEFORE_SHELL")),
+    order.findLastIndex(text=>text.includes("shell · Completed")),
+    order.findLastIndex(text=>text.includes("TIMELINE_FINAL")),
+    order.findLastIndex(text=>text.includes("本轮执行已结束")),
+  ];
+  assert(indices[0]>=0 && indices.every((value,index)=>index===0 || value>indices[index-1]),JSON.stringify(indices));
+  const changes=list.getByRole("region",{name:"本轮工作区变更",exact:true}).last();
+  await changes.getByText("shell-receipt.txt",{exact:true}).waitFor();
+  await changes.getByText("timeline.ps1",{exact:true}).waitFor();
+  const reasoning=list.locator(".message-reasoning").last();
+  assert.equal(await reasoning.evaluate(el=>getComputedStyle(el).alignSelf),"flex-start");
+  const write=list.locator(".tool-disclosure").filter({hasText:/write · Completed.*timeline\.ps1/});
+  const shortcut=write.getByRole("button",{name:"添加到任务中心",exact:true});
+  assert.equal(await shortcut.count(),0);
+  await write.locator(".tool-toggle").click();
+  await shortcut.waitFor();
+  await write.getByRole("button",{name:"从已写入脚本创建技能草稿",exact:true}).waitFor();
+  const shell=list.locator(".tool-disclosure").filter({hasText:/shell · Completed/}).last();
+  assert.equal(await shell.locator(".tool-toggle").getAttribute("aria-expanded"),"false");
+  await shell.locator(".tool-toggle").click();
+  await shell.locator(".terminal-output").filter({hasText:"timeline.ps1"}).waitFor();
+  checks.push("Assistant text and real tools appeared in order, with collapsed Shell output and script actions inside the file card");
+}
+
+async function checkSystemStop(page) {
+  const before=modelRequests;
+  const failed=await sendChat(page,"OPENCODE_SYSTEM_STOP_FIXTURE",undefined,"turn.failed",30_000);
+  assert.equal(failed.code,"SHELL_POLICY_SYSTEM");
+  assert.equal(failed.partial,true);
+  assert.equal(failed.verified,false);
+  assert.deepEqual(failed.file_changes?.files,[{path:"system-progress.txt",kind:"added"}]);
+  assert.match(failed.message,/本轮已停止.*Shell 未执行/);
+  assert.equal(modelRequests,before+2,"The system policy stop must prevent another model request");
+  assert.equal(fs.readFileSync(path.join(project,"system-progress.txt"),"utf8"),"Write-Output TIMELINE_SCRIPT\n");
+  assert(!fs.existsSync(path.join(project,"system-blocked.txt")));
+  const blocked=page.locator(".tool-toggle").filter({hasText:/shell · Failed.*SHELL_POLICY_SYSTEM/});
+  assert.equal(await blocked.count(),1);
+  assert.equal(await page.locator(".tool-toggle").filter({hasText:/Running|Queued/}).count(),0);
+  checks.push("A system policy hit stopped the turn, preserved completed work, and prevented another provider call");
+}
+
+async function checkSettingsLayout(page) {
+  await page.getByRole("button",{name:"Settings",exact:true}).click();
+  assert.equal(await page.getByRole("button",{name:"Provider",exact:true}).count(),0);
+  await page.getByRole("button",{name:"模型与连接",exact:true}).click();
+  await page.getByLabel("Model connection",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"关于",exact:true}).click();
+  await page.getByRole("heading",{name:"软件更新",exact:true}).waitFor();
+  await page.getByRole("heading",{name:"OpenCode 运行时",exact:true}).waitFor();
+  const dataCard=page.getByRole("region",{name:"应用数据",exact:true});
+  await dataCard.getByRole("button",{name:"备份应用数据",exact:true}).click();
+  const backup=dataCard.getByRole("status").filter({hasText:"备份已保存到 "});
+  await backup.waitFor({timeout:20_000});
+  const destination=(await backup.innerText()).slice("备份已保存到 ".length);
+  assert.equal(path.relative(data,destination).startsWith(".."),false);
+  assert(fs.existsSync(destination),"The isolated settings backup must really exist");
+  await page.locator(".settings-header").getByRole("button",{name:"Close",exact:true}).click();
+  checks.push("Settings merged model connections, separated About controls, and wrote an actual isolated backup");
 }
 
 async function checkLimits(page) {

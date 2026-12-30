@@ -2,7 +2,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from agent.permissions.policy import PermissionPolicy, PermissionMode
+from agent.permissions.policy import PermissionPolicy, PermissionMode, command_risk
 from agent.tools.workspace import Workspace
 
 
@@ -24,6 +24,13 @@ class ShellGateTests(unittest.TestCase):
                     result = self.judge(command, tool=tool)
                     self.assertTrue(result.allowed)
                     self.assertFalse(result.requires_approval)
+
+    def test_powershell_output_formatters_do_not_match_disk_format(self):
+        for formatter in ("Format-Table", "Format-List", "Format-Wide", "Format-Custom"):
+            with self.subTest(formatter=formatter):
+                self.assertIsNone(command_risk(f"Get-ChildItem | {formatter}"))
+                self.assertEqual(command_risk(f"Get-ChildItem | {formatter}; format.com")[0], "system_admin")
+        self.assertEqual(command_risk("format.exe")[0], "system_admin")
 
     def test_remote_publication_requires_intent_and_fresh_approval(self):
         for tool in ("run_command", "start_process"):

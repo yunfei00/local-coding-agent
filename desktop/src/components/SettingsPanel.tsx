@@ -55,7 +55,6 @@ type Tab =
   | "about"
   | "general"
   | "network"
-  | "provider"
   | "models"
   | "agent"
   | "context"
@@ -79,8 +78,7 @@ const tabs: Array<{ id: Tab; label: string }> = [
   { id: "network", label: "网络与代理" },
   { id: "general", label: "常规" },
   { id: "about", label: "关于" },
-  { id: "provider", label: "Provider" },
-  { id: "models", label: "Models & Routing" },
+  { id: "models", label: "模型与连接" },
   { id: "agent", label: "Agent" },
   { id: "context", label: "Context" },
   { id: "skills", label: "Skills 技能" },
@@ -162,6 +160,9 @@ export function SettingsPanel({
     thread: true
   });
   const [busy, setBusy] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupMessage, setBackupMessage] = useState("");
+  const [backupError, setBackupError] = useState("");
   const [permissionScope,setPermissionScope]=useState("global");
   const [permissionTask,setPermissionTask]=useState("");
   const [authorization,setAuthorization]=useState<{global:string;projects:Record<string,string>;tasks:Record<string,string>}|null>(null);
@@ -169,6 +170,21 @@ export function SettingsPanel({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // v2.0.0 RC2: OpenCode gate switch removed; OpenCode is always the formal engine.
+
+  async function backupData() {
+    setBackupBusy(true);
+    setBackupMessage("");
+    setBackupError("");
+    try {
+      const {payload} = await window.localAgent.backupData();
+      if (typeof payload?.path !== "string") throw new Error("无法确认备份文件位置");
+      setBackupMessage("备份已保存到 " + payload.path);
+    } catch (cause) {
+      setBackupError(String(cause));
+    } finally {
+      setBackupBusy(false);
+    }
+  }
 
   const loadRules = async () => {
     try {
@@ -527,10 +543,25 @@ export function SettingsPanel({
             </div>
           ) : null}
 
-          {tab === "about" ? <div className="settings-section"><h2>关于</h2><UpdateSettings/><OpenCodeUpdateSettings/><button onClick={()=>void window.localAgent.backupData().then(event=>setMessage('备份已保存：'+String(event.payload?.path))).catch(error=>setError(String(error)))}>备份应用数据</button></div> : null}
+          {tab === "about" && <div className="settings-section about-settings">
+            <h2>关于</h2>
+            <UpdateSettings/>
+            <div className="about-support-grid">
+              <OpenCodeUpdateSettings/>
+              <section className="about-card" aria-labelledby="application-data-title">
+                <h3 id="application-data-title">应用数据</h3>
+                <p>将项目、会话和设置所在的数据库备份到本机。</p>
+                <div className="about-actions">
+                  <button type="button" disabled={backupBusy || !agentReady} onClick={()=>void backupData()}>
+                    {backupBusy ? "正在备份…" : "备份应用数据"}
+                  </button>
+                </div>
+                {backupMessage && <p role="status">{backupMessage}</p>}
+                {backupError && <p role="alert">{backupError}</p>}
+              </section>
+            </div>
+          </div>}
           {tab === "network" ? <NetworkSettings projectId={projectId}/> : null}
-
-          {tab === "provider" ? <div className="settings-section"><h2>Provider Connections</h2><p>连接与模型统一由 Models &amp; Routing 管理。旧配置和凭据继续保留兼容。</p><button onClick={() => setTab("models")}>Manage model connections</button></div> : null}
 
           {tab === "agent" ? (
             <div className="settings-section">
@@ -667,7 +698,7 @@ export function SettingsPanel({
             </div>
           ) : null}
 
-          {tab === "models" ? <><ExecutionSettings/><ModelSettingsSection threadId={threadId} running={running} /></> : null}
+          {tab === "models" ? <><ModelSettingsSection threadId={threadId} running={running} /><ExecutionSettings/></> : null}
           {tab === "skills" ? <SkillsSettingsSection running={running} /> : null}
           {tab === "credentials" ? <WebsiteCredentialSettings /> : null}
           {tab === "mcp" ? (
@@ -723,7 +754,7 @@ export function SettingsPanel({
         </div>
       </div>
 
-      <footer className="settings-footer">
+      {tab !== "about" && tab !== "models" && <footer className="settings-footer">
         <span>
           {secret?.mode === "session_only"
             ? "OS protected storage unavailable: API key is session-only."
@@ -731,12 +762,12 @@ export function SettingsPanel({
         </span>
         <button
           type="button"
-          disabled={busy || running || tab === "models"}
+          disabled={busy || running}
           onClick={() => void save()}
         >
           {busy ? "Applying…" : "Save settings"}
         </button>
-      </footer>
+      </footer>}
     </section>
   );
 }

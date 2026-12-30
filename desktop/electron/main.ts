@@ -3289,6 +3289,8 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
     let shellBroker: Awaited<ReturnType<typeof startOpenCodeShellBroker>> | undefined;
     let releaseLease: EngineLease | undefined=preparedLease;
     let finalEvent: AgentEnvelope | undefined;
+    let fileChangeRequest: Record<string, unknown> | undefined;
+    let fileChanges: unknown;
     let scheduleResult: ScheduledResult | undefined;
     const drainEvents = async () => {
       if (!follow) return;
@@ -3303,10 +3305,13 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
     };
     let partial = false;
     let interruptionMessage: string | undefined;
+    let blockedSystemShell: NativeToolEvent | undefined;
+    let systemPolicyInterrupt: Promise<unknown> | undefined;
     let closeToolCards: (()=>void) | undefined;
     const end = (type:string, message?:string) => {
       finalEvent = {type, request_id:"req_"+randomUUID().replace(/-/g,""), turn_id:turnId, thread_id:threadId,
         timestamp:new Date().toISOString(), payload:{engine:"opencode", ...(message ? {message} : {}),
+          ...(type==="turn.failed" && blockedSystemShell ? {code:blockedSystemShell.errorCode} : {}),
           ...(type==="turn.failed" && partial ? {partial:true,verified:false} : {})}};
     };
     try {
@@ -3455,7 +3460,13 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
             if(error instanceof AgentRequestRejected && typeof error.code==="string" &&
               (error.code.startsWith("SHELL_POLICY_") || error.code==="PATH_OUTSIDE_WORKSPACE")) {
               const message="Shell 未执行 ["+error.code+"] "+error.message;
-              if(!signal.aborted)broadcastAgentEvent({type:"turn.notice",thread_id:threadId,turn_id:turnId,payload:{message}});
+              if(!signal.aborted && error.code==="SHELL_POLICY_SYSTEM"){
+                blockedSystemShell={callId:input.message+":"+input.call,name:"shell",status:"failed",message,errorCode:error.code,
+                  input:{command:input.command,workdir:input.cwd}};
+                entry.controller.abort();
+                void gateway?.close().catch(()=>{});
+                systemPolicyInterrupt=openCodeRuntime.interrupt(input.session).catch(()=>{});
+              } else if(!signal.aborted)broadcastAgentEvent({type:"turn.notice",thread_id:threadId,turn_id:turnId,payload:{message}});
               return {error:message};
             }
             throw error;
@@ -3700,9 +3711,10 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         const summary=tool.status==="failed" ? (tool.message??"工具执行失败") : tool.status==="cancelled" ? "未记录完成，执行已结束" : "";
         showTool("tool.completed",{...payload,result:{ok:tool.status==="completed",summary,duration_ms:tool.durationMs,
           exit_code:tool.exitCode,stdout:tool.text??"",data:tool.status==="cancelled"?{state:"stopped"}:{},
-          error:tool.status==="failed"?{code:"TOOL_FAILED",message:summary}:undefined}});
+          error:tool.status==="failed"?{code:tool.errorCode??"TOOL_FAILED",message:summary}:undefined}});
       };
       closeToolCards = () => {
+        if(blockedSystemShell)updateTool(blockedSystemShell);
         for (const tool of toolCalls.values()) if(tool.status==="running") updateTool({...tool,status:"cancelled"});
         emitMetrics();
       };
@@ -3743,7 +3755,11 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           modelSteps += 1;
           emitMetrics();
         } else if (event.kind === "tool") {
-          updateTool(event.payload as NativeToolEvent);
+          const tool = event.payload as NativeToolEvent;
+          // The tool boundary closes any buffered text in this model message.
+          // Legacy Ollama may hold that text while checking for a think tag.
+          if (tool.status === "running" && answerMessageId && tool.callId.startsWith(answerMessageId + ":")) consumeAnswer("", true);
+          updateTool(tool);
         } else if (event.kind === "approval") {
           const p = (event.payload as any) || {};
           const requestId = String(p.requestId ?? p.requestID ?? p.id ?? "");
@@ -3835,6 +3851,13 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       await Promise.race([ready, follow]);
       entry.controller.signal.throwIfAborted();
       if (bridgeFailed) throw new Error("OpenCode 事件流未连接");
+      if (!scheduled && mode !== "read_only") {
+        const scope={project_id:projectId,turn:turnId,task_id:task?.id};
+        const baseline=await sendRequest("task.external.changes.before","task.loaded",scope,{threadId},5500)
+          .catch(()=>undefined);
+        if(baseline?.payload?.available===true)fileChangeRequest=scope;
+        entry.controller.signal.throwIfAborted();
+      }
       const messageId = "msg_"+turnId;
       admittedAt = Date.now();
       if(images.length){
@@ -3893,8 +3916,8 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       const turnTimedOut = !finished && !entry.controller.signal.aborted && Date.now() >= timeoutAt;
       entry.controller.abort();
       await drainEvents();
-      let recovered = !entry.cancelled ? durableCompletion ?? await recover() : undefined;
-      if (!recovered && !entry.cancelled && !finished) {
+      let recovered = !entry.cancelled && !blockedSystemShell ? durableCompletion ?? await recover() : undefined;
+      if (!recovered && !entry.cancelled && !finished && !blockedSystemShell) {
         await new Promise((r) => setTimeout(r, 1500));
         recovered = await recover();
       }
@@ -3928,12 +3951,17 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       }
       if (assistant && !scheduled) await sendRequest("turn.record_external", "turn.recorded", { project_id:projectId, role: "assistant", content: assistant.slice(0,200000) }, { threadId });
       const relayUsage=gateway.usage();
+      if (blockedSystemShell) {
+        entry.outcome="failed";
+        terminal=false;
+      }
       if (entry.cancelled || (entry.outcome === "interrupted" && !turnTimedOut && !relayUsage.interruption)) {
         end("turn.cancelled");
       } else if (!finished || entry.outcome !== "succeeded") {
         const usage = relayUsage;
         const limit=usage.interruption;
-        const cause=limit ? `${limit.message}（${limit.source==="provider"?"上游":"本地"} HTTP ${limit.status}）`
+        const cause=blockedSystemShell ? `本轮已停止。${blockedSystemShell.message}`
+          : limit ? `${limit.message}（${limit.source==="provider"?"上游":"本地"} HTTP ${limit.status}）`
           : turnTimedOut ? `本轮执行达到总时限（${gateway.durationMs!/1000} 秒）` : undefined;
         partial=!!cause && [...toolCalls.values()].some(tool=>tool.status==="completed" &&
           ["write","edit","multiedit","apply_patch","write_file","create_file"].includes(tool.name??""));
@@ -4017,14 +4045,14 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       if (entry.cancelled) {
         end("turn.cancelled");
       } else {
-        end("turn.failed",message);
+        end("turn.failed",interruptionMessage ?? (blockedSystemShell ? `本轮已停止。${blockedSystemShell.message}` : message));
       }
     } finally {
       entry.controller.abort();
       try{await drainEvents();closeToolCards?.();}
       catch{terminal=false;entry.outcome="failed";end("turn.failed","执行事件流清理失败");}
       if (entry.sessionId && (entry.cancelled || !terminal)) {
-        await openCodeRuntime.interrupt(entry.sessionId).catch(() => {});
+        await (systemPolicyInterrupt ?? openCodeRuntime.interrupt(entry.sessionId).catch(() => {}));
       }
       // Never touch a shared runtime when admission failed before acquiring its lock.
       let nativeClean=false;
@@ -4040,6 +4068,11 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           ["OpenCode process tree",()=>openCodeRuntime.stop()],
         ] : [],async()=>{
           nativeClean=true;
+          if(fileChangeRequest){
+            const response=await sendRequest("task.external.changes.after","task.loaded",fileChangeRequest,{threadId},5500)
+              .catch(()=>undefined);
+            if(response?.payload?.available===true)fileChanges=response.payload;
+          }
           if(!task)return;
           const outcome = entry.cancelled ? (entry.pauseTask ? "paused" : "cancelled") :
             releaseLease && terminal && entry.outcome === "succeeded" ? "succeeded" : partial ? "partial" : "failed";
@@ -4073,7 +4106,10 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       scheduled?.signal.removeEventListener("abort",cancelScheduled);
       scheduled?.complete(scheduleResult??{state:"failed",code:"SMART_EXECUTION_FAILED"});
       if (entry.cancelled && !cleanupBlocked) end("turn.cancelled");
-      if (finalEvent) broadcastAgentEvent(finalEvent);
+      if (finalEvent) {
+        if (fileChanges) finalEvent.payload={...finalEvent.payload,file_changes:fileChanges};
+        broadcastAgentEvent(finalEvent);
+      }
     }
   })();
   void entry.done.catch(() => {});

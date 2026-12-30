@@ -161,7 +161,7 @@ async function toggleSettings(page) {
 async function checkProductSettings(page, restart, screenshot) {
   // Exercise the actual Settings form, not only the IPC configuration endpoint.
   await toggleSettings(page);
-  await page.getByRole("button", {name:"Models & Routing", exact:true}).click();
+  await page.getByRole("button", {name:"模型与连接", exact:true}).click();
   await page.getByLabel("Model connection", {exact:true}).waitFor();
   const profileIds = {};
   for (const [kind, name, models] of [["ollama","Company Ollama",["task-planner","task-executor"]],["openai_compatible","Company API",["api-reviewer","api-escalation"]]]) {
@@ -233,7 +233,7 @@ async function checkProductSettings(page, restart, screenshot) {
   checks.push("M4 Settings diagnostics: offline zero requests, explicit local Live Test sends real JPEG, HTTP200 wrong-image assertion FAIL, text/native functions PASS, exactly three requests");
   page = await restart();
   await toggleSettings(page);
-  await page.getByRole("button", {name:"Models & Routing", exact:true}).click();
+  await page.getByRole("button", {name:"模型与连接", exact:true}).click();
   assert.equal(await page.getByLabel("Default api_tokens",{exact:true}).inputValue(),"10000000");
   for (const [role,name] of Object.entries(roleChoices)) {
     await page.getByLabel(role + " profile", {exact:true}).waitFor();
@@ -675,7 +675,7 @@ async function main() {
     const defaultsBeforeBudgetCheck = await page.evaluate(async () => (await window.localAgent.taskRequest("","task.settings.get")).payload.config);
     const saveOnlineDefaults = async calls => {
       await toggleSettings(page);
-      await page.getByRole("button",{name:"Models & Routing",exact:true}).click();
+      await page.getByRole("button",{name:"模型与连接",exact:true}).click();
       await page.getByLabel("Default execution policy",{exact:true}).selectOption("api-only");
       for (const role of ["planner","executor","reviewer"]) await page.getByLabel(role + " profile",{exact:true}).selectOption(profileIds["api-reviewer"]);
       await page.getByLabel("Default api_calls",{exact:true}).fill(String(calls));
@@ -942,7 +942,7 @@ async function main() {
       await page.getByRole("button", {name: "Context", exact: true}).click();
       await page.locator(".context-overlay").waitFor({state: "hidden"});
       await toggleSettings(page);
-      await page.getByRole("button",{name:"Models & Routing",exact:true}).click();
+      await page.getByRole("button",{name:"模型与连接",exact:true}).click();
       await page.getByLabel("Connection name",{exact:true}).waitFor();
       assert.equal(await page.getByLabel("Connection name",{exact:true}).evaluate(e => getComputedStyle(e).fontSize),"14px");
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Settings page overflow");
@@ -965,7 +965,7 @@ async function main() {
     assert(await page.locator(".project-tree-name").filter({hasText:"ui-created-project"}).count() === 1);
     checks.push("Restart restores the project created through the dialog");
     await toggleSettings(page);
-    await page.getByRole("button", {name:"Models & Routing", exact:true}).click();
+    await page.getByRole("button", {name:"模型与连接", exact:true}).click();
     await page.getByLabel("executor profile", {exact:true}).waitFor();
     assert.equal(await page.getByLabel("executor profile", {exact:true}).inputValue(), profileIds["task-executor"]);
     assert.equal(await page.getByLabel("escalation profile", {exact:true}).inputValue(), profileIds["api-escalation"]);

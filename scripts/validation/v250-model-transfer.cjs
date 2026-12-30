@@ -29,7 +29,7 @@ async function launch(profile){
   app=await _electron.launch({executablePath:require("../../desktop/node_modules/electron"),args:[path.join(root,"desktop"),"--disable-gpu"],env});
   const page=await app.firstWindow();page.setDefaultTimeout(25000);
   await page.getByRole("button",{name:"Settings",exact:true}).click();
-  await page.getByRole("button",{name:"Models & Routing",exact:true}).click().catch(async error=>{
+  await page.getByRole("button",{name:"模型与连接",exact:true}).click().catch(async error=>{
     report.settingsPanel=await page.locator(".settings-panel").innerText({timeout:1000}).catch(()=>"panel not mounted");
     throw error;
   });

@@ -62,7 +62,7 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
     setRemovalPending(false);
   };
   return <div className="settings-section model-settings">
-    <h2>Models and routing</h2><p>Connections and roles are independent of the chat Provider. Save changes here; existing tasks retain their snapshots.</p>
+    <h2>模型与连接</h2><p>在此管理 Ollama、在线 API 连接、模型和默认用途。已开始的任务沿用原配置。</p>
     {error ? <p className="error-banner" role="alert">{error}</p> : null}
     {message ? <p role="status">{message}</p> : null}
     <fieldset disabled={busy || running || diagnosing}>
@@ -75,7 +75,7 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
       }}/>
     </fieldset>
     <fieldset disabled={busy || running || diagnosing}>
-      <legend>Provider Connections</legend>
+      <legend>服务连接</legend>
       <div className="model-settings-grid model-settings-connection-grid"><label className="settings-field">Connection<select aria-label="Model connection" value={selected} onChange={e => {setSelected(e.target.value); setKey(""); setDiscovered([]);}}>{catalog.connections.map(c => <option key={c.connection_id} value={c.connection_id}>{c.display_name} · {c.provider_type}</option>)}</select></label>
       <button onClick={() => {const c: Connection = {connection_id:crypto.randomUUID(), display_name:"New connection", provider_type:"ollama", base_url:"http://127.0.0.1:11434", credential_reference:null, enabled:true}; setCatalog({...catalog, connections:[...catalog.connections,c]}); setSelected(c.connection_id); setKey(""); setDiscovered([]);}}>Add connection</button>
       </div>
@@ -105,7 +105,7 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
         }}>Delete connection</button>
         {discovered.map(name => <button key={name} onClick={() => addModel(name)}>Add model: {name}</button>)}
       </div> : null}
-      <h3>Model Profiles</h3>
+      <h3>模型配置</h3>
       <p>All connections: {catalog.profiles.length} models</p>
       <ul>{catalog.profiles.map(p => <li key={p.model_profile_id}>{modelLabel(catalog,p)} · {statuses[p.connection_id] ?? "Not tested this session"} · Image input {p.supports_vision ? "declared" : "disabled"} · Vision test {modelTests[p.model_profile_id]?.vision || "NOT RUN"}</li>)}</ul>
       <label className="settings-field">Edit model<select aria-label="Edit model profile" value={profileId} onChange={e => setProfileId(e.target.value)}><option value="">Select profile</option>{catalog.profiles.map(p => <option key={p.model_profile_id} value={p.model_profile_id}>{modelLabel(catalog,p)}</option>)}</select></label>
@@ -149,7 +149,7 @@ export function ModelSettingsSection({threadId = "", running}: {threadId?: strin
           setProfileId(""); setError(""); setMessage(""); setRemovalPending(true);
         }}>Delete model profile</button>
       </div> : null}
-      <h3>Role Routing</h3>
+      <h3>模型用途</h3>
       <WorkflowSettings threadId={threadId} catalog={catalog}/>
       <p>Chat 与 Task 独立选择模型；Single Agent 只需要配置 Executor。</p>
       <div className="model-settings-grid"><label className="settings-field">Default Task Vision Observer<select aria-label="Default Task Vision Observer" value={config.vision_profile_id || ""} onChange={e=>setConfig({...config,vision_profile_id:e.target.value || null})}><option value="">Executor vision / UIA</option>{catalog.profiles.filter(p=>p.supports_vision).map(p=><option key={p.model_profile_id} value={p.model_profile_id}>{modelLabel(catalog,p)}</option>)}</select></label>

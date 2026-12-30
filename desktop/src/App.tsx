@@ -1,6 +1,7 @@
 import {ComputerPanel,type PanelEvent} from "./components/ComputerPanel";
 import {ChatImageTile, IMAGE_PROMPT, type DraftImage, type HistoryImage, type VisionStatus} from "./components/ChatImages";
 import {ProjectDiffDialog} from "./components/ProjectDiffDialog";
+import {readTurnFileChanges, TurnFileList, type TurnFileChanges} from "./components/TurnFileList";
 import {ProjectSearchDialog} from "./components/ProjectSearchDialog";
 import {FirstRunCard} from './components/FirstRunCard';
 import {UnifiedProgress,useUnifiedProgress} from './components/UnifiedProgress';
@@ -132,15 +133,30 @@ function completedScripts(tool?:ToolView){
 
 type ChatItem = {
   id: string;
+  turnId?: string;
   role: "user" | "agent" | "system" | "tool" | "reasoning";
   text: string;
   tool?: ToolView;
   trace?: TurnTrace;
+  fileChanges?: TurnFileChanges;
   images?: (DraftImage|HistoryImage)[];
   schedule?:Partial<ScheduledTask>;
   skillDraft?:{name:string;manifest:string;model_requests:number};
   scheduleRequests?:number;
 };
+
+function discardAssistantTail(items: ChatItem[], turnId: string, remaining: number): ChatItem[] {
+  const retained = items.slice();
+  for (let index = retained.length - 1; index >= 0 && remaining > 0; index--) {
+    const item = retained[index];
+    if (item.role !== "agent" || item.turnId !== turnId) continue;
+    const characters = [...item.text];
+    if (characters.length <= remaining) retained.splice(index, 1);
+    else retained[index] = { ...item, text: characters.slice(0, characters.length - remaining).join("") };
+    remaining -= characters.length;
+  }
+  return retained;
+}
 
 type StoredMessage = {
   role: "user" | "assistant";
@@ -662,7 +678,7 @@ function App() {
         const key=(event.payload?.message_ids as string[] || []).join(':');
         if(!appliedFollowups.current.has(key)){
           appliedFollowups.current.add(key);
-          streamSegments.current.set(event.turn_id,(streamSegments.current.get(event.turn_id)||0)+1);
+          streamSegments.current.set(event.turn_id,(streamSegments.current.get(event.turn_id)??0)+1);
           setItems(current=>[...current,{id:'followup-boundary:'+key,role:'system',text:'追加需求已生效：从此处继续原任务，已完成操作不重放。'}]);
         }
         setFollowupNotice('追加需求已生效');
@@ -670,16 +686,18 @@ function App() {
       }
       if (event.type === "turn.delta" && event.turn_id) {
         const delta = String(event.payload?.delta ?? "");
+        if (!delta) return;
+        const turnId = event.turn_id;
+        const segment = streamSegments.current.get(turnId) ?? 0;
+        const id = `agent:${turnId}:${segment}`;
         setItems((current) => {
-          const segment=streamSegments.current.get(String(event.turn_id))||0;
-          const id = "agent:" + event.turn_id+(segment?':followup:'+segment:'');
           const existing = current.find((item) => item.id === id);
           if (existing) {
             return current.map((item) =>
               item.id === id ? { ...item, text: item.text + delta } : item
             );
           }
-          return [...current, { id, role: "agent", text: delta }];
+          return [...current, { id, turnId, role: "agent", text: delta }];
         });
         return;
       }
@@ -693,7 +711,10 @@ function App() {
       }
 
       if (event.type === "tool.requested" && event.turn_id) {
+        const turnId = event.turn_id;
         const callId = String(event.payload?.tool_call_id ?? "");
+        if (!callId) return;
+        streamSegments.current.set(turnId, (streamSegments.current.get(turnId) ?? 0) + 1);
         const name = String(event.payload?.name ?? "tool");
         const rawArguments = event.payload?.arguments;
         const args =
@@ -705,6 +726,7 @@ function App() {
           ...current,
           {
             id: "tool:" + callId,
+            turnId,
             role: "tool",
             text: "",
             tool: {
@@ -1019,10 +1041,11 @@ function App() {
       if (event.type === "turn.status" && event.turn_id) {
         const message = String(event.payload?.message ?? "Agent is working…");
         const id = "status:" + event.turn_id;
+        const turnId = event.turn_id;
         const discarded = Number(event.payload?.discard_response_characters ?? 0);
         setItems((current) => {
-          const retained = Number.isInteger(discarded) && discarded > 0 ? current.map(item =>
-            item.id === "agent:" + event.turn_id+((streamSegments.current.get(String(event.turn_id))||0)?':followup:'+streamSegments.current.get(String(event.turn_id)):'') ? {...item, text:[...item.text].slice(0, -discarded).join("")} : item) : current;
+          const retained = Number.isInteger(discarded) && discarded > 0
+            ? discardAssistantTail(current, turnId, discarded) : current;
           const existing = retained.find((item) => item.id === id);
           if (existing) {
             return retained.map((item) =>
@@ -1040,6 +1063,9 @@ function App() {
         return;
       }
       if (event.type === "turn.completed" && event.turn_id) {
+        const turnId = event.turn_id;
+        const fileChanges = readTurnFileChanges(event.payload?.file_changes);
+        streamSegments.current.delete(turnId);
         setFollowupNotice(null);
         setApprovals((current) =>
           current.filter((item) => item.turnId !== event.turn_id)
@@ -1064,16 +1090,21 @@ function App() {
             {
               id: "verification:" + event.turn_id,
               role: "system",
+              fileChanges,
               text:
                 "Verification incomplete: " +
                 (missing.length ? missing.join(", ") : "unknown checks")
             }
           ]);
+        } else {
+          setItems(current => fileChanges || current.some(item => item.turnId === turnId && item.role === "tool")
+            ? [...current, {id:"terminal:"+turnId, role:"system", text:"本轮执行已结束。",fileChanges}] : current);
         }
         return;
       }
 
       if (event.type === "turn.cancelled" && event.turn_id) {
+        streamSegments.current.delete(event.turn_id);
         setFollowupNotice(null);
         setApprovals((current) =>
           current.filter((item) => item.turnId !== event.turn_id)
@@ -1086,6 +1117,7 @@ function App() {
           {
             id: "system:" + event.turn_id,
             role: "system",
+            fileChanges: readTurnFileChanges(event.payload?.file_changes),
             text: "Turn cancelled."
           }
         ]);
@@ -1093,6 +1125,7 @@ function App() {
       }
 
       if (event.type === "turn.failed" && event.turn_id) {
+        streamSegments.current.delete(event.turn_id);
         setFollowupNotice(null);
         setApprovals((current) =>
           current.filter((item) => item.turnId !== event.turn_id)
@@ -1101,13 +1134,15 @@ function App() {
         setRunningTurnId((current) =>
           current === event.turn_id ? null : current
         );
-        setUiError(message);
+        const systemPolicyStop = event.payload?.code === "SHELL_POLICY_SYSTEM";
+        if (!systemPolicyStop) setUiError(message);
         setItems((current) => [
           ...current,
           {
             id: "system:" + event.turn_id,
             role: "system",
-            text: event.payload?.partial === true ? message : "Turn failed: " + message
+            fileChanges: readTurnFileChanges(event.payload?.file_changes),
+            text: systemPolicyStop || event.payload?.partial === true ? message : "执行失败：" + message
           }
         ]);
         return;
@@ -1888,7 +1923,7 @@ function App() {
                   <strong>Provider unavailable</strong>
                   <span>
                     {provider?.error?.message ??
-                      "Check the Provider section in Settings, then refresh the provider status."}
+                      "请在设置的「模型与连接」中检查服务地址和模型。"}
                   </span>
                 </div>
               ) : null}
@@ -1897,13 +1932,12 @@ function App() {
             <div className="message-list">
               {items.map((item) =>
                 item.trace ? <ExecutionSummary key={item.id} trace={item.trace} /> : item.role === "reasoning" ? (
-                  <details key={item.id} className="message system">
+                  <details key={item.id} className="message system message-reasoning">
                     <summary>模型思考</summary>
                     <MessageContent text={item.text} markdown={false} />
                   </details>
                 ) : item.role === "tool" && item.tool ? (
-                  <div key={item.id}>
-                    <ToolCard tool={item.tool} />
+                  <ToolCard key={item.id} tool={item.tool}>
                     {workspace&&[...new Set(completedScripts(item.tool))].slice(0,3).map(file=><div key={file} className="scheduler-row">
                         <button type="button" onClick={()=>void window.localAgent.scheduler("script_draft",{
                           file,project_id:workspace.id,source_thread_id:activeThread?.id,
@@ -1917,11 +1951,12 @@ function App() {
                           setSkillEditorDraft({name:String(result.name),manifest:String(result.manifest)});setSkillsCenterOpen(true);
                         }).catch(error=>setUiError(String(error)))}>从已写入脚本创建技能草稿</button>
                         </div>)}
-                  </div>
+                  </ToolCard>
                 ) : (
-                  <div key={item.id} className={"message " + item.role}>
+                  <div key={item.id} className={"message " + item.role + (item.fileChanges ? " turn-file-result" : "")}>
                     <div className="message-role">{item.role}</div>
                     <MessageContent text={item.text} markdown={item.role === "agent"} />
+                    {item.fileChanges && <TurnFileList changes={item.fileChanges} />}
                     {item.skillDraft&&<section className="scheduler-item" data-model-requests={item.skillDraft.model_requests}>
                       <strong>{item.skillDraft.name}</strong>
                       <details><summary>查看生成的 SKILL.md</summary><pre>{item.skillDraft.manifest}</pre></details>

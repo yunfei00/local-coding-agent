@@ -3,7 +3,8 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState
+  useState,
+  type ReactNode
 } from "react";
 
 import {
@@ -458,14 +459,16 @@ function GenericToolCard({ tool }: { tool: ToolView }) {
   );
 }
 
-export function ToolCard({ tool }: { tool: ToolView }) {
-  const [expanded, setExpanded] = useState(false);
+export function ToolCard({ tool, children }: { tool: ToolView; children?: ReactNode }) {
+  const [expanded, setExpanded] = useState<boolean>();
   const running = ["running", "requested", "stopping"].includes(tool.status);
+  const foregroundShell = ["shell", "bash"].includes(tool.name);
+  const open = expanded ?? (running && !foregroundShell);
   const file = tool.arguments.filePath ?? tool.arguments.file_path ?? tool.arguments.path;
   return <section className="tool-disclosure">
-    <button type="button" className="tool-toggle" aria-expanded={expanded || running}
-      onClick={() => setExpanded(!expanded)}>{expanded || running ? "⌄" : "›"} {tool.name} · {statusLabel(tool)}{typeof file==="string" ? " · "+file : ""}{tool.durationMs!==undefined ? " · "+formatDuration(tool.durationMs) : ""}{tool.summary ? " · " + tool.summary : ""}</button>
-    {expanded || running ? <ToolDetails tool={tool} /> : null}
+    <button type="button" className="tool-toggle" aria-expanded={open}
+      onClick={() => setExpanded(!open)}>{open ? "⌄" : "›"} {tool.name} · {statusLabel(tool)}{typeof file==="string" ? " · "+file : ""}{tool.durationMs!==undefined ? " · "+formatDuration(tool.durationMs) : ""}{tool.summary ? " · " + tool.summary : ""}</button>
+    {open && <><ToolDetails tool={tool} />{children}</>}
   </section>;
 }
 

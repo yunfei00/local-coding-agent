@@ -275,7 +275,8 @@ class AgentServer:
                         continue
 
                     if data['type'] in {'task.model.diagnostic', 'plan.operation.review', 'task.external.prepare',
-                                        'task.external.finish', 'task.external.shell.execute'}:
+                                        'task.external.finish', 'task.external.shell.execute',
+                                        'task.external.changes.before', 'task.external.changes.after'}:
                         diagnostic = asyncio.create_task(self.handle_message(ws, data, owned_turns))
                         diagnostic_requests.add(diagnostic)
                         diagnostic.add_done_callback(diagnostic_requests.discard)
@@ -293,6 +294,7 @@ class AgentServer:
             for diagnostic in list(diagnostic_requests):
                 diagnostic.cancel()
             await asyncio.gather(*diagnostic_requests, return_exceptions=True)
+            self.tasks.external_change_baselines.pop(ws, None)
             for turn_id in list(owned_turns):
                 if turn_id in self.background_turns:
                     continue

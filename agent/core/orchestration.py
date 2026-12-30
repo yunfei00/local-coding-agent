@@ -57,6 +57,7 @@ class TaskService:
         self.running: dict[str, str] = {}
         self.stop_reasons: dict[str, str] = {}
         self.external_verifications: dict[str, tuple[asyncio.Task, str | None]] = {}
+        self.external_change_baselines = {}
         self.provider_factory_override = None  # Dependency injection for deterministic tests.
         self.credentials = {}  # Memory only; Electron safeStorage owns persistence.
         from agent.core.model_diagnostics import ModelDiagnostics
@@ -289,6 +290,11 @@ class TaskService:
                     from agent.core.opencode_tasks import finish_task, prepare_task
                     handler = prepare_task if kind.endswith(".prepare") else finish_task
                     result = {"task": self.public(await handler(self, ws, project, thread_id, payload))}
+                elif kind in {"task.external.changes.before", "task.external.changes.after"}:
+                    if not self.server.data_service:
+                        raise ValueError("File change summaries require the desktop data service")
+                    from agent.core.opencode_tasks import capture_workspace_changes
+                    result = await capture_workspace_changes(self, ws, project, thread_id, payload, before=kind.endswith(".before"))
                 elif kind == "task.external.reserve":
                     if not self.server.data_service:
                         raise ValueError("External reservation requires the desktop data service")

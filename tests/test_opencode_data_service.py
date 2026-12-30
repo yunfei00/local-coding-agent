@@ -73,6 +73,25 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
                                   turn="turn_fixture", session="session_fixture", message="message_fixture",
                                   call=call, command=command, cwd=workdir, seconds=15, goal="Check fixture")
 
+    async def test_open_code_reports_only_changes_from_the_bound_turn(self):
+        (self.repo / "existing.md").write_text("already here\n", encoding="utf-8")
+        scope = {"project_id": self.project.id, "turn": "turn_changes_fixture"}
+        before = await self.request("task.external.changes.before", **scope)
+        self.assertTrue(before["payload"]["available"], before)
+
+        (self.repo / "value.py").write_text("value = 2\n", encoding="utf-8")
+        (self.repo / "test_value.py").unlink()
+        (self.repo / "新增.txt").write_text("new\n", encoding="utf-8")
+        (self.repo / ".env").write_text("LOCAL_ONLY_FIXTURE=1\n", encoding="utf-8")
+        unrelated = await self.request("task.external.changes.after", **{**scope, "turn": "turn_other"})
+        self.assertFalse(unrelated["payload"]["available"])
+        after = await self.request("task.external.changes.after", **scope)
+        self.assertEqual(after["payload"], {"available": True, "total": 3, "limited": False,
+            "files": [{"path": "test_value.py", "kind": "deleted"},
+                      {"path": "value.py", "kind": "modified"}, {"path": "新增.txt", "kind": "added"}]})
+        used = await self.request("task.external.changes.after", **scope)
+        self.assertFalse(used["payload"]["available"])
+
     async def test_opencode_shell_executes_bound_command_in_approved_directory_once(self):
         nested = self.repo / "work space"
         nested.mkdir()

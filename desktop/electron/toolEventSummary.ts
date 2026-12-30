@@ -8,6 +8,7 @@ export type NativeToolEvent = {
   status: ToolStatus;
   text?: string;
   message?: string;
+  errorCode?: string;
   durationMs?: number;
   exitCode?: number;
 };

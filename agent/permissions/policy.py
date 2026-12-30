@@ -84,7 +84,8 @@ RISKY_COMMAND_PATTERNS: list[tuple[str, str, str]] = [
     ),
     (
         "system_admin",
-        r"(?i)\b(?:format|shutdown|restart-computer|stop-computer)\b|\breg\s+(?:add|delete)\b",
+        r"(?i)\b(?:format(?!-(?:table|list|wide|custom)(?=[\s;&|)]|$))|shutdown|restart-computer|stop-computer)\b"
+        r"|\breg\s+(?:add|delete)\b",
         "Command can change or stop the operating system.",
     ),
 ]
