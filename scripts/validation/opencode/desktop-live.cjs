@@ -335,6 +335,17 @@ async function main() {
           function:{name:"shell",arguments:JSON.stringify({command:"git commit -m fixture"})}}]},null)
           +delta({},"tool_calls")+"data: [DONE]\n\n");
       }
+      if (requestText.includes("OPENCODE_PUSH_APPROVAL_FIXTURE")) {
+        const result=thisTurn.find(message=>message.role==="tool");
+        if(result) {
+          const ok=JSON.stringify(result.content).includes("Exit code: 0");
+          return res.end(delta({role:"assistant",content:ok?"PUSH_APPROVED_ONCE":"PUSH_FIXTURE_FAILED"},null)
+            +delta({},"stop")+"data: [DONE]\n\n");
+        }
+        return res.end(delta({role:"assistant",tool_calls:[{index:0,id:"call_fixture_push",type:"function",
+          function:{name:"shell",arguments:JSON.stringify({command:"git push origin main"})}}]},null)
+          +delta({},"tool_calls")+"data: [DONE]\n\n");
+      }
       if (requestText.includes("OPENCODE_CHECK_HEAD_FIXTURE") && !followupSent) {
         // Keep the first model request open until the real Composer queues the new direction.
         followupSent = true;
@@ -497,11 +508,11 @@ async function main() {
   await page.evaluate(({online,probeCommand,deniedShellCommand,autoCommitCommand,followupCommitCommand}) => {
     window.openc = [];
     window.localAgent.onAgentEvent(e => {
-      if (e.type.startsWith("turn.") || e.type.startsWith("tool.")) {
+      if (e.type.startsWith("turn.") || e.type.startsWith("tool.") || e.type==="approval.resolved") {
         window.openc.push({type:e.type,engine:e.payload?.engine,name:e.payload?.name,message:e.type==="turn.failed"?e.payload?.message:undefined});
       }
       if (e.type === "approval.requested") {
-        window.openc.push({type:e.type});
+        window.openc.push({type:e.type,id:e.payload.approval_id,turn:e.turn_id});
         if(e.payload?.tool==="shell" && e.payload?.arguments?.command===deniedShellCommand){
           window.openc.push({type:"fixture.shell.approval",cwd:e.payload.arguments.cwd,command:e.payload.arguments.command});
           void window.localAgent.respondApproval(e.payload.approval_id,"deny",e.turn_id).catch(error=>
@@ -793,6 +804,7 @@ async function main() {
         assert(!events.includes("approval.requested"));
         assert.equal(execFileSync("git",["log","-1","--format=%s"],{cwd:project,env:testEnv,encoding:"utf8"}).trim(),followupCommitSubject);
         checks.push("An in-flight Composer follow-up authorized a local commit after delivery without a second approval");
+        await checkPushApproval(page);
         await checkToolTimeline(page);
         await checkSystemStop(page);
       } finally {
@@ -909,6 +921,35 @@ async function sendChat(page,prompt,answer,expected="turn.completed",timeout=ana
   if (answer) await page.locator(".message.agent").last().filter({hasText:answer}).waitFor();
   await page.locator(".send-button").waitFor();
   return terminal.payload;
+}
+
+async function checkPushApproval(page) {
+  const remote=path.join(data,"push-fixture.git");
+  const git=(...args)=>execFileSync("git",args,{cwd:project,env:testEnv,encoding:"utf8"}).trim();
+  git("init","--bare","-q",remote);
+  git("remote","add","origin",remote);
+  assert.equal(git("remote","get-url","--push","origin"),remote);
+  await page.evaluate(()=>{window.openc.length=0;});
+  await Promise.all([
+    sendChat(page,"OPENCODE_PUSH_APPROVAL_FIXTURE：请推送到远程 main","PUSH_APPROVED_ONCE","turn.completed",60000),
+    (async()=>{
+      const card=page.locator(".approval-card").filter({hasText:"git push origin main"});
+      await card.waitFor({timeout:30000});
+      assert.equal(git("--git-dir",remote,"for-each-ref","refs/heads"),"");
+      assert.equal(await card.getByText("本轮允许",{exact:true}).count(),0);
+      const approval=await page.evaluate(()=>window.openc.find(e=>e.type==="approval.requested"));
+      assert(approval?.id?.startsWith("shell_"));
+      await card.getByRole("button",{name:"允许一次",exact:true}).click();
+      await card.waitFor({state:"hidden",timeout:10000});
+      const late=await page.evaluate(({id,turn})=>window.localAgent.respondApproval(id,"allow_once",turn),approval);
+      assert.equal(late.payload?.status,"closed");
+    })(),
+  ]);
+  assert.equal(git("--git-dir",remote,"rev-parse","refs/heads/main"),git("rev-parse","HEAD"));
+  const events=await page.evaluate(()=>window.openc.map(e=>e.type));
+  assert.equal(events.filter(type=>type==="approval.requested").length,1);
+  assert.equal(events.filter(type=>type==="approval.resolved").length,1);
+  checks.push("A single click pushed to an isolated local bare remote, and a duplicate IPC response stayed closed");
 }
 
 async function checkToolTimeline(page) {

@@ -107,6 +107,9 @@ type ApprovalRequest = {
   arguments: Record<string, unknown>;
   reason: string;
   risk: string;
+  onceOnly: boolean;
+  expiresAt?: number;
+  responding?: boolean;
 };
 
 type ProjectInfo = {
@@ -310,6 +313,7 @@ function App() {
   const [permissionMode, setPermissionMode] =
     useState<PermissionMode>("workspace");
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const approvalReplies = useRef(new Set<string>());
   const [renamingThread, setRenamingThread] = useState<{ projectId: string; thread: ThreadRecord; trigger:HTMLElement } | null>(null);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [deletingThread, setDeletingThread] = useState<{projectId:string; thread:ThreadRecord} | null>(null);
@@ -648,7 +652,9 @@ function App() {
                 ? (event.payload.arguments as Record<string, unknown>)
                 : {},
             reason: String(event.payload?.reason ?? "需要审批。"),
-            risk: String(event.payload?.risk ?? "sensitive")
+            risk: String(event.payload?.risk ?? "sensitive"),
+            onceOnly: event.payload?.engine === "opencode",
+            expiresAt: typeof event.payload?.expires_at === "number" ? event.payload.expires_at : undefined
           }
         ]);
         return;
@@ -1180,6 +1186,8 @@ function App() {
       }
 
       if (event.type === "error") {
+        // The approval IPC reply closes this specific card and explains the stale click.
+        if (event.payload?.code === "APPROVAL_NOT_FOUND") return;
         setUiError(String(event.payload?.message ?? "执行错误"));
       }
     });
@@ -1535,9 +1543,12 @@ function App() {
     approval: ApprovalRequest,
     decision: "allow_once" | "allow_turn" | "deny"
   ) => {
+    if (approvalReplies.current.has(approval.id)) return;
+    approvalReplies.current.add(approval.id);
+    setApprovals(current=>current.map(item=>item.id===approval.id?{...item,responding:true}:item));
     setUiError(null);
     try {
-      await window.localAgent.respondApproval(
+      const reply = await window.localAgent.respondApproval(
         approval.id,
         decision,
         approval.turnId
@@ -1545,8 +1556,13 @@ function App() {
       setApprovals((current) =>
         current.filter((item) => item.id !== approval.id)
       );
-    } catch (error) {
-      setUiError(String(error));
+      if (reply.payload?.status === "closed")
+        setUiError("这条审批已结束，本次点击没有再次执行命令。请查看对应工具的执行结果。");
+    } catch {
+      setApprovals(current=>current.map(item=>item.id===approval.id?{...item,responding:false}:item));
+      setUiError("无法确认审批是否送达，请先核对任务状态和工具执行结果。");
+    } finally {
+      approvalReplies.current.delete(approval.id);
     }
   };
 
@@ -2043,25 +2059,29 @@ function App() {
                   <div className="approval-tool">{approval.tool}</div>
                   <pre>{stringifyArguments(approval.arguments)}</pre>
                   <p>{approval.reason}</p>
+                  {approval.expiresAt && <p>有效期至 {new Date(approval.expiresAt).toLocaleTimeString("zh-CN")}</p>}
                   <div className="approval-actions">
                     <button
                       type="button"
+                      disabled={approval.responding}
                       onClick={() =>
                         void respondApproval(approval, "allow_once")
                       }
                     >
                       允许一次
                     </button>
-                    <button
+                    {!approval.onceOnly && <button
                       type="button"
+                      disabled={approval.responding}
                       onClick={() =>
                         void respondApproval(approval, "allow_turn")
                       }
                     >
                       本轮允许
-                    </button>
+                    </button>}
                     <button
                       type="button"
+                      disabled={approval.responding}
                       className="deny-button"
                       onClick={() => void respondApproval(approval, "deny")}
                     >

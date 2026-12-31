@@ -31,6 +31,7 @@ import { mkdtemp, open, readFile, realpath, stat, rm, writeFile } from "node:fs/
 import { SidecarHttpError } from "./openCodeSupervisor";
 import { OpenCodeRuntime } from "./openCodeRuntime";
 import {startOpenCodeShellBroker} from "./openCodeShellBroker";
+import {ShellApprovals} from "./shellApprovals";
 import { decodeImage, fitImagesToTurn, persistImage, readHistoryImage, readSelectedImage, rendererImage, verifiedDraft } from "./imageFiles";
 import { confirmVisionSend, DEFAULT_IMAGE_PROMPT, MAX_IMAGES, MAX_SOURCE_BYTES, MAX_TURN_SOURCE_BYTES, MAX_TURN_IMAGE_BYTES, ollamaVision, parseVisionSettings, resolveVisionInput, visionIdentity,
   type ImageMeta, type VisionState } from "./visionInput";
@@ -1265,7 +1266,14 @@ type OpenCodeTask = {
 const activeOpenCodeTurns = new Map<string, OpenCodeTurn>();
 let preparingOpenCodeTask = false;
 const pendingOpenCodeApprovals = new Map<string, { sessionId: string; requestId: string; turnId: string; threadId: string; action:string; resources:string[]; sensitive:boolean }>();
-const pendingShellApprovals = new Map<string,{turnId:string;threadId:string;settle:(allowed:boolean)=>void}>();
+const shellApprovals = new ShellApprovals(({id,turnId,threadId},status)=>{
+  broadcastAgentEvent({type:"approval.resolved",thread_id:threadId,turn_id:turnId,
+    payload:{approval_id:id,decision:status==="allow_once"?"allow_once":"deny",engine:"opencode",status}});
+  if (status==="expired" || status==="cancelled") {
+    broadcastAgentEvent({type:"turn.notice",thread_id:threadId,turn_id:turnId,
+      payload:{message:status==="expired"?"Shell 审批已超时，此命令未执行。需要执行时请重新发出指令。":"Shell 审批已取消，此命令未执行。"}});
+  }
+});
 async function mutateSkills<T>(fn:()=>Promise<T>):Promise<T>{
   if(preparingOpenCodeTask || activeOpenCodeTurns.size || quitInProgress)throw new Error("请先结束当前任务");
   const release=await acquireEngineLease(process.env.LCA_DATA_DIR || app.getPath("userData"));
@@ -2820,15 +2828,9 @@ ipcMain.handle(
     decision: "allow_once" | "allow_turn" | "deny",
     turnId?: string
   ) => {
-    const shell = pendingShellApprovals.get(approvalId);
-    if (shell) {
-      const entry=activeOpenCodeTurns.get(shell.turnId);
-      if(!entry || entry.controller.signal.aborted || shell.turnId!==turnId ||
-          !["allow_once","allow_turn","deny"].includes(decision))throw new Error("Shell 审批已结束或无效");
-      shell.settle(decision!=="deny");
-      broadcastAgentEvent({type:"approval.resolved",thread_id:shell.threadId,turn_id:shell.turnId,
-        payload:{approval_id:approvalId,decision:decision==="deny"?"deny":"allow_once",engine:"opencode"}});
-      return {type:"approval.resolved",thread_id:shell.threadId,turn_id:shell.turnId};
+    if (approvalId.startsWith("shell_")) {
+      const status=shellApprovals.respond(approvalId,turnId,decision);
+      return {type:"approval.resolved",turn_id:turnId,payload:{approval_id:approvalId,status,engine:"opencode"}};
     }
     const pending = pendingOpenCodeApprovals.get(approvalId);
     if (pending) {
@@ -2847,12 +2849,15 @@ ipcMain.handle(
       broadcastAgentEvent({ type: "approval.resolved", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: pending.turnId, thread_id: pending.threadId, timestamp: new Date().toISOString(), payload: { approval_id: approvalId, decision, engine: "opencode" } });
       return { type: "approval.resolved", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: pending.turnId, thread_id: pending.threadId, timestamp: new Date().toISOString(), payload: { approval_id: approvalId, decision } };
     }
-    return sendRequest(
-      "approval.respond",
-      "approval.resolved",
-      { approval_id: approvalId, decision },
-      turnId ? { turnId } : {}
-    );
+    if (approvalId.startsWith("approval_")) {
+      try {
+        return await sendRequest("approval.respond","approval.resolved",{approval_id:approvalId,decision},turnId?{turnId}:{});
+      } catch(error) {
+        if (!(error instanceof AgentRequestRejected && error.code==="APPROVAL_NOT_FOUND")) throw error;
+      }
+    }
+    // Late or repeated replies cannot authorize anything, including on another engine.
+    return {type:"approval.resolved",turn_id:turnId,payload:{approval_id:approvalId,status:"closed"}};
   }
 );
 ipcMain.handle("agent:project-open", async (_event, model?: string) => {
@@ -3528,24 +3533,16 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           const cwd=payload.cwd;
           signal.throwIfAborted();
           if(mode!=="full_access" || payload.requires_approval!==false){
-            const authorized=await new Promise<boolean>(resolve=>{
-              const approvalId="shell_"+randomUUID();
-              const close=()=>settle(false);
-              const settle=(allowed:boolean)=>{
-                clearTimeout(deadline);
-                pendingShellApprovals.delete(approvalId);
-                signal.removeEventListener("abort",close);
-                resolve(allowed);
-              };
-              const deadline=setTimeout(close,240_000);
-              pendingShellApprovals.set(approvalId,{turnId,threadId,settle});
-              signal.addEventListener("abort",close,{once:true});
+            const decision=await shellApprovals.request(turnId,threadId,signal,({id,expiresAt})=>{
               broadcastAgentEvent({type:"approval.requested",thread_id:threadId,turn_id:turnId,payload:{
-                approval_id:approvalId,tool:"shell",arguments:{command:input.command,cwd,seconds:input.seconds,resources:[input.command]},
-                reason:"请核对实际命令和工作目录。授权仅用于本次 Shell 调用。",risk:"shell",engine:"opencode",
+                approval_id:id,tool:"shell",arguments:{command:input.command,cwd,seconds:input.seconds,resources:[input.command]},
+                reason:payload.git_intent==="push"?"这条命令会推送至远程仓库。请核对分支与远程地址，仅授权本次推送。":
+                  "请核对实际命令和工作目录。授权仅用于本次 Shell 调用。",
+                expires_at:expiresAt,risk:"shell",engine:"opencode",
               }});
             });
-            if(!authorized)return {error:"Shell 命令未获批准"};
+            if(decision==="expired")return {error:"Shell 审批已超时，命令未执行。请勿自动重试。"};
+            if(decision!=="allow_once")return {error:"Shell 命令未获批准"};
           }
           signal.throwIfAborted();
           if (payload.git_intent && goal !== entry.appended.shellRequest())
