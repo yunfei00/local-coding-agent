@@ -1129,7 +1129,7 @@ async function stopAgent(): Promise<void> {
 }
 
 const pluginLibrary=new PluginLibrary(path.join(process.env.LCA_DATA_DIR||app.getPath("userData"),"plugins"));
-const stopPersonal=registerPersonalWorkspace(()=>mainWindow,pluginLibrary,mutateSkills,async(temp,model,prompt,signal,onText)=>{
+const stopPersonal=registerPersonalWorkspace(()=>mainWindow,pluginLibrary,mutateSkills,network().fetchFor("skills"),async(temp,model,prompt,signal,onText)=>{
   if(activeOpenCodeTurns.size||preparingOpenCodeTask||quitInProgress)throw new Error("请先结束正在运行的任务");
   const data=(await sendRequest("task.catalog.get","task.loaded")).payload;
   const catalog=data?.catalog as ModelCatalog;

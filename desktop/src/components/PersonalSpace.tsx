@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from "react";
 import type {PluginInfo} from "../../electron/pluginLibrary";
 import {Icon} from "./Icon";
 import {Modal} from "./Modal";
+import {GitHubConnection,OnlineMarket} from "./PluginMarket";
 import {Search} from "./Management";
 import {download,emptySpace,useVault,type DocumentItem} from "../lib/personal";
 import {explain} from "./PersonalChat";
@@ -96,7 +97,9 @@ export function PersonalSpace({ask}:{ask:(value:string)=>void}){
 export function Plugins({mcp}:{mcp:()=>void}){
   const [items,set]=useState<PluginInfo[]>([]);
   const [query,search]=useState("");
-  const [mine,filter]=useState(false);
+  const [tab,show]=useState<"local"|"installed"|"market">("local");
+  const [repo,choose]=useState("");
+  const mine=tab==="installed";
   const [busy,wait]=useState(true);
   const [error,warn]=useState("");
   async function act(action:Parameters<typeof window.localAgent.plugins>[0],name?:string){
@@ -109,19 +112,23 @@ export function Plugins({mcp}:{mcp:()=>void}){
   useEffect(()=>{void act("list");},[]);
   const rows=items.filter(p=>(!mine||p.installed)&&[p.name,p.title,p.description,...p.skills].join(" ").toLowerCase().includes(query.toLowerCase()));
   return <div className="personal-content">
-    <header><div><h1>插件</h1><p>为工程聊天添加一组技能。安装后需要单独启用。</p></div>
+    <header><div><h1>插件</h1><p>为工程聊天添加技能，安装后单独启用。</p></div>
+      <GitHubConnection choose={value=>{choose(value);show("market");}}/>
       <button onClick={mcp}>管理 MCP 服务</button>
       <button className="primary" disabled={busy} onClick={()=>void act("import")}><Icon name="import"/>导入本地插件</button>
     </header>
     <div className="personal-bar">
-      <button aria-pressed={!mine} onClick={()=>filter(false)}>全部插件</button>
-      <button aria-pressed={mine} onClick={()=>filter(true)}>已安装 · {items.filter(i=>i.installed).length}</button>
-      <Search label="搜索插件或技能" value={query} change={search}/>
+      <button aria-pressed={tab==="local"} onClick={()=>show("local")}>本地插件</button>
+      <button aria-pressed={tab==="market"} onClick={()=>show("market")}>插件市场</button>
+      <button aria-pressed={mine} onClick={()=>show("installed")}>已安装 · {items.filter(i=>i.installed).length}</button>
+      {tab!=="market"&&<Search label="搜索插件或技能" value={query} change={search}/>}
     </div>
     {error&&<p role="alert">{error}</p>}
+    {tab==="market"?<OnlineMarket key={repo} source={repo} items={items} installed={value=>{set(value);search("");}}/>:<>
     {!rows.length&&!busy&&<div className="personal-empty"><Icon name="plugin"/><h3>{query?"没有匹配的插件":"还没有安装插件"}</h3></div>}
     <div className="space-grid">{rows.map(p=><article className="space-card" key={p.name}>
       <div className="personal-bar"><Icon name="plugin"/><strong>{p.title}</strong><small>{p.version}</small></div>
+      {p.origin&&<small title={p.origin}>{p.origin.split("@")[0]} · {p.origin.split("@")[1]?.slice(0,12)}</small>}
       <p>{p.description||p.name}</p><details><summary>包含 {p.skills.length} 个技能</summary>{p.skills.map(name=><p key={name}>{name}</p>)}</details>
       <footer>{p.installed?<><small>{p.enabled?"已启用":"已停用"}</small>
         {!p.enabled&&<button disabled={busy} onClick={()=>void act("remove",p.name)}>卸载</button>}
@@ -129,5 +136,6 @@ export function Plugins({mcp}:{mcp:()=>void}){
           <button disabled={busy} onClick={()=>void act("install",p.name)}><Icon name="plus"/>安装</button>}</footer>
     </article>)}</div>
     <p className="personal-help">支持带有 .codex-plugin/plugin.json 或 plugin.json 和 skills/ 目录的本地插件。仅加载技能，不自动启用脚本钩子、账号或外部服务。</p>
+    </>}
   </div>;
 }

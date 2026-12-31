@@ -47,6 +47,7 @@
 .personal-content .personal-bar .mg-search input,.personal-dialog .mg-search input { flex:1; width:0; padding:0; border:0; background:none; }
 .personal-content .mg-search:focus-within,.personal-dialog .mg-search:focus-within { border-color:var(--muted); }
 .personal-content .mg-search input:focus-visible,.personal-dialog .mg-search input:focus-visible { outline:0; }
+.personal-content .mg-search svg,.personal-dialog .mg-search svg { position:static; flex:none; }
 .personal-content .personal-bar h2+.mg-search { max-width:290px; }
 .personal-content .personal-bar button+.mg-search { max-width:340px; margin-left:auto; }
 .personal-content .personal-bar>.subtle { margin-left:auto; color:var(--muted); background:none; }
@@ -98,3 +99,13 @@
 .nav-results button { width:100%; justify-content:flex-start; padding:10px; }
 .nav-results strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; }
 .nav-results small { margin-left:auto; color:var(--muted); }
+.market-source .personal-bar>input { flex:1 1 220px; }
+.market-confirm p,.market-confirm h2,.market-source small { overflow-wrap:anywhere; }
+.market-skills { max-height:42vh; overflow:auto; }
+.market-skills label { display:flex; align-items:center; padding:9px; border-radius:8px; overflow-wrap:anywhere; }
+.market-skills label:hover { background:var(--hover); }
+.market-skills input { accent-color:var(--ink); }
+.market-confirm footer small { margin-right:auto; color:var(--muted); }
+.github-dialog>button { padding:10px 14px; border:1px solid var(--border); border-radius:10px; cursor:pointer; }
+.github-dialog h3 { margin:0; font-size:16px; }
+.github-dialog .device-code { text-align:center; font:600 26px monospace; padding:16px; background:var(--field); letter-spacing:.13em; border-radius:10px; user-select:all; }

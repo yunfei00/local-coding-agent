@@ -32,6 +32,7 @@ validation-reports/
 coverage/
 
 # Environment / secrets
+github-market-secrets.json
 .env
 .env.*
 !.env.example

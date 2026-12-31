@@ -2,7 +2,7 @@ import {lstat,readFile,writeFile,realpath,mkdir,readdir,rename,rm,mkdtemp,unlink
 import path from "node:path";
 import {SkillLibrary,validateSkillName} from "./skillLibrary";
 
-export type PluginInfo={name:string;title:string;description:string;version:string;skills:string[];enabled:boolean;installed:boolean};
+export type PluginInfo={name:string;title:string;description:string;version:string;skills:string[];enabled:boolean;installed:boolean;origin?:string};
 const bundled=[
   {name:"release-check",title:"发布助手",description:"审阅版本变更、整理更新日志，核对发布前的验证证据。",skills:[
     ["release-notes","根据实际 Git 变更整理面向用户的中文版本说明，区分新功能、修复和限制。不发布、不推送。"],
@@ -36,7 +36,7 @@ async function manifest(file:string){
   const name=validateSkillName(value.name);
   const clean=(x:unknown,max:number)=>typeof x==="string"?x.trim().slice(0,max):"";
   return {name,title:clean(value.interface?.displayName??value.title,80)||name,description:clean(value.description,300),
-    version:clean(value.version,32)||"本地",source:value.skills};
+    version:clean(value.version,32)||"本地",source:value.skills,origin:clean(value.origin,190)||undefined};
 }
 const missing=(e:unknown)=>(e as NodeJS.ErrnoException).code==="ENOENT";
 async function optional(file:string){
@@ -68,19 +68,19 @@ export class PluginLibrary {
       const {meta,library}=await this.folder(dir.name);
       const skills=(await library.list()).filter(item=>item.enabled).map(item=>item.name);
       entries.push({name:meta.name,title:meta.title,description:meta.description,version:meta.version,
-        skills,installed:true,enabled});
+        skills,installed:true,enabled,origin:meta.origin});
     }
     if(activeOnly)return entries;
     for(const item of bundled)if(!entries.some(p=>p.name===item.name))
       entries.push({...item,version:"1.0",skills:item.skills.map(([name])=>name),enabled:false,installed:false});
     return entries;
   }
-  async install(input:{builtin:string}|{directory:string}){
+  async install(input:{builtin:string}|{directory:string;origin?:string}){
     const base=await this.base();
     const stage=await mkdtemp(path.join(base,".install-"));
     const library=new SkillLibrary(path.join(stage,"library"));
     try{
-      let meta:{name:string;version:string;title:string;description:string};
+      let meta:{name:string;version:string;title:string;description:string;origin?:string};
       if("builtin" in input){
         const entry=bundled.find(p=>p.name===input.builtin);
         if(!entry)throw new Error("未知内置插件");
@@ -101,7 +101,7 @@ export class PluginLibrary {
           throw new Error("目前仅支持插件内的 skills/ 目录");
         if(bundled.some(p=>p.name===source.name))throw new Error("该标识由内置插件使用");
         const {name,title,description,version}=source;
-        meta={name,title,description,version};
+        meta={name,title,description,version,origin:input.origin};
         const dir=await checked(path.join(root,"skills"));
         const items=await readdir(dir,{withFileTypes:true});
         if(!items.length||items.length>16)throw new Error("每个插件需包含 1 到 16 个技能");
@@ -118,7 +118,7 @@ export class PluginLibrary {
     }finally{await rm(stage,{recursive:true,force:true});}
   }
   async activate(name:string,enable:boolean,confirm:(summary:string)=>Promise<boolean>){
-    const {target,library}=await this.folder(name);
+    const {target,library,meta}=await this.folder(name);
     const marker=path.join(target,"active");
     if(!enable){if(await optional(marker))await unlink(marker);return;}
     const reports=[];
@@ -127,7 +127,7 @@ export class PluginLibrary {
       if(audit.issues.some(i=>i.risk==="链接文件"||i.risk==="特殊文件"))throw new Error("插件包含不安全文件");
       reports.push(item.name+" · "+audit.files+" 个文件 "+audit.issues.slice(0,5).map(i=>i.risk).join("、"));
     }
-    if(reports.length&&await confirm(reports.join("\n")))await writeFile(marker,"enabled",{flag:"wx"});
+    if(reports.length&&await confirm([meta.origin,...reports].filter(Boolean).join("\n")))await writeFile(marker,"enabled",{flag:"wx"});
   }
   async remove(name:string){
     const {target}=await this.folder(name);

@@ -15,7 +15,7 @@ findings=[]; count=0
 for name in filter(None, paths):
     path=ROOT/name
     if not path.is_file(): continue
-    if re.search(r'(?:^|/)(?:provider-secrets|model-secrets|mcp-secrets)\.json$|(?:^|/)(?:desktop-artifacts|validation-reports)/',name):
+    if re.search(r'(?:^|/)(?:provider-secrets|model-secrets|mcp-secrets|github-market-secrets)\.json$|(?:^|/)(?:desktop-artifacts|validation-reports)/',name):
         findings.append({'path':name,'kind':'private artifact tracked'})
     if path.stat().st_size > 2_000_000: continue
     raw=path.read_bytes()

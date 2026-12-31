@@ -2,7 +2,7 @@ import {useEffect,useState,type FormEvent} from "react";
 import type {NetworkScope,NetworkSettings as Settings} from "../../electron/networkPolicy";
 
 const modes={direct:"直接连接",auto:"自动检测",custom:"自定义代理",system:"Windows 系统手动代理",env:"环境变量代理"};
-const scopes:Record<NetworkScope,string>={updates:"应用与 OpenCode 更新",models:"模型请求",skills:"GitHub 技能",mcp:"应用发起的 MCP 发现",scripts:"已授权的脚本",websites:"受管网站浏览器",projectTools:"已授权工程的 OpenCode 外部工具"};
+const scopes:Record<NetworkScope,string>={updates:"应用与 OpenCode 更新",models:"模型请求",skills:"GitHub 技能、市场与授权",mcp:"应用发起的 MCP 发现",scripts:"已授权的脚本",websites:"受管网站浏览器",projectTools:"已授权工程的 OpenCode 外部工具"};
 const sources:Record<string,string>={direct:"直连",bypass:"排除规则直连",custom:"自定义",system:"Windows 系统",env:"环境变量"};
 type Saved=Awaited<ReturnType<Window["localAgent"]["getNetworkSettings"]>>;
 type Result=Awaited<ReturnType<Window["localAgent"]["testNetworkSettings"]>>;

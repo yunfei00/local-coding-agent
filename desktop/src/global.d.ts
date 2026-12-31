@@ -15,6 +15,15 @@ declare global {
     localAgent: {
       personalData:(area:"finance"|"space",revision?:string,content?:string)=>Promise<{revision:string;content:string}>;
       plugins:(action:"list"|"import"|"install"|"remove"|"enable"|"disable",name?:string)=>Promise<import("../electron/pluginLibrary").PluginInfo[]>;
+      github: {
+        (action:"status"):Promise<{account?:import("../electron/githubAccount").GitHubIdentity;cli:boolean;configured:boolean}>;
+        (action:"begin",client:string):Promise<{code:string;key:string;expires:number}>;
+        (action:"poll",key:string):Promise<import("../electron/githubAccount").GitHubIdentity|null>;
+        (action:"repositories"):Promise<string[]>;
+        (action:"cancel"|"cli"|"disconnect"|"device"|"register"|"manage",value?:string):Promise<unknown>;
+      };
+      market:(repo:string)=>Promise<import("../electron/pluginMarket").Catalog>;
+      installMarket:(choice:import("../electron/pluginMarket").MarketChoice)=>Promise<import("../electron/pluginLibrary").PluginInfo[]>;
       personalChat:(id:string,profile:string,prompt:string)=>Promise<"complete"|"cancelled">;
       cancelPersonal:(id:string)=>Promise<void>;
       onPersonalText:(callback:(id:string,text:string)=>void)=>()=>void;

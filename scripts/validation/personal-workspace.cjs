@@ -65,6 +65,31 @@ async function main(){
   await new Promise(resolve=>service.listen(0,"127.0.0.1",resolve));
   await launch();
   await page.evaluate(()=>localStorage.setItem("lca-theme","light"));await page.reload();
+  if(process.argv.includes("--public-market-only")){
+    await click("插件");await click("插件市场");await click("加载市场");
+    const panel=page.locator(".personal-content");
+    const item=panel.locator(".space-card").filter({hasText:"build-web-apps"});
+    await item.or(panel.getByRole("alert")).first().waitFor({timeout:95000});
+    assert.equal(await panel.getByRole("alert").count(),0,await panel.innerText());
+    await snap("market");
+    await item.getByRole("button",{name:"选择技能"}).click();
+    await click("清空选择");
+    await page.getByRole("checkbox",{name:"frontend-testing-debugging"}).check();
+    await click("确认安装");
+    await page.getByRole("alert").or(page.getByText(/已安装。请在/)).first().waitFor({timeout:220000});
+    assert.equal(await page.getByRole("alert").count(),0,(await page.getByRole("alert").allTextContents()).join(" "));
+    const plugin=await page.evaluate(async()=>(await window.localAgent.plugins("list")).find(p=>p.name==="build-web-apps"));
+    assert.deepEqual(plugin.skills,["frontend-testing-debugging"]);
+    assert.match(plugin.origin,/^openai\/plugins@[0-9a-f]{40}$/);
+    assert.equal(plugin.enabled,false);
+    checks.push("public GitHub marketplace downloaded, verified and disabled "+plugin.origin);
+    await page.getByRole("button",{name:/已安装 · 1/}).click();
+    await snap("installed");
+    await page.on("dialog",d=>d.accept());await click("卸载");
+    await page.getByText("还没有安装插件",{exact:true}).waitFor();
+    assert.equal(requests.length,0);
+    return;
+  }
   await button("新聊天").waitFor();await click("新聊天");
   await page.waitForFunction(()=>!!document.querySelector(".personal-chat select option[value]:not([value=''])"),null,{timeout:30000});
   await snap("start");
@@ -123,6 +148,12 @@ async function main(){
   assert.equal(requests.length,3);
   checks.push("encrypted financial ledger, budget and private summary");
   await click("插件");await page.getByText("发布助手",{exact:true}).waitFor();await snap("plugins");
+  await click("连接 GitHub");await page.getByRole("heading",{name:"浏览器设备码授权"}).waitFor();
+  await snap("github");await page.keyboard.press("Escape");
+  await click("插件市场");await label("市场仓库").fill("../invalid");await click("加载市场");
+  await page.getByText(/请输入 GitHub 仓库/).waitFor();
+  await click("本地插件");
+  checks.push("GitHub account dialog and offline rejection of invalid marketplace source");
   const release=page.locator(".space-card").filter({hasText:"发布助手"});
   await release.getByRole("button",{name:"安装",exact:true}).click();
   await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1});});

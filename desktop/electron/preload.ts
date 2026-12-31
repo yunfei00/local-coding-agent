@@ -6,6 +6,9 @@ type AgentEventHandler = (event: unknown) => void;
 contextBridge.exposeInMainWorld("localAgent", {
   personalData:(area:string,revision?:string,content?:string)=>ipcRenderer.invoke("personal:data",area,revision,content),
   plugins:(action:string,name?:string)=>ipcRenderer.invoke("personal:plugins",action,name),
+  github:(action:string,value?:string)=>ipcRenderer.invoke("personal:github",action,value),
+  market:(repo:string)=>ipcRenderer.invoke("personal:market",repo),
+  installMarket:(choice:unknown)=>ipcRenderer.invoke("personal:market-install",choice),
   personalChat:(id:string,profile:string,prompt:string)=>ipcRenderer.invoke("personal:chat",id,profile,prompt),
   cancelPersonal:(id:string)=>ipcRenderer.invoke("personal:cancel",id),
   onPersonalText:(callback:(id:string,text:string)=>void)=>{
