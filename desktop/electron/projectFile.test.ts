@@ -4,6 +4,23 @@ import {tmpdir} from "node:os";
 import path from "node:path";
 import {resolveProjectFile} from "./projectFile";
 
+it("accepts either spelling of a registered root while keeping links inside that root",async()=>{
+  const temp=await mkdtemp(path.join(tmpdir(),"lca-link-root-"));
+  try{
+    const repo=path.join(temp,"project");
+    const alias=path.join(temp,"linked-project");
+    await mkdir(repo);
+    await symlink(repo,alias,process.platform==="win32"?"junction":"dir");
+    await writeFile(path.join(repo,"report.txt"),"fixture");
+    const file=await realpath(path.join(repo,"report.txt"));
+    for(const value of ["report.txt",path.join(alias,"report.txt"),file]){
+      expect(await resolveProjectFile(alias,value)).toEqual({file,canOpen:true});
+    }
+    await writeFile(path.join(temp,"external.txt"),"not in this project");
+    await expect(resolveProjectFile(alias,await realpath(path.join(temp,"external.txt")))).rejects.toThrow();
+  }finally{await rm(temp,{recursive:true,force:true});}
+});
+
 it("confines links to real project files, never launches installers or follows external links",async()=>{
   const temp=await mkdtemp(path.join(tmpdir(),"lca-link-"));
   try{
