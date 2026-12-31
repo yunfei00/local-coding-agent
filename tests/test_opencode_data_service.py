@@ -68,6 +68,14 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["type"], "turn.recorded")
         self.assertEqual(self.project.state.get_messages(self.thread.id)[-1]["content"], "OpenCode result")
 
+    async def test_file_links_require_active_registered_project_and_matching_thread(self):
+        result = await self.request("task.external.file_root", project_id=self.project.id)
+        self.assertEqual(Path(result["payload"]["root"]), self.repo.resolve())
+        wrong = await self.request("task.external.file_root", project_id="different")
+        self.assertEqual(wrong["type"], "error")
+        missing = await self.request("task.external.file_root", project_id=self.project.id, task_id="unknown")
+        self.assertEqual(missing["type"], "error")
+
     async def prepare_shell(self, command, *, workdir=".", call="call_fixture"):
         return await self.request("task.external.shell.prepare", project_id=self.project.id,
                                   turn="turn_fixture", session="session_fixture", message="message_fixture",
@@ -262,6 +270,46 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request("task.external.shell.execute", **args))["type"], "error")
         saved = subprocess.check_output(["git", "log", "-2", "--format=%s"], cwd=self.repo, text=True)
         self.assertEqual(saved.splitlines(), ["second fixture", "save fixture"])
+
+    async def test_push_intent_binds_current_branch_and_configured_remote(self):
+        self.server.authorizations.configure("full_access", scope="project", target=self.project.id, confirmed=True)
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.repo, text=True).strip()
+
+        remote = str(self.repo.parent / "local.git")
+        git("init", "--bare", "-q", remote)
+        git("remote", "add", "origin", remote)
+        scope = {"project_id":self.project.id, "turn":"turn_push"}
+        async def prepare(command, ident, goal="推送"):
+            response = await self.request("task.external.shell.prepare", **scope, session="session_fixture",
+                message="message_push", cwd=".", seconds=30, command=command, call=ident, goal=goal)
+            self.assertEqual(response["type"], "task.loaded", response)
+            return response["payload"]
+
+        commit = await prepare('git commit -m "fixture"', "local")
+        self.assertFalse(commit["requires_approval"])
+        for i, command in enumerate(("git push --force origin main", "git push origin :main",
+                                     "git push origin other", "git push origin main --tags",
+                                     "git push origin main; echo more","git push origin HEAD:other")):
+            self.assertTrue((await prepare(command, "extra_"+str(i)))["requires_approval"], command)
+        self.assertTrue((await prepare("git push origin main","wrong_target","推送到 dev"))["requires_approval"])
+        git("config","remote.origin.mirror","true")
+        self.assertTrue((await prepare("git push origin main","mirror"))["requires_approval"])
+        git("config","--unset","remote.origin.mirror")
+        before = await prepare("git push origin main","changed")
+        self.assertFalse(before["requires_approval"])
+        git("remote","set-url","origin",str(self.repo.parent / "untrusted.git"))
+        self.assertEqual((await self.request("task.external.shell.execute", **scope, receipt=before["receipt"]))["type"], "error")
+        git("remote","set-url","origin",remote)
+        self.assertEqual(git("--git-dir",remote,"for-each-ref","refs/heads"),"")
+        allowed = await prepare("git push -u origin main","authorized")
+        self.assertFalse(allowed["requires_approval"])
+        result = await self.request("task.external.shell.execute", **scope, receipt=allowed["receipt"])
+        self.assertEqual(result["payload"].get("exitCode"),0,result)
+        self.assertEqual(git("--git-dir",remote,"rev-parse","refs/heads/main"),git("rev-parse","HEAD"))
+        self.assertFalse((await prepare("git push","default"))["requires_approval"])
+        self.server.authorizations.configure("workspace", scope="project", target=self.project.id)
+        self.assertTrue((await prepare("git push origin main","workspace"))["requires_approval"])
 
     async def test_opencode_shell_cancellation_waits_for_owned_process(self):
         command = ("[IO.File]::WriteAllText('shell.pid',[string]$PID); [Threading.Thread]::Sleep(60000); "

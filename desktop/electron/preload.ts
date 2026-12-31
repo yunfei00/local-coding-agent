@@ -77,6 +77,8 @@ contextBridge.exposeInMainWorld("localAgent", {
   setWindowTheme: (theme: "light" | "dark") => ipcRenderer.invoke("window:theme", theme),
   menuAction: (action: string) => ipcRenderer.invoke("window:menu-action", action),
   openProjectFolder: (projectId?:string) => ipcRenderer.invoke(projectId === undefined ? "agent:project-folder" : "agent:project-folder-by-id", projectId),
+  projectFile: (scope:{projectId:string;threadId:string;taskId?:string},path:string,action:"open"|"menu") =>
+    ipcRenderer.invoke("agent:project-file",scope,path,action),
   previewScreenshot: (path: string) => ipcRenderer.invoke("agent:screenshot-preview", path),
   copyText: (text: string) => ipcRenderer.invoke("clipboard:copy-text", text),
   notifyRendererReady: () => ipcRenderer.send("renderer:ready"),

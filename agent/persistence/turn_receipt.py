@@ -34,10 +34,13 @@ def clean_receipt(value, secrets):
                 continue
             files.append({"path":name,"kind":file["kind"]})
     receipt = {"tools":tools}
+    task_id = value.get("task_id")
+    if isinstance(task_id, str) and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", task_id):
+        receipt["task_id"] = task_id
     if files:
         total = changes.get("total")
         receipt["file_changes"] = {"files":files, "limited":changes.get("limited") is True,
                                    "total":total if type(total) is int and len(files)<=total<=40000 else len(files)}
     if value.get("outcome") in ("turn.failed","turn.cancelled","turn.completed","unverified"):
         receipt["outcome"] = value["outcome"]
-    return receipt if tools or files or receipt.get("outcome")=="unverified" else None
+    return receipt if tools or files or "task_id" in receipt or receipt.get("outcome")=="unverified" else None

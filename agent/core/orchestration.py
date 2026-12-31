@@ -292,6 +292,17 @@ class TaskService:
                     result={'runtimes':runtimes,'background_jobs':self.server.background.list(thread_id),'active_turn_ids':[tid for tid,turn in self.server.active_turns.items() if not turn.done() and self.server.active_turn_threads.get(tid)==thread_id and tid not in self.server.disconnected_turns]}
                 elif kind == "task.list":
                     result = {"tasks": [self.public(t) for t in self.runtime.list(thread_id)]}
+                elif kind == "task.external.file_root":
+                    if not self.server.data_service or project != self.server.projects.active:
+                        raise ValueError("请切换到文件所属工程")
+                    view = project
+                    if payload.get("task_id"):
+                        from agent.core.opencode_tasks import managed_workspace
+                        task = self.runtime.get(payload["task_id"])
+                        if task["thread_id"] != thread_id or task.get("engine") != "opencode":
+                            raise ValueError("文件所属任务与当前会话不一致")
+                        view = await managed_workspace(self, task, project)
+                    result = {"root": str(view.workspace.root)}
                 elif kind in {"task.external.prepare", "task.external.finish"}:
                     if not self.server.data_service:
                         raise ValueError("External task service requires the desktop data service")

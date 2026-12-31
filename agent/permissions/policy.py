@@ -114,7 +114,8 @@ _NEGATED_COMMIT = re.compile(
     r"[^，,。；;！？!?\n]{0,24}(?:commit|提交|直接交到)"
 )
 _NEGATED_PUSH = re.compile(
-    r"(?i)(?:do\s+not|don't|dont|不要|别|无需|不需要).{0,12}(?:git\s+push|push|推送)"
+    r"(?i)(?:do\s+not|don't|dont|never|不要|别|无需|不需要|禁止|不允许|取消|暂缓|不(?=推))"
+    r"[^，,。；;！？!?\n]{0,24}(?:push|推送|推到)"
 )
 _NEGATED_WORKTREE = re.compile(
     r"(?i)(?:do\s+not|don't|dont|不要|别|无需|不需要).{0,16}(?:worktree|工作树|独立工作区)"
@@ -152,20 +153,57 @@ def _requests_commit(text: str) -> bool:
     return False
 
 
+_PUSH_REQUEST = re.compile(
+    r"(?:请你?|麻烦你?|帮我|帮忙|给我|现在|继续|然后|再|最后|直接|执行|进行|明确|"
+    r"全部|都|只|仅|一起|修复后|修改后|完成后|改完后?|修改完成后|测试通过后)*"
+    rf"(?:[把将]{_CHANGE_WORDS}+(?:都|一起|直接)*)?"
+    r"(?:(?:提交|(?:git)?commit)(?:代码|修改|改动)?(?:并且?|然后|再|和|后)?)?"
+    r"(?:推送|推(?=到)|(?:git)?push)(?:一下|一次|上去)?"
+    rf"(?:{_CHANGE_WORDS}|已有提交|提交)*"
+    r"(?:到|至)?(?:远程仓库|远程|远端仓库|远端|github(?:仓库)?|git仓库|仓库)?(?:origin/?)?"
+    r"(?:(?:当前分支|HEAD)|(?P<branch>main|master|dev(?:elop)?|(?:feature|fix|release)/[a-z0-9._/-]+)(?:分支)?)?"
+    r"(?:(?:并|然后|再)?合并到(?:main|master))?吧?",
+    re.I,
+)
+
+
+def requested_push_target(text: str) -> str | None:
+    """An empty target means the current branch. A mere mention is not an instruction."""
+    if _NEGATED_PUSH.search(text):
+        return None
+    for clause in re.split(r"[，,。；;！!\n]|[：:](?=\s*(?:请|直接|帮我))", text):
+        clause = clause.replace("`", "").strip().removesuffix(".")
+        match = _PUSH_REQUEST.fullmatch(re.sub(r"\s+", "", clause))
+        if match:
+            return match["branch"] or ""
+        if re.fullmatch(r"(?i)(?:please )?(?:only )?(?:commit and )?(?:git )?push"
+                        r"(?: (?:this branch|the current branch|changes|these changes|it))?(?: to origin)?", clause):
+            return ""
+    return None
+
+
 def explicit_git_intent(prompt: str | None, action: str) -> bool:
     text = str(prompt or "").strip()
     if not text:
         return False
 
     if action == "commit":
-        return _requests_commit(text)
+        if _requests_commit(text):
+            return True
+        # Publishing current changes can require a local commit. Never infer
+        # one if the user limits the request to already committed work.
+        return (not _NEGATED_COMMIT.search(text)
+                and not re.search(r"(?i)(?:只|仅)(?:执行)?\s*(?:git\s*)?(?:推|push)|已有提交|已提交|only push|push only|without committing", text)
+                and requested_push_target(text) is not None)
 
     if action == "push":
         if _NEGATED_PUSH.search(text):
             return False
+        if requested_push_target(text) is not None:
+            return True
         return bool(
-            re.search(r"(?i)\bgit\s+push\b|\bpush\b", text)
-            or re.search(r"(?:推送到|推到远程|推送代码|推送提交)", text)
+            re.search(r"(?im)^(?:please\s+)?(?:git\s+)?push\s+(?:origin|upstream)\s+\S+$", text)
+            or re.search(r"(?m)^(?:请)?(?:明确)?推送(?:普通开发分支|当前分支|代码|提交)$", text)
         )
 
     if action == "worktree":

@@ -346,6 +346,18 @@ async function main() {
           function:{name:"shell",arguments:JSON.stringify({command:"git push origin main"})}}]},null)
           +delta({},"tool_calls")+"data: [DONE]\n\n");
       }
+      if (requestText.includes("OPENCODE_PUBLISH_CHANGES_FIXTURE")) {
+        const results=thisTurn.filter(message=>message.role==="tool");
+        const commands=['git commit -m "Prepare requested push"',"git push origin main"];
+        const failed=results.some(message=>!JSON.stringify(message.content).includes("Exit code: 0"));
+        if(failed || results.length>=commands.length) {
+          const content=failed?"PUSH_FAILED":"PUBLISH_DONE · 变更文件 `full-access-commit.txt`";
+          return res.end(delta({role:"assistant",content},null)+delta({},"stop")+"data: [DONE]\n\n");
+        }
+        return res.end(delta({role:"assistant",tool_calls:[{index:0,id:"publish_"+results.length,type:"function",
+          function:{name:"shell",arguments:JSON.stringify({command:commands[results.length]})}}]},null)
+          +delta({},"tool_calls")+"data: [DONE]\n\n");
+      }
       if (requestText.includes("OPENCODE_CHECK_HEAD_FIXTURE") && !followupSent) {
         // Keep the first model request open until the real Composer queues the new direction.
         followupSent = true;
@@ -929,6 +941,7 @@ async function checkPushApproval(page) {
   git("init","--bare","-q",remote);
   git("remote","add","origin",remote);
   assert.equal(git("remote","get-url","--push","origin"),remote);
+  await page.evaluate(()=>window.localAgent.setPermission("workspace"));
   await page.evaluate(()=>{window.openc.length=0;});
   await Promise.all([
     sendChat(page,"OPENCODE_PUSH_APPROVAL_FIXTURE：请推送到远程 main","PUSH_APPROVED_ONCE","turn.completed",60000),
@@ -950,6 +963,41 @@ async function checkPushApproval(page) {
   assert.equal(events.filter(type=>type==="approval.requested").length,1);
   assert.equal(events.filter(type=>type==="approval.resolved").length,1);
   checks.push("A single click pushed to an isolated local bare remote, and a duplicate IPC response stayed closed");
+  await page.evaluate(()=>window.localAgent.setPermission("full_access"));
+  fs.appendFileSync(path.join(project,"full-access-commit.txt"),"Push\n");
+  git("add","--","full-access-commit.txt");
+  await page.evaluate(()=>{window.openc.length=0;});
+  await sendChat(page,"OPENCODE_PUBLISH_CHANGES_FIXTURE\n推送","PUBLISH_DONE","turn.completed",60000);
+  assert.equal(git("log","-1","--format=%s"),"Prepare requested push");
+  assert.equal(git("--git-dir",remote,"rev-parse","refs/heads/main"),git("rev-parse","HEAD"));
+  assert.equal(await page.evaluate(()=>window.openc.filter(e=>e.type==="approval.requested").length),0);
+  checks.push("Explicit push in Full Access committed staged changes and published the current branch without another prompt");
+  assert.equal(await page.locator(".message.user .message-role").count(),0);
+  const link=page.locator(".message.agent .project-file-link").filter({hasText:"full-access-commit.txt"}).last();
+  await link.waitFor({timeout:10000});
+  // Exercise native menu dispatch without opening an external program on the runner.
+  await application.evaluate(({Menu,shell})=>{
+    const popup=Menu.prototype.popup, open=shell.openPath;
+    globalThis.linkProbe={restore:()=>{Menu.prototype.popup=popup;shell.openPath=open;}};
+    shell.openPath=async target=>{ globalThis.linkProbe.target=target;return ""; };
+    Menu.prototype.popup=function(options){
+      const item=this.items.find(item=>item.label==="打开所在文件夹");
+      if(item)item.click();
+      options.callback();
+    };
+  });
+  try {
+    await link.click({button:"right"});
+    let target;
+    for(let i=0;i<80&&!target;i++){
+      target=await application.evaluate(()=>globalThis.linkProbe.target);
+      if(!target)await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    assert.equal(target,fs.realpathSync.native(project));
+  } finally {
+    await application.evaluate(()=>{globalThis.linkProbe.restore();delete globalThis.linkProbe;});
+  }
+  checks.push("User label removed and native file context menu resolved the actual containing folder");
 }
 
 async function checkToolTimeline(page) {

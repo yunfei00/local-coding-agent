@@ -104,7 +104,7 @@ export function AutonomousTaskPanel({threadId, ensureThread, running, onClose, o
         </select></label>
         <p>{config.strategy === "single-agent" ? "单智能体直接使用一个在线执行模型。请在下方选择模型并预留足够的调用额度。" : "仅在线策略需要为规划、执行和审查选择在线模型。已启动的任务保留原有配置。"}</p>
         <p>新任务使用最新保存的设置及此处修改的参数；已有任务保持原配置。切换策略不会自动修改设为零的额度。</p>
-        <p>任务获得授权后在隔离的 Git 工作区修改代码，不会自动提交、推送或合并。</p>
+        <p>任务在隔离的 Git 工作区修改代码。明确要求推送时，完全访问可按需提交并推送当前分支，不会自动合并。</p>
         <textarea aria-label="Autonomous task goal" placeholder="请描述需要完成的开发任务…" value={goal} onChange={e => setGoal(e.target.value)} />
         <label>任务验证级别<select aria-label="任务验证级别" disabled={running} value={config.verification_level??"auto"}
           onChange={e=>setConfig({...config,verification_level:e.target.value})}>

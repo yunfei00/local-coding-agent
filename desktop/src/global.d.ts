@@ -86,6 +86,7 @@ declare global {
       setWindowTheme: (theme: "light" | "dark") => Promise<void>;
       menuAction: (action: string) => Promise<void>;
       openProjectFolder: (projectId?:string) => Promise<void>;
+      projectFile: (scope:{projectId:string;threadId:string;taskId?:string},path:string,action:"open"|"menu") => Promise<string|undefined>;
       previewScreenshot: (path: string) => Promise<string>;
       copyText: (text: string) => Promise<{ok: boolean}>;
       notifyRendererReady: () => void;

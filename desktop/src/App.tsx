@@ -30,6 +30,7 @@ import {ConversationTask,useConversationTasks} from './components/ConversationTa
 import { PlanPanel } from "./components/PlanPanel";
 import { ExecutionSummary, TurnTrace } from "./components/ExecutionSummary";
 import { MessageContent } from "./components/MessageContent";
+import {FileScopeContext} from "./components/ProjectFileLink";
 import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
 import { GitPanel } from "./components/GitPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -144,6 +145,7 @@ function completedScripts(tool?:ToolView){
 
 type ChatItem = {
   id: string;
+  taskId?: string;
   turnId?: string;
   role: "user" | "agent" | "system" | "tool" | "reasoning";
   text: string;
@@ -173,7 +175,7 @@ type StoredMessage = {
   role: "user" | "assistant";
   content: string;
   attachments?:HistoryImage[];
-  receipt?:{tools:Pick<ToolView,"name"|"status"|"durationMs"|"exitCode">[];file_changes?:TurnFileChanges;outcome?:string};
+  receipt?:{tools:Pick<ToolView,"name"|"status"|"durationMs"|"exitCode">[];file_changes?:TurnFileChanges;outcome?:string;task_id?:string};
 };
 
 type ProjectSessionPayload = {
@@ -258,10 +260,10 @@ function historyItems(
       rows.push({id:key,role:"tool",text:"",tool:{...tool,id:key,arguments:{},chunks:[]}});
     });
     if(message.content || !receipt)rows.push({id,role:message.role==="assistant"?"agent":"user",
-      text:message.content,images:message.attachments});
+      text:message.content,images:message.attachments,taskId:receipt?.task_id});
     const fileChanges=readTurnFileChanges(receipt?.file_changes);
     if(fileChanges || receipt?.outcome==="turn.failed" || receipt?.outcome==="turn.cancelled" || receipt?.outcome==="unverified"){
-      rows.push({id:id+":end",role:"system",fileChanges,text:receipt?.outcome==="turn.failed"?"本轮执行未通过。":
+      rows.push({id:id+":end",role:"system",taskId:receipt?.task_id,fileChanges,text:receipt?.outcome==="turn.failed"?"本轮执行未通过。":
         receipt?.outcome==="turn.cancelled"?"本轮已取消。":receipt?.outcome==="unverified"?"本轮结果未验证。":"本轮执行已结束。"});
     }
     return rows;
@@ -559,6 +561,7 @@ function App() {
 
   useEffect(() => {
     return window.localAgent.onAgentEvent((event) => {
+      const taskId=typeof event.payload?.task_id==="string"?event.payload.task_id:undefined;
       if (event.type === 'connection.restored') {
         void window.localAgent.getAgentStatus().then(setStatus).catch(()=>{});
         void window.localAgent.getProject().then(async session=>{
@@ -734,7 +737,7 @@ function App() {
               item.id === id ? { ...item, text: item.text + delta } : item
             );
           }
-          return [...current, { id, turnId, role: "agent", text: delta }];
+          return [...current, { id, turnId, taskId, role: "agent", text: delta }];
         });
         return;
       }
@@ -1127,6 +1130,7 @@ function App() {
             {
               id: "verification:" + event.turn_id,
               role: "system",
+              taskId,
               fileChanges,
               text:
                 "未验证 · " +
@@ -1135,7 +1139,7 @@ function App() {
           ]);
         } else {
           setItems(current => fileChanges || current.some(item => item.turnId === turnId && item.role === "tool")
-            ? [...current, {id:"terminal:"+turnId, role:"system", text:String(event.payload?.presentation??"本轮执行已结束。"),fileChanges}] : current);
+            ? [...current, {id:"terminal:"+turnId, role:"system", taskId,text:String(event.payload?.presentation??"本轮执行已结束。"),fileChanges}] : current);
         }
         return;
       }
@@ -1155,6 +1159,7 @@ function App() {
             id: "system:" + event.turn_id,
             role: "system",
             fileChanges: readTurnFileChanges(event.payload?.file_changes),
+            taskId,
             text: "本轮已取消。"
           }
         ]);
@@ -1179,6 +1184,7 @@ function App() {
             id: "system:" + event.turn_id,
             role: "system",
             fileChanges: readTurnFileChanges(event.payload?.file_changes),
+            taskId,
             text: systemPolicyStop || event.payload?.partial === true ? message : "执行失败：" + message
           }
         ]);
@@ -2029,9 +2035,11 @@ function App() {
                   </ToolCard>
                 ) : (
                   <div key={item.id} data-question={item.role==="user"?item.id:undefined} className={"message " + item.role + (item.fileChanges ? " turn-file-result" : "")}>
-                    <div className="message-role">{item.role==="user"?"你":item.role==="agent"?"助手":"系统"}</div>
-                    <MessageContent text={item.text} markdown={item.role === "agent"} />
-                    {item.fileChanges && <TurnFileList changes={item.fileChanges} />}
+                    {item.role!=="user" && <div className="message-role">{item.role==="agent"?"助手":"系统"}</div>}
+                    <FileScopeContext.Provider value={workspace&&activeThread?{projectId:workspace.id,threadId:activeThread.id,taskId:item.taskId}:undefined}>
+                      <MessageContent text={item.text} markdown={item.role === "agent"} />
+                      {item.fileChanges && <TurnFileList changes={item.fileChanges} />}
+                    </FileScopeContext.Provider>
                     {item.skillDraft&&<section className="scheduler-item" data-model-requests={item.skillDraft.model_requests}>
                       <strong>{item.skillDraft.name}</strong>
                       <details><summary>查看生成的 SKILL.md</summary><pre>{item.skillDraft.manifest}</pre></details>

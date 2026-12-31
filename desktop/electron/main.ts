@@ -1,5 +1,6 @@
 import {computerRequest,launchComputer} from "./computerUse";
 import {registerProjectTerminal} from "./projectTerminal";
+import {resolveProjectFile} from "./projectFile";
 import {registerPersonalWorkspace} from "./personalWorkspace";
 import {PluginLibrary} from "./pluginLibrary";
 import {TurnFollowups} from "./turnFollowups";
@@ -2813,7 +2814,7 @@ ipcMain.handle("agent:permission-set", async (_event, mode: string, options: {sc
     if(!grant?.full_access_confirmed) {
       const answer=await dialog.showMessageBox({type:'warning',buttons:['取消','启用完全访问'],defaultId:0,cancelId:0,
         title:'启用完全访问',message:'允许 Agent 在当前 Windows 用户权限下连续操作文件、终端、Git、MCP 和桌面窗口。',
-        detail:'此授权可持久保存并随时撤销；普通操作不再逐项确认。窗口控件与脱敏截图可能发送至本任务配置的模型服务。不会取得管理员权限或绕过 UAC。高风险、凭据外传、系统保护和远程发布仍受限制。'});
+        detail:'此授权可持久保存并随时撤销。明确要求推送时允许按需提交并推送当前分支到已配置的 origin。窗口控件与脱敏截图可能发送至本任务配置的模型服务。不会取得管理员权限或绕过 UAC。强推、删除远程分支等高风险操作仍受限制。'});
       if(answer.response!==1)throw new Error('未启用完全访问');
       confirmed=true;
     }
@@ -2928,6 +2929,46 @@ async function openRegisteredProjectFolder(projectId?:string) {
   const error = await shell.openPath(project.path);
   if (error) throw new Error(error);
 }
+ipcMain.handle("agent:project-file",async(event,scope:{projectId:string;threadId:string;taskId?:string},value:string,action:string)=>{
+  const host=mainWindow;
+  if(!host || host.webContents!==event.sender || event.senderFrame!==host.webContents.mainFrame ||
+      !scope || typeof scope.projectId!=="string" || !scope.projectId || typeof scope.threadId!=="string" || !scope.threadId ||
+      (scope.taskId!==undefined && typeof scope.taskId!=="string") || !["open","menu"].includes(action))
+    throw new Error("文件请求无效");
+  const resolve=async()=>{
+    const response=await sendRequest("task.external.file_root","task.loaded",
+      {project_id:scope.projectId,task_id:scope.taskId},{threadId:scope.threadId});
+    const root=response.payload?.root;
+    if(typeof root!=="string")throw new Error("无法确认工作区");
+    return resolveProjectFile(root,value);
+  };
+  try {
+    const target=await resolve();
+    let choice=target.canOpen?"open":"reveal";
+    if(action==="menu"){
+      choice=await new Promise<string>(done=>{
+        const menu=Menu.buildFromTemplate([
+          ...(target.canOpen?[{label:"打开文件",click:()=>done("open")}]:[]),
+          {label:process.platform==="win32"?"在文件资源管理器中显示":"在文件管理器中显示",click:()=>done("reveal")},
+          {label:"打开所在文件夹",click:()=>done("folder")},
+          {type:"separator"},
+          {label:"复制完整路径",click:()=>done("copy")},
+          {label:"复制文件名",click:()=>done("name")},
+        ]);
+        menu.popup({window:host,callback:()=>done("")});
+      });
+      if(!choice)return;
+      if((await resolve()).file!==target.file)throw new Error("文件位置已变化，请重试");
+    }
+    if(choice==="copy" || choice==="name")clipboard.writeText(choice==="copy"?target.file:path.basename(target.file));
+    else if(choice==="reveal")shell.showItemInFolder(target.file);
+    else if(await shell.openPath(choice==="folder"?path.dirname(target.file):target.file))
+      return "系统无法打开文件，请检查默认应用或使用右键打开所在文件夹。";
+  } catch(error) {
+    return error instanceof Error && /^(文件|仅支持|无法确认|请切换)/.test(error.message)
+      ? error.message : "无法定位文件，请检查文件是否仍在当前工程或任务工作区内。";
+  }
+});
 ipcMain.handle("agent:project-diff",async(event)=>{
   if(event.sender!==mainWindow?.webContents)throw new Error("Invalid sender");
   const result=await sendRequest("project.get","project.loaded");
@@ -3706,7 +3747,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
       const appendDelta = (delta:string) => {
         if (!delta) return;
         assistant += delta;
-        broadcastAgentEvent({ type: "turn.delta", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: new Date().toISOString(), payload: { delta } });
+        broadcastAgentEvent({ type: "turn.delta", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: new Date().toISOString(), payload: { delta,task_id:task?.id } });
       };
       const emitReasoning = (delta: string) => {
         const allowed=delta.slice(0,Math.max(0,16000-reasoningLength));
@@ -4173,14 +4214,14 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
         const content=interruption ? [assistant.slice(0,199999-interruption.length),interruption].filter(Boolean).join("\n")
           : assistant.slice(0,200000);
         await sendRequest("turn.record_external","turn.recorded",{project_id:entry.projectId,role:"assistant",content,
-          receipt:{tools:toolHistory,file_changes:fileChanges,outcome:finalEvent?.payload?.verification?"unverified":finalEvent?.type}},{threadId})
+          receipt:{tools:toolHistory,file_changes:fileChanges,task_id:task?.id,outcome:finalEvent?.payload?.verification?"unverified":finalEvent?.type}},{threadId})
           .catch(()=>broadcastAgentEvent({type:"turn.notice",thread_id:threadId,turn_id:turnId,payload:{message:"本轮历史记录未能保存"}}));
       }
       activeOpenCodeTurns.delete(turnId);
       scheduled?.signal.removeEventListener("abort",cancelScheduled);
       scheduled?.complete(scheduleResult??{state:"failed",code:"SMART_EXECUTION_FAILED"});
       if (finalEvent) {
-        if (fileChanges) finalEvent.payload={...finalEvent.payload,file_changes:fileChanges};
+        if (fileChanges) finalEvent.payload={...finalEvent.payload,file_changes:fileChanges,task_id:task?.id};
         broadcastAgentEvent(finalEvent);
       }
     }

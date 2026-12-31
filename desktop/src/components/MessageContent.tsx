@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
+import {FileScopeContext,linkProjectFiles,ProjectFileLink} from "./ProjectFileLink";
 import Markdown, { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -19,14 +20,17 @@ function CodeBlock({children}: {children?: React.ReactNode}) {
 
 const markdownComponents: Components = {
       // Raw HTML is disabled by react-markdown; javascript: URLs are filtered.
-      a: ({ children, href }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>,
+      a: ({ children, href, node }) => typeof node?.properties.dataProjectFile==="string"
+        ? <ProjectFileLink path={node.properties.dataProjectFile}>{children}</ProjectFileLink>
+        : <a href={href} target="_blank" rel="noreferrer">{children}</a>,
       pre: CodeBlock,
 };
 
 const privateComponents: Components = {...markdownComponents, img: ({alt}) => <span>{alt || "已阻止加载外部图片"}</span>};
 export function MessageContent({ text, markdown, privateChat }: { text: string; markdown: boolean; privateChat?: boolean }) {
+  const files=useContext(FileScopeContext);
   return <div className="message-content">
-    {markdown ? <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={privateChat?privateComponents:markdownComponents}>{text}</Markdown> : <div className="plain-message">{text}</div>}
+    {markdown ? <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={files&&!privateChat?[linkProjectFiles,rehypeKatex]:[rehypeKatex]} components={privateChat?privateComponents:markdownComponents}>{text}</Markdown> : <div className="plain-message">{text}</div>}
     {text && <CopyButton text={text} label="复制消息" />}
   </div>;
 }

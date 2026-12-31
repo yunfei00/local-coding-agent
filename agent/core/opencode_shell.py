@@ -1,6 +1,7 @@
 """Execute only the exact, once-approved jobs admitted by the desktop shell broker."""
 import asyncio
 from dataclasses import dataclass
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -10,8 +11,9 @@ from uuid import uuid4
 
 from agent.core.diagnostics import redact_text
 from agent.permissions.authorization import continuous_verdict
-from agent.permissions.policy import explicit_git_intent, project_command_risk
+from agent.permissions.policy import explicit_git_intent, project_command_risk, requested_push_target
 from agent.tools.base import ToolError
+from agent.tools.git import _git, current_worktree_branch
 from agent.tools.processes import ProcessManager
 from agent.tools.workspace import Workspace
 
@@ -23,12 +25,52 @@ PLAIN_GIT_COMMIT = re.compile(
     r"""(?:[\w.-]+|'[^'\r\n`$;&|<>%\\!]*'|"[^"\r\n`$;&|<>%\\!]*"))?[ \t]*""",
     re.IGNORECASE,
 )
+PLAIN_GIT_PUSH = re.compile(
+    r"[ \t]*git(?:\.exe)?[ \t]+push(?:[ \t]+(?:(?:-u|--set-upstream)[ \t]+)?origin"
+    r"(?:[ \t]+(?P<ref>[a-zA-Z0-9][a-zA-Z0-9._/-]*))?)?[ \t]*"
+)
+
+
+async def ordinary_push(workspace, cwd, command, target):
+    """Bind automatic approval to one existing origin and the checked-out branch."""
+    match = PLAIN_GIT_PUSH.fullmatch(command)
+    if not match or target is None or cwd != workspace.root:
+        return None
+    try:
+        branch = await current_worktree_branch(workspace)
+        if not branch or (target and target != branch) or match["ref"] not in (None, "HEAD", branch):
+            return None
+        # Git configuration can turn a plain push into a mirror, tag push or
+        # multi-ref publication. Leave those and ambiguous defaults to approval.
+        code, _, _ = await _git(workspace, "config", "--get-regexp",
+            r"^(remote\.origin\.(push|mirror|receivepack)|push\.(followtags|recursesubmodules|pushoption)|remote\.pushdefault|branch\..*\.pushremote)$",
+            timeout=5, private_output=True)
+        if code != 1:
+            return None
+        if not match["ref"]:
+            code, mode, _ = await _git(workspace, "config", "--get", "push.default", timeout=5, private_output=True)
+            if code != 1 and (code or mode.strip() not in {"simple", "current", "upstream"}):
+                return None
+            code, upstream, _ = await _git(workspace, "rev-parse", "--abbrev-ref", "@{upstream}",
+                                            timeout=5, private_output=True)
+            if code or upstream.strip() != "origin/" + branch:
+                return None
+        code, urls, _ = await _git(workspace, "remote", "get-url", "--push", "--all", "origin",
+                                    timeout=5, private_output=True)
+        if code or len(urls.splitlines()) != 1:
+            return None
+        url = urls.strip()
+        if not (url.startswith(("https://", "ssh://", "git@")) or Path(url).is_absolute()):
+            return None
+        return sha256((branch + "\0" + url).encode()).digest()
+    except ToolError:
+        return None
 
 
 def shell_policy_error(risk):
     reasons = {
-        "git_commit_intent": ("GIT_COMMIT_INTENT", "当前指令未明确允许本地 Git 提交。要提交请发送“请提交已暂存的改动，不要推送”。完全访问下可直接执行单独的 git commit -m 命令。"),
-        "git_publish_intent": ("GIT_PUBLISH_INTENT", "向远程推送前，需要你在当前任务中明确授权。"),
+        "git_commit_intent": ("GIT_COMMIT_INTENT", "当前指令未授权创建新的 Git 提交，已保留工作区改动。"),
+        "git_publish_intent": ("GIT_PUBLISH_INTENT", "当前指令未授权远程推送，已保留本地提交。"),
         "system_admin": ("SYSTEM", "这条命令被识别为会修改或关闭操作系统。"),
         "system_protection": ("SYSTEM", "这条命令被识别为提权或修改系统保护。"),
         "credential_access": ("CREDENTIAL", "这条命令可能读取受保护的凭据。"),
@@ -53,6 +95,7 @@ class ShellJob:
     seconds: int
     proxy: dict[str, str]
     deadline: float
+    push_binding: bytes | None = None
     execution: asyncio.Task | None = None
     consumed: bool = False
     cancelling: bool = False
@@ -134,13 +177,18 @@ class OpenCodeShell:
             and bool(PLAIN_GIT_COMMIT.fullmatch(command))
             and not verdict.requires_approval and not protection.requires_approval
         )
+        push_binding = None
+        if policy.continuous and action == "push" and verdict.risk == protection.risk == "high_risk":
+            push_binding = await ordinary_push(workspace, cwd, command, requested_push_target(goal))
+            self.verify_permission(project.id, task_id, revision)
+        needs_approval = (not policy.continuous or (risk is not None and not plain_commit_allowed)
+                          or verdict.requires_approval or protection.requires_approval)
         receipt = uuid4().hex
         self.jobs[receipt] = ShellJob(owner, thread, project.id, identity, task_id, revision,
-                                      root, cwd, command, timeout, dict(proxy), monotonic() + 300)
+                                      root, cwd, command, timeout, dict(proxy), monotonic() + 300, push_binding)
         return {"receipt": receipt, "command": command, "cwd": str(cwd), "seconds": timeout,
                 "git_intent": action,
-                "requires_approval": (not policy.continuous or (risk is not None and not plain_commit_allowed)
-                                      or verdict.requires_approval or protection.requires_approval)}
+                "requires_approval": needs_approval and push_binding is None}
 
     def lookup(self, owner, thread, project, turn, receipt):
         job = self.jobs.get(receipt) if isinstance(receipt, str) else None
@@ -172,6 +220,10 @@ class OpenCodeShell:
         env.update(PYTHONUTF8="1", PYTHONUNBUFFERED="1")
 
         async def run():
+            if job.push_binding is not None:
+                if await ordinary_push(workspace, job.cwd, job.command, "") != job.push_binding:
+                    raise ValueError("Git 推送目标或分支已改变，未执行推送")
+                self.verify_permission(project, job.task_id, job.revision)
             with TemporaryDirectory(prefix="lca-opencode-shell-") as logs:
                 manager = ProcessManager(workspace, logs, persist_output=False)
                 try:

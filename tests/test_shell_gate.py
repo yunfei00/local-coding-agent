@@ -2,7 +2,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from agent.permissions.policy import PermissionPolicy, PermissionMode, command_risk
+from agent.permissions.policy import PermissionPolicy, PermissionMode, command_risk, explicit_git_intent
 from agent.tools.workspace import Workspace
 
 
@@ -47,6 +47,20 @@ class ShellGateTests(unittest.TestCase):
         self.assertFalse(self.judge("git commit -m fixture", "不要提交").allowed)
         verdict = self.judge("git commit -m fixture", "提交代码")
         self.assertTrue(verdict.allowed)
+
+    def test_push_can_include_preparing_a_commit_but_respects_explicit_limits(self):
+        for prompt in ("推送", "请直接推送", "帮我把这些修改推送到 main", "执行push", "请提交并推送",
+                       "git push origin main", "修改完成后直接推送到 GitHub", "全部推送", "推送到远端", "全部推送 并合并到main"):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(explicit_git_intent(prompt, "push"))
+                self.assertTrue(explicit_git_intent(prompt, "commit"))
+        for prompt in ("只推送", "不要提交，只推送", "推送已有提交", "only push"):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(explicit_git_intent(prompt, "push"))
+                self.assertFalse(explicit_git_intent(prompt, "commit"))
+        for prompt in ("请提交，不要推送", "我让它推送的时候报错了", "如何 git push？","看看推送到 main 是否成功",
+                       "不要推送", "禁止推送", "先不要 push", "推送？", "查看 git push 日志"):
+            self.assertFalse(explicit_git_intent(prompt,"push"),prompt)
 
     def test_commit_understands_short_and_mixed_language_requests(self):
         for prompt in ("提交", "直接提交到main吧", "请提交已暂存的改动，不要推送", "不要推送，只提交",

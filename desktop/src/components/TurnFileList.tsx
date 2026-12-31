@@ -1,3 +1,4 @@
+import {ProjectFileLink} from "./ProjectFileLink";
 const labels = {added: "新增", modified: "修改", deleted: "删除"} as const;
 type FileChange = {path: string; kind: keyof typeof labels};
 export type TurnFileChanges = {files: FileChange[]; total: number; limited: boolean};
@@ -17,7 +18,7 @@ export function TurnFileList({changes}: {changes: TurnFileChanges}) {
     {changes.files.length > 0 && <ul>
       {changes.files.map(file => <li key={file.path}>
         <span className="turn-file-kind" data-kind={file.kind}>{labels[file.kind]}</span>
-        <span title={file.path}>{file.path}</span>
+        {file.kind==="deleted"?<span>{file.path}</span>:<ProjectFileLink path={file.path}>{file.path}</ProjectFileLink>}
       </li>)}
     </ul>}
     {changes.limited && <p>清单仅显示已核对的文件。</p>}

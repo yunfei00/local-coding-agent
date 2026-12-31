@@ -71,6 +71,10 @@
 .message-content table { display: block; overflow-x: auto; border-collapse: collapse; }
 .message-content th, .message-content td { border: 1px solid var(--border); padding: 6px 12px; }
 .message-content a { color: #75a7ef; }
+.project-file-link { display: inline; vertical-align: baseline; background: transparent; border: none; padding: 0; color: var(--accent); font: inherit; font-weight: 500; text-align: left; cursor: pointer; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: color-mix(in srgb,currentColor 42%,transparent); text-underline-offset: 3px; }
+.project-file-link svg { vertical-align: -2px; margin-right: 4px; }
+.project-file-link:hover,.project-file-link:focus-visible { text-decoration-color: currentColor; }
+.file-link-error { margin-inline-start: 6px; font-size: var(--font-size-caption); color: var(--caution); }
 .message-content pre { overflow-x: auto; padding: 16px; margin: 0; white-space: pre; background: var(--code); }
 .message-content code { font-family: Consolas, "Cascadia Code", monospace; font-size: var(--font-size-ui); }
 .message-content :not(pre) > code { background: var(--surface); padding: 2px 5px; border-radius: 4px; }
