@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from uuid import uuid4
 from unittest.mock import patch
 
 from aiohttp import web
@@ -67,6 +68,44 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
         result = await self.request("turn.record_external", role="assistant", content="OpenCode result", project_id=self.project.id)
         self.assertEqual(result["type"], "turn.recorded")
         self.assertEqual(self.project.state.get_messages(self.thread.id)[-1]["content"], "OpenCode result")
+
+    async def test_chat_transfer_persists_in_target_without_replaying_or_duplicating(self):
+        folder = self.repo.parent / "other"
+        folder.mkdir()
+        other, _, _ = self.server.projects.open(str(folder), active_model="fixture", defer_thread=True)
+        messages = [{"role": "user", "content": "先聊方案"}, {"role": "assistant", "content": "**第一步：**检查"}]
+        payload = dict(project_id=self.project.id, chat_id=str(uuid4()), model="profile:fixture", messages=messages)
+        result = await self.request("thread.import_chat", **payload)
+        self.assertEqual(result["type"], "thread.imported", result)
+        thread = result["payload"]["active_thread"]
+        self.assertEqual(thread["title"], "先聊方案")
+        self.assertEqual(thread["active_model"], "profile:fixture")
+        stored = [messages[0], dict(messages[1], receipt={"tools": [], "source": "personal_chat"})]
+        self.assertEqual(result["payload"]["messages"], stored)
+        self.assertEqual(self.server.store.list_messages(thread["id"]), stored)
+        self.assertEqual(self.server.projects.active.id, self.project.id)
+        self.assertFalse(self.server.active_turns)
+        self.assertEqual(self.project.state.get_messages(self.thread.id), [])
+        retry = await self.request("thread.import_chat", **payload)
+        self.assertEqual(retry["payload"]["active_thread"]["id"], thread["id"])
+        self.assertEqual(len(self.project.state.list_threads()), 2)
+        for invalid in (dict(project_id=other.id), dict(project_id="missing"),
+                        dict(messages=messages[:1]), dict(messages=[messages[0], {"role":"tool","content":"bad"}]),
+                        dict(messages=[messages[0], dict(messages[1], receipt={"tools":[]})])):
+            self.assertEqual((await self.request("thread.import_chat", **(payload | invalid)))["type"], "error")
+        self.assertEqual(self.server.store.list_messages(thread["id"]), stored)
+        self.assertFalse(other.state.list_threads())
+
+    async def test_chat_transfer_rolls_back_on_database_error(self):
+        self.server.store.connection.execute(
+            "CREATE TRIGGER reject_answer BEFORE INSERT ON messages WHEN NEW.role='assistant' "
+            "BEGIN SELECT RAISE(ABORT, 'fail'); END")
+        result = await self.request("thread.import_chat", project_id=self.project.id, chat_id=str(uuid4()),
+                                    model="fixture", messages=[{"role":"user","content":"q"},{"role":"assistant","content":"a"}])
+        self.assertEqual(result["type"], "error")
+        self.assertEqual(len(self.server.store.list_threads(self.project.id)), 1)
+        self.assertEqual(len(self.project.state.list_threads()), 1)
+        self.assertEqual(self.server.store.connection.execute("SELECT count(*) FROM messages").fetchone()[0], 0)
 
     async def test_file_links_require_active_registered_project_and_matching_thread(self):
         result = await self.request("task.external.file_root", project_id=self.project.id)

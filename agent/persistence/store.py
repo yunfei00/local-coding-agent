@@ -418,6 +418,19 @@ class SQLiteStore:
         )
         self.connection.commit()
 
+    def import_chat(self, project_id: str, thread: dict, messages: list[dict[str, str]]) -> None:
+        # Insert only. An existing or soft-deleted thread must never be overwritten.
+        with self.connection:
+            self.connection.execute(
+                "INSERT INTO threads (id, project_id, title, active_model, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (thread["id"], project_id, thread["title"], thread["active_model"],
+                 thread["created_at"], thread["updated_at"]),
+            )
+            for message in messages:
+                self.append_message(thread_id=thread["id"], role=message["role"], content=message["content"],
+                                    receipt=message.get("receipt"), created_at=thread["created_at"], commit=False)
+
     def list_threads(self, project_id: str) -> list[dict[str, Any]]:
         rows = self.connection.execute(
             """

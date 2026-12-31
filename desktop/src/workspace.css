@@ -30,6 +30,8 @@
 .message-list { width: min(800px, 100%); gap: 22px; }
 .message { font-size: var(--font-size-body); line-height: 1.75; max-width: 100%; padding: 12px 16px; }
 .message.agent { width: 100%; color: var(--ink); padding-left: 0; }
+.message-list > .message.agent { padding-block: 2px; }
+.message-list > .message.agent + .message.agent { margin-top: -10px; }
 .message.user { background: var(--surface); border-color: var(--border); max-width: 85%; }
 .message.system { color: var(--muted); font-size: var(--font-size-ui); }
 .message.system.message-reasoning { align-self: flex-start; padding-left: 0; }
@@ -68,6 +70,22 @@
 .plain-message { white-space: pre-wrap; }
 .message-content p { margin: 0 0 12px; }
 .message-content p, .message-content li { color: var(--ink); }
+/* Ignore Markdown's inter-block whitespace, especially the newline between li
+   and its first paragraph. Keep user input and code formatting independent. */
+.chat-markdown { white-space: normal; line-height: 1.65; }
+.chat-markdown :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, .code-block, table) { margin-block: 0; }
+.chat-markdown > :not(:first-child) { margin-block-start: .65em; }
+.chat-markdown :is(h1,h2,h3,h4,h5,h6) { font-weight: 600; font-size: 1.05em; line-height: 1.4; }
+.chat-markdown :is(h1,h2) { font-size: 1.18em; }
+.chat-markdown > * + :is(h1,h2,h3,h4) { margin-block-start: 1.1em; }
+.chat-markdown :is(ol,ul) { padding-inline-start: 1.55em; list-style-position: outside; }
+.chat-markdown li { padding-inline-start: .18em; }
+.chat-markdown li + li, .chat-markdown li > :not(:first-child), .chat-markdown blockquote > :not(:first-child) { margin-block-start: .3em; }
+.chat-markdown li::marker { color: var(--muted); }
+.chat-markdown strong { font-weight: 600; }
+.chat-markdown blockquote { margin-inline: 0; padding-inline-start: .85em; border-inline-start: 3px solid var(--border); }
+.chat-markdown .katex-display { overflow-x: auto; overflow-y: hidden; margin-block: .65em; }
+.chat-markdown :not(pre) > code { white-space: break-spaces; }
 .message-content table { display: block; overflow-x: auto; border-collapse: collapse; }
 .message-content th, .message-content td { border: 1px solid var(--border); padding: 6px 12px; }
 .message-content a { color: #75a7ef; }
@@ -81,7 +99,8 @@
 .code-block { margin: 12px 0; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; background: var(--code); }
 .copy-button, .theme-button, .execution-summary button { color: var(--muted); background: transparent; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: var(--font-size-ui); }
 .code-block > .copy-button { display: block; margin: 6px 8px 6px auto; }
-.message-content > .copy-button { opacity: .55; margin-top: 6px; }
+.message-content > .copy-button { opacity: .7; margin-top: 5px; border: 0; padding: 3px 5px; font-size: var(--font-size-caption); }
+.message-content > .copy-button:hover { background: var(--hover); color: var(--ink); }
 .message:hover .copy-button, .copy-button:focus-visible { opacity: 1; }
 .tool-disclosure { border: 1px solid var(--border); border-radius: 9px; overflow: hidden; width: 100%; }
 .tool-toggle { display: block; width: 100%; padding: 10px 13px; border: 0; color: var(--muted); background: transparent; font-size: var(--font-size-ui); text-align: left; overflow-wrap: anywhere; }

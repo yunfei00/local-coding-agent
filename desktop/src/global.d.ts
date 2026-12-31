@@ -13,7 +13,8 @@ declare global {
 
   interface Window {
     localAgent: {
-      personalData:(area:"finance"|"space",revision?:string,content?:string)=>Promise<{revision:string;content:string}>;
+      personalData:(area:"finance"|"space"|"chats",revision?:string,content?:string)=>Promise<{revision:string;content:string}>;
+      importChat:(projectId:string,chatId:string,model:string,messages:{role:"user"|"assistant";content:string}[])=>Promise<AgentEnvelope>;
       plugins:(action:"list"|"import"|"install"|"remove"|"enable"|"disable",name?:string)=>Promise<import("../electron/pluginLibrary").PluginInfo[]>;
       github: {
         (action:"status"):Promise<{account?:import("../electron/githubAccount").GitHubIdentity;cli:boolean;configured:boolean}>;

@@ -12,7 +12,7 @@ import type {PluginLibrary} from "./pluginLibrary";
 
 type Runner=(temp:string,profile:string,prompt:string,signal:AbortSignal,onText:(text:string)=>void)=>Promise<void>;
 function personalFile(name:string){
-  if(name!=="finance"&&name!=="space")throw new Error("未知数据类型");
+  if(name!=="finance"&&name!=="space"&&name!=="chats")throw new Error("未知数据类型");
   if(!safeStorage.isEncryptionAvailable()||process.platform==="linux"&&safeStorage.getSelectedStorageBackend()==="basic_text")
     throw new Error("当前系统不支持安全存储，已停止访问个人数据。");
   return path.join(app.getPath("userData"),"personal-"+name+".json");
@@ -115,7 +115,7 @@ export function registerPersonalWorkspace(window:()=>BrowserWindow|null,plugins:
   });
   ipcMain.handle("personal:chat",async(event,id:string,profile:string,prompt:string)=>{
     verify(event);
-    if(active)throw new Error("已有临时聊天正在回复");
+    if(active)throw new Error("已有聊天正在回复");
     if(typeof id!=="string"||!/^[-a-f0-9]{36}$/.test(id)||typeof profile!=="string"||!profile||
       typeof prompt!=="string"||!prompt.trim()||Buffer.byteLength(prompt)>65536)throw new Error("消息过长或未选择模型");
     const controller=new AbortController();

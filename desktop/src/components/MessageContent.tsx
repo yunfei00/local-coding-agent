@@ -3,6 +3,7 @@ import {FileScopeContext,linkProjectFiles,ProjectFileLink} from "./ProjectFileLi
 import Markdown, { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import {remarkChatMarkdown} from "../lib/chatMarkdown";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 
@@ -27,11 +28,16 @@ const markdownComponents: Components = {
 };
 
 const privateComponents: Components = {...markdownComponents, img: ({alt}) => <span>{alt || "已阻止加载外部图片"}</span>};
-export function MessageContent({ text, markdown, privateChat }: { text: string; markdown: boolean; privateChat?: boolean }) {
+export function MessageContent({ text, markdown, privateChat, actions }: {
+  text: string; markdown: boolean; privateChat?: boolean; actions?:React.ReactNode;
+}) {
   const files=useContext(FileScopeContext);
   return <div className="message-content">
-    {markdown ? <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={files&&!privateChat?[linkProjectFiles,rehypeKatex]:[rehypeKatex]} components={privateChat?privateComponents:markdownComponents}>{text}</Markdown> : <div className="plain-message">{text}</div>}
+    {markdown ? <div className="chat-markdown"><Markdown remarkPlugins={[remarkGfm,remarkMath,remarkChatMarkdown]}
+      rehypePlugins={files&&!privateChat?[linkProjectFiles,rehypeKatex]:[rehypeKatex]}
+      components={privateChat?privateComponents:markdownComponents}>{text}</Markdown></div> : <div className="plain-message">{text}</div>}
     {text && <CopyButton text={text} label="复制消息" />}
+    {actions}
   </div>;
 }
 

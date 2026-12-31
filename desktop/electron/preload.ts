@@ -218,6 +218,8 @@ contextBridge.exposeInMainWorld("localAgent", {
   selectModel: (threadId: string, model: string) =>
     ipcRenderer.invoke("agent:model-select", threadId, model),
   createThread: (model?: string, initialPrompt?: string) => ipcRenderer.invoke("agent:thread-create", model, initialPrompt),
+  importChat: (projectId:string,chatId:string,model:string,messages:unknown[]) =>
+    ipcRenderer.invoke("agent:thread-import-chat",projectId,chatId,model,messages),
   deleteThread: (threadId:string, projectId:string) => ipcRenderer.invoke("agent:thread-delete", threadId, projectId),
   listThreads: () => ipcRenderer.invoke("agent:thread-list"),
   taskRequest: (threadId: string, operation: string, payload: Record<string, unknown> = {}) =>

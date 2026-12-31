@@ -72,7 +72,7 @@ export function Finance({ask}:{ask:(prompt:string)=>void}){
     {!!totals.categories.length&&<section className="personal-box"><div className="personal-bar">
       <h2>支出分类</h2><button title="只填入汇总数据，由你核对后发送" onClick={()=>ask("请帮我梳理以下收支数据。\n月份："+month+
         "\n收入："+money(totals.income)+"，支出："+money(totals.expense)+"\n"+totals.categories.map(([label,c])=>label+" "+money(c)).join("\n"))}>
-        <Icon name="chat"/>带入临时聊天</button>
+        <Icon name="chat"/>带入聊天</button>
     </div>{totals.categories.map(([label,cents])=><div className="spend" key={label}><span>{label}</span>
       <progress value={cents} max={totals.expense}/><b>{money(cents)}</b></div>)}</section>}
     <div className="personal-bar"><h2>收支明细</h2><Search label="搜索分类、账户或备注" value={query} change={search}/></div>

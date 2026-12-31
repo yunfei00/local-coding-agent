@@ -1433,7 +1433,7 @@ class AgentServer:
             )
             return
 
-        if message_type == "project.select":
+        if message_type in {"project.select", "thread.import_chat"}:
             if any(not task.done() for task in self.active_turns.values()):
                 await self.send_error(
                     ws,
@@ -1443,9 +1443,20 @@ class AgentServer:
                 )
                 return
             project_id = str(payload.get("project_id") or "").strip()
+            imported = None
+            if message_type == "thread.import_chat":
+                target = self.projects.get(project_id)
+                if not self.data_service or not target or not target.workspace.root.is_dir():
+                    await self.send_error(ws, "PROJECT_NOT_FOUND", "目标项目不可用，原聊天已保留。", request_id=request_id)
+                    return
+                try:
+                    imported = target.state.import_chat(payload.get("chat_id"), payload.get("model"), payload.get("messages"))
+                except (ValueError, sqlite3.Error):
+                    await self.send_error(ws, "CHAT_IMPORT_FAILED", "聊天内容无效或无法写入目标项目，原聊天已保留。", request_id=request_id)
+                    return
             selected = self.projects.select(
                 project_id,
-                defer_thread=payload.get("defer_thread") is True,
+                defer_thread=imported is not None or payload.get("defer_thread") is True,
                 active_model=(
                     str(payload.get("model") or "").strip()
                     or self.default_model
@@ -1461,13 +1472,16 @@ class AgentServer:
                 )
                 return
             project, thread = selected
+            if imported:
+                thread = imported
+                self.projects.mark_active_thread(thread.id)
             project.workspace.set_full_access(
                 self._permission_policy(project).mode == PermissionMode.FULL_ACCESS
             )
             self.mcp_runtime.apply_to_project(project)
             await ws.send_json(
                 envelope(
-                    "project.selected",
+                    "thread.imported" if imported else "project.selected",
                     self.projects.project_payload(project),
                     request_id=request_id,
                     thread_id=thread.id if thread else None,

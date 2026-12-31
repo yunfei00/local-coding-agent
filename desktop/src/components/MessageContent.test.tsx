@@ -49,6 +49,31 @@ it("renders inline and display math while keeping fenced LaTeX literal", () => {
 });
 
 describe("message rendering", () => {
+  it("keeps loose lists, quoted labels and compact Chinese bold punctuation together",()=>{
+    const html=project('具体策略\n\n- **第一步：**保存**设置**\n\n\n- **"第二步"**验证\n\n- ** 第三步： **检查');
+    expect(html.match(/<li>/g)).toHaveLength(3);
+    expect(html).toContain("<strong>第一步：</strong> 保存<strong>设置</strong>");
+    expect(html).toContain("<strong>&quot;第二步&quot;</strong> 验证");
+    expect(html).toContain("<strong>第三步：</strong> 检查");
+    expect(html).not.toContain("**");
+    for(const list of ["•\n第一步\n•\n第二步","-\n第一步\n\n-\n第二步","1.\r\n第一步\r\n2.\r\n第二步"]){
+      const rendered=project(list);
+      expect(rendered.match(/<li>/g)).toHaveLength(2);
+      expect(rendered).not.toContain("<li></li>");
+    }
+  });
+
+  it("repairs overescaped arrow notation in answers without rewriting code, math or literal escapes",()=>{
+    const html=project("开始 $\\\\rightarrow$ 中间 \\$\\rightarrow\\$ 结束 \\(\\rightarrow\\) 完成 `$\\rightarrow$` 输出");
+    expect(html).toContain("<mo>→</mo>");
+    expect(html).toContain("中间 → 结束 → 完成 → 输出");
+    const literal="**测试：**示例 $\\rightarrow$";
+    const code=project("`"+literal+"`\n\n```text\n"+literal+"\n•\n文字\n```\n\n\\*\\*强调：\\*\\*保留");
+    expect(code).toContain("<code>"+literal+"</code>");
+    expect(code).toContain(literal+"\n•\n文字");
+    expect(code).toContain("**强调：**保留");
+  });
+
   it("renders Markdown code and tables without executing HTML or dangerous links", () => {
     const html = renderToStaticMarkup(<MessageContent markdown text={"### Result\n\n```python\nprint(1)\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n<script>alert(1)</script>\n\n[unsafe](javascript:alert(1))"} />);
     expect(html).toContain("<h3>Result</h3>");

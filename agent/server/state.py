@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from agent.server.protocol import new_id
 
@@ -89,6 +90,35 @@ class InMemoryState:
         self._threads[thread.id] = thread
         self._messages[thread.id] = []
         self._persist_thread(thread)
+        return thread
+
+    def import_chat(self, chat_id: str, model: str, messages: list[dict[str, str]]) -> ThreadRecord:
+        if (not self.store or not self.project_id or not isinstance(chat_id, str)
+                or not isinstance(model, str) or not model.strip() or len(model) > 512
+                or not isinstance(messages, list) or not messages or len(messages) % 2):
+            raise ValueError("Invalid chat")
+        for index, message in enumerate(messages):
+            if (not isinstance(message, dict) or set(message) != {"role", "content"}
+                    or message["role"] != ("user", "assistant")[index % 2]
+                    or not isinstance(message["content"], str) or not message["content"].strip()
+                    or len(message["content"]) > 200000):
+                raise ValueError("Invalid chat message")
+        # Imported replies keep their original privacy boundary, even after restart.
+        messages = [dict(message, receipt={"tools": [], "source": "personal_chat"})
+                    if message["role"] == "assistant" else dict(message) for message in messages]
+        # The same request may arrive twice if the desktop lost the acknowledgement.
+        thread_id = "thread_" + UUID(chat_id).hex
+        existing = self.get_thread(thread_id)
+        if existing:
+            if self.get_messages(thread_id) != messages:
+                raise ValueError("Chat has changed")
+            return existing
+        stamp = now_iso()
+        title = " ".join(messages[0]["content"].split())[:45]
+        thread = ThreadRecord(thread_id, title, model, stamp, stamp)
+        self.store.import_chat(self.project_id, thread.to_dict(), messages)
+        self._threads[thread.id] = thread
+        self._messages[thread.id] = messages
         return thread
 
     def summarize_thread_title(self, thread_id: str, prompt: str) -> ThreadRecord | None:

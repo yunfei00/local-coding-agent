@@ -1,6 +1,7 @@
 import {lazy,Suspense} from "react";
 import {ConversationRail} from "./components/ConversationRail";
 import {PersonalChat,usePersonalChat} from "./components/PersonalChat";
+import {projectMessages} from "./lib/chatHistory";
 import {PersonalNav} from "./components/PersonalNav";
 import {Finance} from "./components/Finance";
 import {PersonalSpace,Plugins} from "./components/PersonalSpace";
@@ -145,6 +146,7 @@ function completedScripts(tool?:ToolView){
 
 type ChatItem = {
   id: string;
+  personalOrigin?: boolean;
   taskId?: string;
   turnId?: string;
   role: "user" | "agent" | "system" | "tool" | "reasoning";
@@ -175,7 +177,7 @@ type StoredMessage = {
   role: "user" | "assistant";
   content: string;
   attachments?:HistoryImage[];
-  receipt?:{tools:Pick<ToolView,"name"|"status"|"durationMs"|"exitCode">[];file_changes?:TurnFileChanges;outcome?:string;task_id?:string};
+  receipt?:{tools:Pick<ToolView,"name"|"status"|"durationMs"|"exitCode">[];file_changes?:TurnFileChanges;outcome?:string;task_id?:string;source?:string};
 };
 
 type ProjectSessionPayload = {
@@ -260,7 +262,7 @@ function historyItems(
       rows.push({id:key,role:"tool",text:"",tool:{...tool,id:key,arguments:{},chunks:[]}});
     });
     if(message.content || !receipt)rows.push({id,role:message.role==="assistant"?"agent":"user",
-      text:message.content,images:message.attachments,taskId:receipt?.task_id});
+      text:message.content,images:message.attachments,taskId:receipt?.task_id,personalOrigin:receipt?.source==="personal_chat"});
     const fileChanges=readTurnFileChanges(receipt?.file_changes);
     if(fileChanges || receipt?.outcome==="turn.failed" || receipt?.outcome==="turn.cancelled" || receipt?.outcome==="unverified"){
       rows.push({id:id+":end",role:"system",taskId:receipt?.task_id,fileChanges,text:receipt?.outcome==="turn.failed"?"本轮执行未通过。":
@@ -1352,6 +1354,25 @@ function App() {
     }
   };
 
+  async function addChatToProject(projectId:string) {
+    const chat=personal.chat;
+    if(!chat?.lines.length||personal.sending||runningTurnId||historyBusy)throw new Error("请等当前对话结束");
+    setHistoryBusy(true);
+    try{
+      const event=await window.localAgent.importChat(projectId,chat.id,chat.model,projectMessages(chat));
+      const session=readProjectSession(event);
+      if(!session?.activeThread||session.project.id!==projectId||session.messages.length!==chat.lines.length)
+        throw new Error("未确认写入目标项目，原聊天已保留");
+      if(chat.draft)inputDrafts.current.set(projectId+":"+session.activeThread.id,chat.draft);
+      applyProjectSession(event);
+      setContextUsage(null);
+      setExpandedProjectIds(ids=>ids.includes(projectId)?ids:[...ids,projectId]);
+      try{await personal.remove(chat.id);}
+      catch{setUiError("已添加到项目，独立聊天副本未能删除。请检查本机存储。");}
+      personal.show("project");
+    }finally{setHistoryBusy(false);}
+  }
+
   const createThread = async (project: ProjectInfo) => {
     if(personal.sending)return;
     personal.show("project");
@@ -1940,7 +1961,8 @@ function App() {
 
       <main className={"workspace"+(!inProject?" personal-active":"")}>
         {!inProject&&!settingsOpen&&(personal.area==="chat"&&personal.chat?
-          <PersonalChat state={personal} models={provider?.models??[]} defaultModel={selectedModel||""} ready={status.state==="ready"}
+          <PersonalChat state={personal} models={provider?.models??[]} defaultModel={selectedModel||""} ready={status.state==="ready"&&!historyBusy}
+            projects={projects} addToProject={addChatToProject}
             settings={()=>personalSettings("models")} saveNote={saveReply}/>:
           <div className="personal-page personal-scroll">
             {personal.area==="finance"?<Finance ask={openChat}/>:personal.area==="space"?<PersonalSpace ask={openChat}/>:
@@ -2012,6 +2034,7 @@ function App() {
           ) : (
             <div className="message-list">
               {items.map((item) =>
+                item.role==="agent"&&!item.text.trim() ? null :
                 item.trace ? <ExecutionSummary key={item.id} trace={item.trace} /> : item.role === "reasoning" ? (
                   <details key={item.id} className="message system message-reasoning">
                     <summary>模型思考</summary>
@@ -2037,7 +2060,7 @@ function App() {
                   <div key={item.id} data-question={item.role==="user"?item.id:undefined} className={"message " + item.role + (item.fileChanges ? " turn-file-result" : "")}>
                     {item.role!=="user" && <div className="message-role">{item.role==="agent"?"助手":"系统"}</div>}
                     <FileScopeContext.Provider value={workspace&&activeThread?{projectId:workspace.id,threadId:activeThread.id,taskId:item.taskId}:undefined}>
-                      <MessageContent text={item.text} markdown={item.role === "agent"} />
+                    <MessageContent text={item.text} markdown={item.role === "agent"} privateChat={item.personalOrigin}/>
                       {item.fileChanges && <TurnFileList changes={item.fileChanges} />}
                     </FileScopeContext.Provider>
                     {item.skillDraft&&<section className="scheduler-item" data-model-requests={item.skillDraft.model_requests}>

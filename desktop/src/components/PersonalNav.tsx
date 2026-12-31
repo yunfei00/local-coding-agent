@@ -65,11 +65,11 @@ export function PersonalNav({state,blocked,newChat,tasks,skills,settings,threads
     <Icon name={links[key][1]}/>{links[key][0]}{key==="search"&&<kbd aria-hidden="true">Ctrl K</kbd>}
   </button>;
   const rest=prefs.order.filter(key=>!prefs.pinned.includes(key));
-  const results=finding?[...state.chats.map(c=>({title:c.title,detail:"临时聊天",select:()=>state.select(c.id)})),...threads]
+  const results=finding?[...state.chats.map(c=>({title:c.title,detail:"独立聊天",select:()=>state.select(c.id)})),...threads]
     .filter(t=>(t.title+" "+t.detail).toLowerCase().includes(query.trim().toLowerCase())):[];
   return <>
     <nav className="personal-nav" aria-label="快捷入口">
-      <button className="scheduler-entry" onClick={newChat} disabled={disabled} title="临时聊天，不关联任何工程">
+      <button className="scheduler-entry" onClick={newChat} disabled={disabled} title="独立聊天，不关联任何工程">
         <Icon name="compose"/>新聊天<kbd aria-hidden="true">Ctrl N</kbd>
       </button>
       {prefs.order.filter(key=>prefs.pinned.includes(key)).map(item)}

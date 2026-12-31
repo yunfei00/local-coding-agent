@@ -61,7 +61,7 @@ export function PersonalSpace({ask}:{ask:(value:string)=>void}){
     </div>
     {!draft&&error&&<p role="alert">{error}</p>}
     {!loading&&!visible.length?<div className="personal-empty"><Icon name="library"/><h3>{data.length?"没有匹配的资料":"从第一份资料开始"}</h3>
-      <p>可以新建笔记，也可以导入文档或图片。文本资料可带入临时聊天，发送前可以修改。</p></div>:
+      <p>可以新建笔记，也可以导入文档或图片。文本资料可带入聊天，发送前可以修改。</p></div>:
       <div className="space-grid">{visible.map(d=><button key={d.id} className="space-card" onClick={()=>begin(d)}>
         <Icon name={d.file?"folder":"book"}/><strong>{d.title}</strong><span>{preview(d)}</span>
         <small>{d.folder} · {new Date(d.created).toLocaleDateString()}</small>
@@ -84,7 +84,7 @@ export function PersonalSpace({ask}:{ask:(value:string)=>void}){
           title="最多带入 64 KB 文本。请先保存需要保留的修改。" onClick={()=>{
             if(draft.id&&data.find(d=>d.id===draft.id)===draft||confirm("本次只复制到聊天草稿，未保存的修改不会写入资料空间。继续？"))
               ask("参考资料《"+draft.title+"》\n"+draft.content+"\n\n我的问题：");
-          }}><Icon name="chat"/>带入临时聊天</button>}
+          }}><Icon name="chat"/>带入聊天</button>}
         <button className="primary" disabled={loading||!draft.title.trim()||!draft.folder.trim()} onClick={async()=>{
           const entry={...draft,title:draft.title.trim(),folder:draft.folder.trim(),id:draft.id||crypto.randomUUID()};
           if(await save([entry,...data.filter(d=>d.id!==draft.id)])){open(undefined);filter("");search("");}

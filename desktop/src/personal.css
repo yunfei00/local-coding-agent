@@ -2,20 +2,20 @@
 .sidebar .personal-nav { display:grid; gap:1px; padding-bottom:12px; border-bottom:1px solid var(--border); margin-bottom:12px; }
 .sidebar .personal-nav .scheduler-entry { margin:0; min-height:36px; gap:11px; padding:7px 10px; font-size:14px; }
 .sidebar .personal-nav .scheduler-entry svg { color:var(--ink); }
-.sidebar .personal-nav .scheduler-entry[aria-current], .temporary-list .chosen { background:var(--hover); font-weight:500; }
+.sidebar .personal-nav .scheduler-entry[aria-current], .chat-history-list .chosen { background:var(--hover); font-weight:500; }
 .personal-nav kbd { margin-left:auto; font:inherit; color:var(--muted); font-size:11px; opacity:0; }
 .personal-nav button:hover kbd, .personal-nav button:focus-visible kbd { opacity:1; }
 .personal-nav .personal-more { position:relative; }
 .personal-popover { position:relative; border:1px solid var(--border); border-radius:12px; padding:5px; background:var(--surface); margin:4px 0; box-shadow:0 4px 12px #00000008; }
 .personal-popover .scheduler-entry:last-child:not(:only-child){ margin-top:5px; border-top:1px solid var(--border); }
-.temporary-list { display:grid; gap:1px; padding-bottom:12px; }
-.temporary-list h4 { font-size:13px; color:var(--muted); font-weight:500; padding:6px 9px; margin:0; }
-.temporary-list>div { display:flex; align-items:center; min-width:0; border-radius:8px; }
-.temporary-list>div:hover { background:var(--hover); }
-.temporary-list button { color:var(--ink); background:none; border:0; padding:8px 10px; font:inherit; font-size:13px; }
-.temporary-list button:first-child { text-align:left; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.temporary-list button:last-child { color:var(--muted); font-size:16px; opacity:.55; }
-.temporary-list button:last-child:hover { opacity:1; }
+.chat-history-list { display:grid; gap:1px; padding-bottom:12px; }
+.chat-history-list h4 { font-size:13px; color:var(--muted); font-weight:500; padding:6px 9px; margin:0; }
+.chat-history-list>div { display:flex; align-items:center; min-width:0; border-radius:8px; }
+.chat-history-list>div:hover { background:var(--hover); }
+.chat-history-list button { color:var(--ink); background:none; border:0; padding:8px 10px; font:inherit; font-size:13px; }
+.chat-history-list button:first-child { text-align:left; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.chat-history-list button:last-child { color:var(--muted); font-size:16px; opacity:.55; }
+.chat-history-list button:last-child:hover { opacity:1; }
 .workspace.personal-active > :not(.personal-page,.settings-panel){ display:none; }
 .personal-page { grid-area:1/1/4/2; background:var(--canvas); color:var(--ink); min-width:0; min-height:0; }
 .personal-scroll { overflow:auto; }
@@ -23,6 +23,13 @@
 .personal-chat .personal-top { display:flex; align-items:center; padding:0 20px; gap:10px; min-width:0; }
 .personal-top strong { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; font-size:14px; font-weight:500; }
 .personal-top span { color:var(--muted); font-size:12px; white-space:nowrap; }
+.personal-top button { display:flex; flex-shrink:0; align-items:center; gap:6px; margin-left:auto; padding:6px 10px; background:none; color:var(--ink); border:1px solid var(--border); border-radius:9px; font-size:13px; }
+.personal-top button:hover:not(:disabled),.chat-projects button:hover:not(:disabled) { background:var(--hover); }
+.personal-top button:disabled { opacity:.5; }
+.chat-projects { display:grid; gap:3px; overflow:auto; max-height:45vh; }
+.personal-dialog .chat-projects button { justify-content:flex-start; gap:10px; padding:10px; border:0; border-radius:10px; text-align:left; background:none; color:var(--ink); min-width:0; }
+.chat-projects span,.chat-projects small { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.chat-projects small { margin-top:3px; color:var(--muted); }
 .personal-welcome,.personal-empty { display:grid; justify-items:center; align-content:center; gap:12px; padding:40px; text-align:center; }
 .personal-welcome { height:100%; width:100%; }
 .personal-chat .composer textarea:focus-visible { outline:none; }

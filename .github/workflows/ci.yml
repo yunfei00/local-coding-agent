@@ -232,7 +232,7 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/validation/desktop-smoke.cjs --product-ui
 
-      - name: Personal workspace and temporary OpenCode chat
+      - name: Personal workspace and persistent OpenCode chat
         if: runner.os == 'Windows'
         run: node scripts/validation/personal-workspace.cjs
 

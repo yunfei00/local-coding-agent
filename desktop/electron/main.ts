@@ -1938,7 +1938,7 @@ async function runToolFreeChat(
     await supervisor.start(selected.binary,temp,{configContent:gateway.configContent,allowPrompt:true,cwd:temp,
       binarySha256:selected.sha256,expectedVersion:[selected.version,selected.version.replace(/^v/,""),"opencode "+selected.version]});
     const adapter=new OpenCodeAdapter((route,method,body)=>supervisor.request(route,method,body));
-    const id=await adapter.create(temp,personal?"临时聊天":"Schedule draft");
+    const id=await adapter.create(temp,personal?"独立聊天":"Schedule draft");
     await supervisor.request("/api/session/"+encodeURIComponent(id)+"/model","POST",{model:gateway.model});
     const result=await new OpenCodeChat(supervisor).run(id,prompt,onText,signal);
     return {...result,usage:gateway.usage()};
@@ -3018,6 +3018,15 @@ ipcMain.handle("agent:model-list", async () => {
 });
 ipcMain.handle("agent:model-select", async (_event, threadId: string, model: string) => {
   return sendRequest("model.select", "model.selected", { model }, { threadId });
+});
+ipcMain.handle("agent:thread-import-chat",async(event,projectId:string,chatId:string,model:string,messages:unknown)=>{
+  if(!mainWindow || event.sender!==mainWindow.webContents || event.senderFrame!==event.sender.mainFrame)
+    throw new Error("请求来源无效");
+  if(activeOpenCodeTurns.size || preparingOpenCodeTask || schedulerDraftController || quitInProgress)
+    throw new Error("请等待当前任务结束后再添加到项目");
+  if(!projectId || !chatId || !model || !Array.isArray(messages) || Buffer.byteLength(JSON.stringify(messages))>6*1024*1024)
+    throw new Error("聊天内容无效或过长");
+  return sendRequest("thread.import_chat","thread.imported",{project_id:projectId,chat_id:chatId,model,messages});
 });
 ipcMain.handle("agent:thread-create", async (_event, model?: string, initialPrompt?: string) => {
   return sendRequest(
