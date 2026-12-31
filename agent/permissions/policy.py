@@ -110,7 +110,8 @@ def parse_permission_mode(value: str | PermissionMode) -> PermissionMode:
 
 
 _NEGATED_COMMIT = re.compile(
-    r"(?i)(?:do\s+not|don't|dont|不要|别|无需|不需要).{0,12}(?:git\s+commit|commit|提交)"
+    r"(?i)(?:do\s+not|don't|dont|never|不要|别|无需|不需要|不允许|禁止|暂缓|取消|不准|不再|不能|不可|不(?=提交))"
+    r"[^，,。；;！？!?\n]{0,24}(?:commit|提交|直接交到)"
 )
 _NEGATED_PUSH = re.compile(
     r"(?i)(?:do\s+not|don't|dont|不要|别|无需|不需要).{0,12}(?:git\s+push|push|推送)"
@@ -120,18 +121,44 @@ _NEGATED_WORKTREE = re.compile(
 )
 
 
+# Match a request, not a pasted error, commit history or a question about Git.
+# Python's Unicode word boundaries do not separate Chinese text from "git".
+_CHANGE_WORDS = r"(?:这些|这次|本次|当前|所有|全部|已暂存|暂存区|暂存|的|代码|文件|改动|修改|变更|内容|本地)"
+_COMMIT_REQUEST = re.compile(
+    r"(?:请你?|麻烦你?|帮我|帮忙|给我|现在|继续|然后|再|最后|直接|执行|进行|做一个|创建|"
+    r"全部|都|只|一起|本地|修复后|修改后|完成后|改完后?|修改完成后|测试通过后)*"
+    rf"(?:[把将]{_CHANGE_WORDS}+(?:都|一起|直接)*)?"
+    r"(?:提交|git提交|(?:git(?:\.exe)?)?commit(?:命令)?|交(?=到(?:main|master)$))"
+    rf"(?:一下|一次)?{_CHANGE_WORDS}*"
+    r"(?:到(?:main|master|dev(?:elop)?|git(?:hub)?(?:仓库)?|本地(?:仓库)?|当前分支|[a-z0-9._/-]+分支))?"
+    r"(?:(?:并|然后|再)?(?:推送|push)(?:到.*)?)?吧?", re.I,
+)
+
+
+def _requests_commit(text: str) -> bool:
+    if _NEGATED_COMMIT.search(text):
+        return False
+    for clause in re.split(r"[，,。；;！!\n]|[：:](?=\s*(?:请|直接|帮我))", text):
+        clause = clause.strip().replace("`", "")
+        if not clause or re.search(r"[?？]|(?:吗|么)$", clause):
+            continue
+        if _COMMIT_REQUEST.fullmatch(re.sub(r"\s+", "", clause)):
+            return True
+        if re.match(r"(?i)^(?:(?:please|now|then|and|also|run)\s+)*(?:git\s+)?commit\b"
+                    r"(?:\s+(?:the|all|these|my|our|this|staged|changes|it|now|and|-m)\b|[.!]?$)", clause):
+            return True
+        if re.fullmatch(r"(?i)(?:please )?(?:fix it|run tests|run the tests) (?:then|and) (?:git )?commit\.?", clause):
+            return True
+    return False
+
+
 def explicit_git_intent(prompt: str | None, action: str) -> bool:
     text = str(prompt or "").strip()
     if not text:
         return False
 
     if action == "commit":
-        if _NEGATED_COMMIT.search(text):
-            return False
-        return bool(
-            re.search(r"(?i)\bgit\s+commit\b|\bcommit\b", text)
-            or re.search(r"(?:提交代码|创建提交|做一个提交|提交这些改动|提交当前改动)", text)
-        )
+        return _requests_commit(text)
 
     if action == "push":
         if _NEGATED_PUSH.search(text):
@@ -154,7 +181,11 @@ def explicit_git_intent(prompt: str | None, action: str) -> bool:
 
 def command_risk(command: str) -> tuple[str, str] | None:
     for risk, pattern, reason in RISKY_COMMAND_PATTERNS:
-        if re.search(pattern, command):
+        # Git's --format= and --pretty=format: are output formats, not disk utilities.
+        candidate = command
+        if risk == "system_admin" and re.match(r"(?i)\s*git(?:\.exe)?\s", command):
+            candidate = re.sub(r"(?i)(?<!\S)--(?:pretty=)?format(?=[=:])", "--output", command)
+        if re.search(pattern, candidate):
             return risk, reason
     return None
 

@@ -1244,7 +1244,6 @@ type OpenCodeTurn = {
   cancelled: boolean;
   outcome: string;
   threadId: string;
-  goal: string;
   projectId?: string;
   done: Promise<void>;
   appended: TurnFollowups;
@@ -3027,7 +3026,9 @@ ipcMain.handle("agent:task-request", async (_event, threadId: string, operation:
       const priorFailures = task.verification?.filter(result => !result.ok).map(result => result.summary?.slice(0,750)).slice(0,4).join("\n");
       const prompt = [task.goal, continuation, priorFailures && "上次独立验收失败：\n"+priorFailures,
         "检查实际工作区并保留已完成的变更。修复源码，保留现有测试预期。"].filter(Boolean).join("\n\n");
-      await startOpenCodeTurn(threadId, prompt, undefined, task,undefined,undefined,[],prepareLease);
+      // Never infer authorization from a prior run, verification output or generated directions.
+      const request = operation === "task.start" ? task.goal : continuation;
+      await startOpenCodeTurn(threadId, prompt, undefined, task,undefined,undefined,[],prepareLease,request);
       prepareLease=undefined; // ownership transferred to startOpenCodeTurn
       return prepared;
     } catch(error) {
@@ -3294,7 +3295,7 @@ ipcMain.handle("vision:history",async (_event,threadId:string,id:string)=>{
   if(!meta)throw new Error("图片不属于当前会话");
   return readHistoryImage(imageDataDir(),meta);
 });
-async function startOpenCodeTurn(threadId: string, prompt: string, model?: string, task?:OpenCodeTask, resumePlanId?:string, scheduled?:ScheduledTurn, images:ChatImage[]=[], preparedLease?:EngineLease): Promise<AgentEnvelope> {
+async function startOpenCodeTurn(threadId: string, prompt: string, model?: string, task?:OpenCodeTask, resumePlanId?:string, scheduled?:ScheduledTurn, images:ChatImage[]=[], preparedLease?:EngineLease, taskRequest = ""): Promise<AgentEnvelope> {
   if (openCodeRuntime.bundledVersion()) installedRuntimeUpdater();
   if (runtimeUpdater?.isUpgrading()) throw new Error("OpenCode 正在升级");
   if (shuttingDown || quitInProgress) throw new Error("应用正在关闭");
@@ -3312,7 +3313,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
   const turnId = "turn_" + randomUUID().replace(/-/g, "");
   const startedAt = new Date().toISOString();
   broadcastAgentEvent({ type: "turn.started", request_id: "req_" + randomUUID().replace(/-/g, ""), turn_id: turnId, thread_id: threadId, timestamp: startedAt, payload: { engine: "opencode" } });
-  const entry: OpenCodeTurn = { controller: new AbortController(), cancelled: false, outcome: "failed", threadId, goal:task?.goal ?? prompt, done: Promise.resolve(), appended: new TurnFollowups(), taskId:task?.id };
+  const entry: OpenCodeTurn = { controller: new AbortController(), cancelled: false, outcome: "failed", threadId, done: Promise.resolve(), appended: new TurnFollowups(task ? taskRequest : prompt), taskId:task?.id };
   activeOpenCodeTurns.set(turnId, entry);
   let acceptImages:()=>void=()=>{};
   let failImages:(error:Error)=>void=()=>{};
@@ -3501,9 +3502,10 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           const signal=AbortSignal.any([disconnect,entry.controller.signal]);
           if(entry.sessionId!==input.session || signal.aborted)return {error:"Shell 会话不匹配或执行已取消"};
           if(Object.values(credentials).some(key=>key.length>=12&&input.command.includes(key)))return {error:"Shell 请求包含受保护凭据"};
+          const goal = entry.appended.shellRequest();
           let prepared:AgentEnvelope;
           try {
-            prepared=await shellRequest("prepare",{...input,task_id:task?.id,goal:entry.goal,proxy:toolProxy});
+            prepared=await shellRequest("prepare",{...input,task_id:task?.id,goal,proxy:toolProxy});
           } catch(error) {
             if(error instanceof AgentRequestRejected && typeof error.code==="string" &&
               (error.code.startsWith("SHELL_POLICY_") || error.code==="PATH_OUTSIDE_WORKSPACE")) {
@@ -3546,6 +3548,8 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
             if(!authorized)return {error:"Shell 命令未获批准"};
           }
           signal.throwIfAborted();
+          if (payload.git_intent && goal !== entry.appended.shellRequest())
+            return {error:"用户指令已更新，请按最新要求重新确认 Git 操作。"};
           let cancellation:Promise<unknown>|undefined;
           const cancel=()=>{cancellation??=shellRequest("cancel",{receipt},45_000).catch(()=>{});};
           signal.addEventListener("abort",cancel,{once:true});
@@ -3785,7 +3789,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           emitReasoning(delta);
         } else if (event.kind === "followup-delivered") {
           const id = String((event.payload as any)?.id ?? "").replace(/^msg_/,"");
-          if (entry.appended.has(id)) broadcastAgentEvent({
+          if (entry.appended.markDelivered(id)) broadcastAgentEvent({
             type:"turn.followup.applied",thread_id:threadId,turn_id:turnId,payload:{message_ids:[id]},
           });
         } else if (event.kind === "compaction") {

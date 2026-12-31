@@ -80,6 +80,9 @@ const timelineShellCommand = process.platform==="win32"
   : "ls timeline.ps1; printf fixture > shell-receipt.txt";
 const autoCommitSubject = "OpenCode full access fixture";
 const autoCommitCommand = 'git commit -m "' + autoCommitSubject + '"';
+const followupCommitSubject = "OpenCode delivered instruction fixture";
+const followupCommitCommand = 'git commit -m "' + followupCommitSubject + '"';
+let followupSent = false;
 let cancelledProviderStream = false;
 let resumedPlan;
 const kimiWire = [];
@@ -332,6 +335,27 @@ async function main() {
           function:{name:"shell",arguments:JSON.stringify({command:"git commit -m fixture"})}}]},null)
           +delta({},"tool_calls")+"data: [DONE]\n\n");
       }
+      if (requestText.includes("OPENCODE_CHECK_HEAD_FIXTURE") && !followupSent) {
+        // Keep the first model request open until the real Composer queues the new direction.
+        followupSent = true;
+        await page.locator(".composer textarea").fill("OPENCODE_FOLLOWUP_FIXTURE：直接提交到main，不要推送。");
+        await page.locator(".followup-send-button").click({timeout:10000});
+        await page.waitForFunction(() => !document.querySelector(".composer textarea")?.value,null,{timeout:10000});
+        return res.end(delta({role:"assistant",tool_calls:[{index:0,id:"call_check_head",type:"function",
+          function:{name:"shell",arguments:JSON.stringify({command:"git log -1 --format=%s"})}}]},null)
+          +delta({},"tool_calls")+"data: [DONE]\n\n");
+      }
+      if (requestText.includes("OPENCODE_FOLLOWUP_FIXTURE")) {
+        const result = thisTurn.find(message => message.role==="tool" && message.tool_call_id==="call_followup_commit");
+        if (result) {
+          const ok = JSON.stringify(result.content).includes("Exit code: 0");
+          return res.end(delta({role:"assistant",content:ok?"FOLLOWUP_COMMIT_DONE":"FOLLOWUP_COMMIT_FAILED"},null)
+            +delta({},"stop")+"data: [DONE]\n\n");
+        }
+        return res.end(delta({role:"assistant",tool_calls:[{index:0,id:"call_followup_commit",type:"function",
+          function:{name:"shell",arguments:JSON.stringify({command:followupCommitCommand})}}]},null)
+          +delta({},"tool_calls")+"data: [DONE]\n\n");
+      }
       if (requestText.includes("OPENCODE_AUTO_COMMIT_FIXTURE")) {
         const result = thisTurn.find(message => message.role === "tool");
         if (result) {
@@ -470,7 +494,7 @@ async function main() {
   await page.evaluate(model => window.localAgent.openProject(model), onlineProfile ?? (modelLimits?"profile:model-limits-fixture":model));
   await page.locator(".composer textarea").waitFor();
   await attachUsage(page);
-  await page.evaluate(({online,probeCommand,deniedShellCommand,autoCommitCommand}) => {
+  await page.evaluate(({online,probeCommand,deniedShellCommand,autoCommitCommand,followupCommitCommand}) => {
     window.openc = [];
     window.localAgent.onAgentEvent(e => {
       if (e.type.startsWith("turn.") || e.type.startsWith("tool.")) {
@@ -494,13 +518,13 @@ async function main() {
         if (allowedEdit || ownedWorktree || fixtureShell) {
           void window.localAgent.respondApproval(e.payload.approval_id,"allow_once",e.turn_id).catch(error =>
             window.openc.push({type:"approval.error",message:String(error)}));
-        } else if (online || e.payload?.arguments?.command === autoCommitCommand) {
+        } else if (online || [autoCommitCommand,followupCommitCommand].includes(e.payload?.arguments?.command)) {
           void window.localAgent.respondApproval(e.payload.approval_id,"deny",e.turn_id);
         }
       }
       if (e.type === "task.updated") window.openc.push({type:e.type,task:e.payload?.task});
     });
-  },{online:Boolean(online),probeCommand:proxyScope?probeCommand:undefined,deniedShellCommand,autoCommitCommand});
+  },{online:Boolean(online),probeCommand:proxyScope?probeCommand:undefined,deniedShellCommand,autoCommitCommand,followupCommitCommand});
   if (modelDeletion) {
     const profileId = await page.evaluate(async () => {
       const api = window.localAgent;
@@ -760,6 +784,15 @@ async function main() {
         assert.equal(execFileSync("git",["log","-1","--format=%s"],{cwd:project,env:testEnv,encoding:"utf8"}).trim(),autoCommitSubject);
         assert.equal(await page.evaluate(()=>window.openc.filter(e=>e.type==="approval.requested").length),0);
         checks.push("A requested local Git commit in confirmed Full Access changed HEAD without a second approval");
+        fs.appendFileSync(path.join(project,commitFile),"Follow-up\n");
+        execFileSync("git",["add","--",commitFile],{cwd:project,env:testEnv});
+        await page.evaluate(()=>{window.openc.length=0;});
+        await sendChat(page,"OPENCODE_CHECK_HEAD_FIXTURE：查看最新记录","FOLLOWUP_COMMIT_DONE","turn.completed",60000);
+        const events = await page.evaluate(()=>window.openc.map(e=>e.type));
+        assert.equal(events.filter(type=>type==="turn.followup.applied").length,1);
+        assert(!events.includes("approval.requested"));
+        assert.equal(execFileSync("git",["log","-1","--format=%s"],{cwd:project,env:testEnv,encoding:"utf8"}).trim(),followupCommitSubject);
+        checks.push("An in-flight Composer follow-up authorized a local commit after delivery without a second approval");
         await checkToolTimeline(page);
         await checkSystemStop(page);
       } finally {

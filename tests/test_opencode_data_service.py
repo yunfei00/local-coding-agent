@@ -227,6 +227,12 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
         commit = 'git commit -m "save fixture"'
         self.assertEqual((await prepare(commit, "missing_intent", "继续"))["payload"]["code"],
                          "SHELL_POLICY_GIT_COMMIT_INTENT")
+        for prompt in ("现在别提交", "为什么 git commit 失败了？"):
+            denied = await prepare(commit, "denied", prompt)
+            self.assertEqual(denied["payload"]["code"], "SHELL_POLICY_GIT_COMMIT_INTENT")
+            self.assertNotIn("receipt", denied["payload"])
+        self.assertEqual((await prepare("git push origin main", "no_publish", "直接提交到 main"))["payload"]["code"],
+                         "SHELL_POLICY_GIT_PUBLISH_INTENT")
         for command, call, goal in (
             (commit + "; echo extra", "compound", "请提交代码"),
             ('git commit --no-verify -m "save fixture"', "extra_option", "请提交代码"),
@@ -244,6 +250,18 @@ class OpenCodeDataServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["payload"].get("exitCode"), 0, result)
         saved = subprocess.check_output(["git", "log", "-1", "--format=%s"], cwd=self.repo, text=True)
         self.assertEqual(saved.strip(), "save fixture")
+        # A later user message can request a new commit without giving permission to push.
+        (self.repo / "value.py").write_text("value = 3\n", encoding="utf-8")
+        subprocess.run(["git", "add", "value.py"], cwd=self.repo, check=True, capture_output=True)
+        next_commit = await prepare('git commit -m "second fixture"', "later", "直接提交到main吧")
+        self.assertEqual(next_commit["payload"]["git_intent"], "commit")
+        self.assertFalse(next_commit["payload"]["requires_approval"])
+        args = dict(project_id=self.project.id, turn=scope["turn"], receipt=next_commit["payload"]["receipt"])
+        executed = await self.request("task.external.shell.execute", **args)
+        self.assertEqual(executed["payload"].get("exitCode"), 0, executed)
+        self.assertEqual((await self.request("task.external.shell.execute", **args))["type"], "error")
+        saved = subprocess.check_output(["git", "log", "-2", "--format=%s"], cwd=self.repo, text=True)
+        self.assertEqual(saved.splitlines(), ["second fixture", "save fixture"])
 
     async def test_opencode_shell_cancellation_waits_for_owned_process(self):
         command = ("[IO.File]::WriteAllText('shell.pid',[string]$PID); [Threading.Thread]::Sleep(60000); "

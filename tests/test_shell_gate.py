@@ -48,6 +48,31 @@ class ShellGateTests(unittest.TestCase):
         verdict = self.judge("git commit -m fixture", "提交代码")
         self.assertTrue(verdict.allowed)
 
+    def test_commit_understands_short_and_mixed_language_requests(self):
+        for prompt in ("提交", "直接提交到main吧", "请提交已暂存的改动，不要推送", "不要推送，只提交",
+                       "请把当前修改提交到 main", "修好后，帮我git commit一下", "提交并推送到 GitHub",
+                       "修改完成之后，直接交到main", "请执行 Git commit", "Commit these changes.",
+                       "请执行 `git commit` 命令", "把代码提交到 GitHub", "Run tests and commit."):
+            with self.subTest(prompt=prompt):
+                result = self.judge("git commit -m fixture", prompt)
+                self.assertTrue(result.allowed)
+                self.assertFalse(result.requires_approval)
+        self.assertFalse(self.judge("git push origin main", "直接提交到main").allowed)
+
+    def test_mention_or_negation_is_not_commit_authorization(self):
+        for prompt in ("继续", "代码已暂存", "不要提交到main", "先不要执行 git commit", "禁止提交",
+                       "如何运行 git commit？", "解释 git commit 的作用", "git comment",
+                       "git commit 失败了", "错误日志：git commit", "查看提交记录", "提交表单", "commit message 怎么写",
+                       "提交到 main，等等，先别提交", "do not commit", "git commit?"):
+            with self.subTest(prompt=prompt):
+                self.assertFalse(self.judge("git commit -m fixture", prompt).allowed)
+
+    def test_git_output_formats_are_not_system_operations(self):
+        for command in ("git log -1 --format=%s", "git show -s --pretty=format:%h", "git diff --stat"):
+            with self.subTest(command=command):
+                self.assertIsNone(command_risk(command))
+                self.assertEqual(command_risk(command + "; format.exe")[0], "system_admin")
+
     def test_npm_hook_inherits_publication_gate(self):
         (Path(self.workspace.root) / "package.json").write_text(
             '{"scripts":{"pretest":"git push origin feature","test":"echo fixture"}}', encoding="utf-8")

@@ -27,7 +27,7 @@ PLAIN_GIT_COMMIT = re.compile(
 
 def shell_policy_error(risk):
     reasons = {
-        "git_commit_intent": ("GIT_COMMIT_INTENT", "创建 Git 提交前，需要你在当前任务中明确授权。"),
+        "git_commit_intent": ("GIT_COMMIT_INTENT", "当前指令未明确允许本地 Git 提交。要提交请发送“请提交已暂存的改动，不要推送”。完全访问下可直接执行单独的 git commit -m 命令。"),
         "git_publish_intent": ("GIT_PUBLISH_INTENT", "向远程推送前，需要你在当前任务中明确授权。"),
         "system_admin": ("SYSTEM", "这条命令被识别为会修改或关闭操作系统。"),
         "system_protection": ("SYSTEM", "这条命令被识别为提权或修改系统保护。"),
@@ -108,8 +108,8 @@ class OpenCodeShell:
         if not isinstance(goal, str) or len(goal) > 48000:
             raise ValueError("Invalid Shell authorization context")
         risk = project_command_risk(workspace, command, str(cwd))
+        action = {"git_commit": "commit", "git_publish": "push"}.get(risk[0]) if risk else None
         if risk:
-            action = {"git_commit": "commit", "git_publish": "push"}.get(risk[0])
             if action and not explicit_git_intent(goal, action):
                 raise shell_policy_error(risk[0] + "_intent")
             if risk[0] in {"system_protection", "system_admin", "credential_access"}:
@@ -138,6 +138,7 @@ class OpenCodeShell:
         self.jobs[receipt] = ShellJob(owner, thread, project.id, identity, task_id, revision,
                                       root, cwd, command, timeout, dict(proxy), monotonic() + 300)
         return {"receipt": receipt, "command": command, "cwd": str(cwd), "seconds": timeout,
+                "git_intent": action,
                 "requires_approval": (not policy.continuous or (risk is not None and not plain_commit_allowed)
                                       or verdict.requires_approval or protection.requires_approval)}
 
