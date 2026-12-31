@@ -4065,7 +4065,7 @@ async function startOpenCodeTurn(threadId: string, prompt: string, model?: strin
           : turnTimedOut ? `本轮执行达到总时限（${gateway.durationMs!/1000} 秒）` : undefined;
         partial=!!cause && [...toolCalls.values()].some(tool=>tool.status==="completed" &&
           ["write","edit","multiedit","apply_patch","write_file","create_file"].includes(tool.name??""));
-        interruptionMessage=partial ? `部分完成（未验收）：${cause}。已完成的文件操作已保留。` : cause;
+        interruptionMessage=partial ? `部分完成（未验收）：${cause?.replace(/。$/,'')}。已完成的文件操作已保留。` : cause;
         const redactDiagnostic = (value: string) => {
           let text = value;
           for (const secret of Object.values(credentials)) {

@@ -82,12 +82,11 @@ RISKY_COMMAND_PATTERNS: list[tuple[str, str, str]] = [
         r"(?i)\bgit\b[^\r\n;&|]*\bpush\b",
         "Command publishes local Git changes to a remote repository.",
     ),
-    (
-        "system_admin",
-        r"(?i)\b(?:format(?!-(?:table|list|wide|custom)(?=[\s;&|)]|$))|shutdown|restart-computer|stop-computer)\b"
-        r"|\breg\s+(?:add|delete)\b",
-        "Command can change or stop the operating system.",
-    ),
+    ("system_admin", r"(?i)\bformat(?!-(?:table|list|wide|custom|hex)(?![\w.-]))\b",
+     "命中磁盘格式化保护（format）。列目录可使用 Get-ChildItem -LiteralPath 配合 Select-Object。"),
+    ("system_admin", r"(?i)\b(?:shutdown|restart-computer|stop-computer)\b",
+     "命中关机或重启保护（shutdown、Restart-Computer、Stop-Computer）。"),
+    ("system_admin", r"(?i)\breg(?:\.exe)?\s+(?:add|delete)\b", "命中注册表写入保护（reg add/delete）。"),
 ]
 
 
@@ -217,13 +216,31 @@ def explicit_git_intent(prompt: str | None, action: str) -> bool:
     return False
 
 
+# Match only a static path operand of a known reader. Never discard a quoted
+# script, interpolation, pipeline or a second command from the safety check.
+_READ_PATH = re.compile(
+    r"(?im)(?:^|(?<=;))(?P<reader>[ \t]*(?:Get-ChildItem|Get-Item|Get-Content|Test-Path|Resolve-Path|dir|ls|gci)"
+    r"(?:[ \t]+-(?:Force|Recurse|File|Directory|Name|Hidden|Path|LiteralPath))*[ \t]+)"
+    r"""(?:'[^'"\r\n$`;&|<>]+'|"[^'"\r\n$`;&|<>]+"|(?:[a-z]:[\\/]|\.{0,2}[\\/])[^\s'"$`;&|()<>]+)"""
+    r"(?=\s|[;|]|$)"
+)
+
+
+def _system_check_text(command: str) -> str:
+    candidate = _READ_PATH.sub(r"\g<reader>PATH", command)
+    # A date/output format parameter and a string method cannot launch format.com.
+    candidate = re.sub(r"(?i)(?<!\S)-format(?=[ \t:])|(?<=\.)format(?=\()", "OUTPUT", candidate)
+    if re.match(r"(?i)\s*git(?:\.exe)?\s", command):
+        candidate = re.sub(r"(?i)(?<!\S)--(?:pretty=)?format(?=[=:])", "--output", candidate)
+    return candidate
+
+
 def command_risk(command: str) -> tuple[str, str] | None:
+    system_text = None
     for risk, pattern, reason in RISKY_COMMAND_PATTERNS:
-        # Git's --format= and --pretty=format: are output formats, not disk utilities.
-        candidate = command
-        if risk == "system_admin" and re.match(r"(?i)\s*git(?:\.exe)?\s", command):
-            candidate = re.sub(r"(?i)(?<!\S)--(?:pretty=)?format(?=[=:])", "--output", command)
-        if re.search(pattern, candidate):
+        if risk == "system_admin" and system_text is None:
+            system_text = _system_check_text(command)
+        if re.search(pattern, system_text if risk == "system_admin" else command):
             return risk, reason
     return None
 

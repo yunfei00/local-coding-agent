@@ -14,6 +14,7 @@ import {
 } from "../lib/diffReview";
 import { OrderedToolChunk } from "../lib/toolStream";
 import {ScreenshotPreview} from "./ScreenshotPreview";
+import {isShell,shellSummary} from "../lib/shellGroups";
 
 export type ToolChunk = OrderedToolChunk;
 
@@ -458,15 +459,25 @@ function GenericToolCard({ tool }: { tool: ToolView }) {
   );
 }
 
-export function ToolCard({ tool, children }: { tool: ToolView; children?: ReactNode }) {
+export function ToolCard({ tool, shells, children }: { tool: ToolView; shells?:ToolView[]; children?: ReactNode }) {
   const [expanded, setExpanded] = useState<boolean>();
   const running = ["running", "requested", "stopping"].includes(tool.status);
-  const foregroundShell = ["shell", "bash"].includes(tool.name);
+  const foregroundShell = isShell(tool.name);
   const open = expanded ?? (running && !foregroundShell);
+  if(shells && shells.length>1){
+    const summary=shellSummary(shells);
+    return <section className="tool-disclosure shell-group" data-failed={summary.failed>0}>
+      <button type="button" className="tool-toggle" aria-expanded={open} onClick={()=>setExpanded(!open)}>
+        <span aria-hidden="true">{open?"⌄":"›"}</span> 终端 · {summary.label}
+      </button>
+      {open&&<div className="shell-group-details">{shells.map(entry=><TerminalCard key={entry.id} tool={entry}/>)}</div>}
+    </section>;
+  }
   const file = tool.arguments.filePath ?? tool.arguments.file_path ?? tool.arguments.path;
+  const summary=foregroundShell&&tool.summary?.includes("[SHELL_POLICY_SYSTEM]")?"SHELL_POLICY_SYSTEM":tool.summary;
   return <section className="tool-disclosure">
     <button type="button" className="tool-toggle" aria-expanded={open}
-      onClick={() => setExpanded(!open)}>{open ? "⌄" : "›"} {tool.name} · {statusLabel(tool)}{typeof file==="string" ? " · "+file : ""}{tool.durationMs!==undefined ? " · "+formatDuration(tool.durationMs) : ""}{tool.summary ? " · " + tool.summary : ""}</button>
+      onClick={() => setExpanded(!open)}>{open ? "⌄" : "›"} {tool.name} · {statusLabel(tool)}{typeof file==="string" ? " · "+file : ""}{tool.durationMs!==undefined ? " · "+formatDuration(tool.durationMs) : ""}{summary ? " · " + summary : ""}</button>
     {open && <><ToolDetails tool={tool} />{children}</>}
   </section>;
 }

@@ -13,6 +13,7 @@ const reports = path.join(root, "validation-reports");
 fs.mkdirSync(reports, {recursive:true});
 const data = fs.mkdtempSync(path.join(reports, "lca-v2-live-"));
 const project = path.join(data, "isolated-project");
+const listingFolder = path.join(data,"format 资料");
 fs.mkdirSync(project);
 const checks = [];
 const online = process.argv.find(arg => arg.startsWith("--online="))?.slice(9);
@@ -344,6 +345,23 @@ async function main() {
         }
         return res.end(delta({role:"assistant",tool_calls:[{index:0,id:"call_fixture_push",type:"function",
           function:{name:"shell",arguments:JSON.stringify({command:"git push origin main"})}}]},null)
+          +delta({},"tool_calls")+"data: [DONE]\n\n");
+      }
+      if (requestText.includes("OPENCODE_GROUP_SHELL_FIXTURE")) {
+        const results=thisTurn.filter(message=>message.role==="tool");
+        const step=results.length;
+        if(step===5){
+          const ok=results.every((item,i)=>JSON.stringify(item.content).includes("entry-"+i+".txt")&&
+            JSON.stringify(item.content).includes("Exit code: 0"));
+          return res.end(delta({role:"assistant",content:ok?"GROUP_LISTED":"GROUP_BAD_OUTPUT"},null)
+            +delta({},"stop")+"data: [DONE]\n\n");
+        }
+        const command=process.platform==="win32"
+          ? "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-ChildItem -Path '"+
+            listingFolder.replaceAll("'","''")+"' -Filter 'entry-"+step+".txt' | Format-Table Name -AutoSize"
+          : "ls '../format 资料/entry-"+step+".txt'";
+        return res.end(delta({role:"assistant",tool_calls:[{index:0,id:"listing_"+step,type:"function",
+          function:{name:"shell",arguments:JSON.stringify({command})}}]},null)
           +delta({},"tool_calls")+"data: [DONE]\n\n");
       }
       if (requestText.includes("OPENCODE_PUBLISH_CHANGES_FIXTURE")) {
@@ -817,6 +835,7 @@ async function main() {
         assert.equal(execFileSync("git",["log","-1","--format=%s"],{cwd:project,env:testEnv,encoding:"utf8"}).trim(),followupCommitSubject);
         checks.push("An in-flight Composer follow-up authorized a local commit after delivery without a second approval");
         await checkPushApproval(page);
+        await checkShellGroup(page);
         await checkToolTimeline(page);
         await checkSystemStop(page);
       } finally {
@@ -1000,6 +1019,27 @@ async function checkPushApproval(page) {
   checks.push("User label removed and native file context menu resolved the actual containing folder");
 }
 
+async function checkShellGroup(page){
+  fs.mkdirSync(listingFolder);
+  for(let i=0;i<5;i++)fs.writeFileSync(path.join(listingFolder,"entry-"+i+".txt"),"fixture");
+  await sendChat(page,"OPENCODE_GROUP_SHELL_FIXTURE 检查指定的相邻目录","GROUP_LISTED","turn.completed",60000);
+  const group=page.locator(".shell-group").filter({hasText:"5 条命令 · 已完成"});
+  assert.equal(await group.count(),1);
+  const toggle=group.locator(".tool-toggle");
+  assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+  assert.equal(await group.locator(".terminal-card").count(),0);
+  await toggle.click();
+  const cards=group.locator(".terminal-card");
+  assert.equal(await cards.count(),5);
+  for(let i=0;i<5;i++){
+    assert((await cards.nth(i).locator(".terminal-command").innerText()).includes("entry-"+i+".txt"));
+    assert((await cards.nth(i).locator(".terminal-output").innerText()).includes("entry-"+i+".txt"));
+  }
+  await toggle.click();
+  assert.equal(await group.locator(".terminal-card").count(),0);
+  checks.push("Five real sibling directory lookups with UTF-8 output collapsed into one expandable Shell group");
+}
+
 async function checkToolTimeline(page) {
   const terminal=await sendChat(page,"OPENCODE_TIMELINE_FIXTURE","TIMELINE_FINAL","turn.completed",30_000);
   assert.equal(fs.readFileSync(path.join(project,"timeline.ps1"),"utf8"),"Write-Output TIMELINE_SCRIPT\n");
@@ -1044,6 +1084,7 @@ async function checkSystemStop(page) {
   assert.equal(failed.verified,false);
   assert.deepEqual(failed.file_changes?.files,[{path:"system-progress.txt",kind:"added"}]);
   assert.match(failed.message,/本轮已停止.*Shell 未执行/);
+  assert.match(failed.message,/关机或重启保护/);
   assert.equal(modelRequests,before+2,"The system policy stop must prevent another model request");
   assert.equal(fs.readFileSync(path.join(project,"system-progress.txt"),"utf8"),"Write-Output TIMELINE_SCRIPT\n");
   assert(!fs.existsSync(path.join(project,"system-blocked.txt")));

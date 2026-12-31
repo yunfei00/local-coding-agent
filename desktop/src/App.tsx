@@ -2,6 +2,7 @@ import {lazy,Suspense} from "react";
 import {ConversationRail} from "./components/ConversationRail";
 import {PersonalChat,usePersonalChat} from "./components/PersonalChat";
 import {projectMessages} from "./lib/chatHistory";
+import {groupShells} from "./lib/shellGroups";
 import {PersonalNav} from "./components/PersonalNav";
 import {Finance} from "./components/Finance";
 import {PersonalSpace,Plugins} from "./components/PersonalSpace";
@@ -259,7 +260,7 @@ function historyItems(
     const rows:ChatItem[]=[];
     receipt?.tools.forEach((tool,i)=>{
       const key=id+":tool:"+i;
-      rows.push({id:key,role:"tool",text:"",tool:{...tool,id:key,arguments:{},chunks:[]}});
+      rows.push({id:key,turnId:id,role:"tool",text:"",tool:{...tool,id:key,arguments:{},chunks:[]}});
     });
     if(message.content || !receipt)rows.push({id,role:message.role==="assistant"?"agent":"user",
       text:message.content,images:message.attachments,taskId:receipt?.task_id,personalOrigin:receipt?.source==="personal_chat"});
@@ -2033,15 +2034,14 @@ function App() {
             </div>
           ) : (
             <div className="message-list">
-              {items.map((item) =>
-                item.role==="agent"&&!item.text.trim() ? null :
+              {groupShells(items).map((item) =>
                 item.trace ? <ExecutionSummary key={item.id} trace={item.trace} /> : item.role === "reasoning" ? (
                   <details key={item.id} className="message system message-reasoning">
                     <summary>模型思考</summary>
                     <MessageContent text={item.text} markdown={false} />
                   </details>
                 ) : item.role === "tool" && item.tool ? (
-                  <ToolCard key={item.id} tool={item.tool}>
+                  <ToolCard key={item.id} tool={item.tool} shells={item.shells}>
                     {workspace&&[...new Set(completedScripts(item.tool))].slice(0,3).map(file=><div key={file} className="scheduler-row">
                         <button type="button" onClick={()=>void window.localAgent.scheduler("script_draft",{
                           file,project_id:workspace.id,source_thread_id:activeThread?.id,

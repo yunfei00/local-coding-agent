@@ -32,6 +32,32 @@ class ShellGateTests(unittest.TestCase):
                 self.assertEqual(command_risk(f"Get-ChildItem | {formatter}; format.com")[0], "system_admin")
         self.assertEqual(command_risk("format.exe")[0], "system_admin")
 
+    def test_directory_listing_distinguishes_names_and_output_options_from_commands(self):
+        prefix = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        for listing in (
+            r"Get-ChildItem -Path 'D:\资料 (2026)\format' -File | Format-Table Name,Length -AutoSize",
+            r'Get-ChildItem -Path "C:\资料\shutdown" | Select-Object Name,LastWriteTime',
+            r"Get-ChildItem -LiteralPath ..\format | Format-List",
+            r"Get-ChildItem | Select-Object @{n='时间';e={Get-Date $_.LastWriteTime -Format yyyyMMdd}}",
+            r"""powershell -NoProfile -Command "Get-ChildItem -Path 'D:\资料' | Format-Table" """,
+            r"Get-Item a.txt | Format-Hex",
+            r"""python -c "print('{}'.format('test'))" """,
+        ):
+            with self.subTest(listing=listing):
+                command = prefix + listing
+                self.assertIsNone(command_risk(command))
+                self.assertFalse(self.judge(command).requires_approval)
+                self.assertEqual(command_risk(command + "; shutdown.exe /s")[0], "system_admin")
+
+    def test_real_system_commands_are_not_hidden_by_read_arguments(self):
+        for command in (
+            "Get-Date -Format yyyy; format C:", "Get-ChildItem -Path 'D:\\format'; format.com D:",
+            "Get-ChildItem | Format-Volume", "Get-ChildItem | Stop-Computer",
+            'Get-ChildItem -Path "$(shutdown.exe /s)"', "Get-ChildItem; & 'shutdown.exe'",
+            "reg.exe delete HKCU\\Test", "powershell -Command 'Restart-Computer'",
+        ):
+            self.assertEqual(command_risk(command)[0], "system_admin", command)
+
     def test_remote_publication_requires_intent_and_fresh_approval(self):
         for tool in ("run_command", "start_process"):
             with self.subTest(tool=tool):

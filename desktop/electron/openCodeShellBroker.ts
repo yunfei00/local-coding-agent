@@ -20,7 +20,7 @@ export default {
       editor.remove("bash");
       editor.add({
         name:"shell",
-        description:"Run a foreground PowerShell command in the current project after the desktop approves its exact command and working directory. Timeout is in milliseconds, up to "+(maxSeconds*1000)+".",
+        description:"Run a foreground PowerShell command in the current project after the desktop approves its exact command and working directory. Keep workdir inside the project. For a user-authorized directory listing, prefer Get-ChildItem -LiteralPath 'absolute path' | Select-Object Name,Length,LastWriteTime. Timeout is in milliseconds, up to "+(maxSeconds*1000)+".",
         input:{type:"object",properties:{command:{type:"string"},workdir:{type:"string"},
           description:{type:"string"},timeout:{type:"integer"}},required:["command"],additionalProperties:false},
         options:{codemode:false,permission:"lca_broker_shell"},

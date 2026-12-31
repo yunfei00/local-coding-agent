@@ -155,7 +155,10 @@ class OpenCodeShell:
         if risk:
             if action and not explicit_git_intent(goal, action):
                 raise shell_policy_error(risk[0] + "_intent")
-            if risk[0] in {"system_protection", "system_admin", "credential_access"}:
+            if risk[0] == "system_admin":
+                # Only return the static policy reason, never a script name or arguments.
+                raise ToolError("SHELL_POLICY_SYSTEM", risk[1].rsplit(": ", 1)[-1])
+            if risk[0] in {"system_protection", "credential_access"}:
                 raise shell_policy_error(risk[0])
         policy = self.authorizations.effective(project.id, task_id)
         arguments = {"command": command, "cwd": str(cwd)}
