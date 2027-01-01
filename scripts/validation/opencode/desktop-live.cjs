@@ -350,8 +350,8 @@ async function main() {
       if (requestText.includes("OPENCODE_GROUP_SHELL_FIXTURE")) {
         const results=thisTurn.filter(message=>message.role==="tool");
         const step=results.length;
-        if(step===5){
-          const ok=results.every((item,i)=>JSON.stringify(item.content).includes("entry-"+i+".txt")&&
+        if(step>=5){
+          const ok=step===5&&results.every((item,i)=>JSON.stringify(item.content).includes("entry-"+i+".txt")&&
             JSON.stringify(item.content).includes("Exit code: 0"));
           return res.end(delta({role:"assistant",content:ok?"GROUP_LISTED":"GROUP_BAD_OUTPUT"},null)
             +delta({},"stop")+"data: [DONE]\n\n");
@@ -838,9 +838,14 @@ async function main() {
         await checkShellGroup(page);
         await checkToolTimeline(page);
         await checkSystemStop(page);
-      } finally {
-        await page.evaluate(()=>window.localAgent.setPermission("workspace"));
+      } catch(error) {
+        // Do not mask the original failure with an attempted permission
+        // change during an active turn. This entire profile is disposable.
+        const stop=page.locator(".composer .stop-button");
+        if(await stop.isVisible().catch(()=>false))await stop.click({timeout:3000}).catch(()=>{});
+        throw error;
       }
+      await page.evaluate(()=>window.localAgent.setPermission("workspace"));
       await checkSettingsLayout(page);
       await checkCancellation(page, "OPENCODE_CANCEL_STREAM_FIXTURE");
       await sendChat(page,"OPENCODE_AFTER_CANCEL_FIXTURE","OPEN_CODE_REPLY_AFTER_CANCEL");
@@ -932,7 +937,7 @@ async function attachUsage(page) {
   }));
 }
 
-async function sendChat(page,prompt,answer,expected="turn.completed",timeout=analysis?1_800_000:630_000) {
+async function sendChat(page,prompt,answer,expected="turn.completed",timeout=analysis?1_800_000:630_000,shellSteps=0) {
   await page.evaluate(() => {
     if (!window.matrixEvents) {
       window.matrixEvents=[];
@@ -945,7 +950,24 @@ async function sendChat(page,prompt,answer,expected="turn.completed",timeout=ana
   const input=page.locator(".composer textarea");
   await input.fill(prompt);
   await page.waitForFunction(() => document.querySelector(".send-button")?.disabled === false);
+  if(shellSteps)await page.evaluate(()=>{window.openc.length=0;});
   await input.press("Enter");
+  // The listing fixture runs five independent foreground PowerShell processes.
+  // Only a real completion advances the step deadline. No retries or polling
+  // based on token activity, and no allowance for an unexpected approval.
+  for(let step=1;step<=shellSteps;step++){
+    await page.waitForFunction(n=>window.matrixEvents.length || window.openc.some(e=>e.type==="approval.requested") ||
+      window.openc.filter(e=>e.type==="tool.completed"&&e.name==="shell").length>=n,step,{timeout})
+      .catch(()=>{throw new Error("No completion for Shell "+step+"/"+shellSteps+" within "+timeout+" ms");});
+    const progress=await page.evaluate(()=>({
+      approvals:window.openc.filter(e=>e.type==="approval.requested").length,
+      count:window.openc.filter(e=>e.type==="tool.completed"&&e.name==="shell").length,
+      error:window.matrixEvents[0]?.payload?.code,
+    }));
+    assert.equal(progress.approvals,0,"Unexpected approval at Shell "+step);
+    assert(progress.count>=step,"Stopped before Shell "+step+": "+(progress.error||"missing result"));
+    process.stderr.write("Real Shell completions: "+progress.count+"/"+shellSteps+" at "+(Date.now()-started)+" ms\n");
+  }
   await page.waitForFunction(() => window.matrixEvents.length>0,null,{timeout});
   const terminal=await page.evaluate(()=>window.matrixEvents[0]);
   assert.equal(terminal.type,expected,terminal.payload?.message);
@@ -1022,7 +1044,7 @@ async function checkPushApproval(page) {
 async function checkShellGroup(page){
   fs.mkdirSync(listingFolder);
   for(let i=0;i<5;i++)fs.writeFileSync(path.join(listingFolder,"entry-"+i+".txt"),"fixture");
-  await sendChat(page,"OPENCODE_GROUP_SHELL_FIXTURE 检查指定的相邻目录","GROUP_LISTED","turn.completed",60000);
+  await sendChat(page,"OPENCODE_GROUP_SHELL_FIXTURE 检查指定的相邻目录","GROUP_LISTED","turn.completed",60000,5);
   const group=page.locator(".shell-group").filter({hasText:"5 条命令 · 已完成"});
   assert.equal(await group.count(),1);
   const toggle=group.locator(".tool-toggle");
